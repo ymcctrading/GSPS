@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
 import {
   dayLossHold,
   dayTradeBlocked,
   nyDay,
   LIVE_MIRROR_START,
   liveOpenQty,
+  LIVE_OPEN_RISK_FRACTION,
   liveRiskFraction,
   cryptoPair,
   isCryptoPair,
@@ -226,31 +228,35 @@ describe("dayLossHold", () => {
 
 
 describe("liveOpenQty (a small live account)", () => {
-  it("puts at most a third of the account in one trade, risking at most a tenth at the stop", () => {
-    // $30 account: a third is $10. $4 stock, stop $3.80: $10 buys 2, the
-    // $3 risk allows 15 → 2. The limit keeps both caps: min(3.80 + 3/2, 10/2) = 5.
-    expect(liveOpenQty("long", 4, 3.8, 30, 30)).toEqual({ qty: 2, limitPrice: 5 });
-    // Less cash than a third of the account: the cash binds.
-    expect(liveOpenQty("long", 4, 3.8, 30, 6)).toEqual({ qty: 1, limitPrice: 5.7 });
+  it("spends only the cash above the $18 the account keeps (owner, 2026-12-07)", () => {
+    // $50 account: $32 above the reserve. $4 stock, stop $3.80, no loss
+    // limit (the live mirror passes LIVE_OPEN_RISK_FRACTION): $32 buys 8.
+    expect(liveOpenQty("long", 4, 3.8, 50, 50, LIVE_OPEN_RISK_FRACTION)).toEqual({ qty: 8, limitPrice: 4 });
+    // Even a total loss on every share leaves the reserve in cash.
+    expect(50 - 8 * 4).toBeGreaterThanOrEqual(LIVE_ACCOUNT_RESERVE);
+    // Cash at or under the reserve buys nothing.
+    expect(liveOpenQty("long", 4, 3.8, 30, 18, LIVE_OPEN_RISK_FRACTION).qty).toBe(0);
+    // A loss limit, when one is passed, still binds: $3 at $0.20 a share is 15, the cash 3.
+    expect(liveOpenQty("long", 4, 3.8, 30, 30)).toEqual({ qty: 3, limitPrice: 4 });
   });
 
   it("sizes a coin in its own lot", () => {
     const lot = { increment: 0.000001, min: 0.001, priceIncrement: 0.1 };
-    // $10 at $3,000 is 0.003333; the risk ($3 at $50 a coin) allows 0.06.
-    expect(liveOpenQty("long", 3000, 2950, 30, 30, 0.1, lot)).toEqual({ qty: 0.003333, limitPrice: 3000.3 });
+    // $12 above the reserve at $3,000 is 0.004; the risk ($3 at $50 a coin) allows 0.06.
+    expect(liveOpenQty("long", 3000, 2950, 30, 30, 0.1, lot)).toEqual({ qty: 0.004, limitPrice: 3000 });
     // A wide stop: the loss limit binds, and a higher step allows more.
     expect(liveOpenQty("long", 3000, 1800, 60, 60, 0.1, lot).qty).toBe(0.005);
-    expect(liveOpenQty("long", 3000, 1800, 60, 60, 0.2, lot).qty).toBe(0.006666);
+    expect(liveOpenQty("long", 3000, 1800, 60, 60, 0.2, lot).qty).toBe(0.01);
     // A coin's stop-limit may fill 2% under the stop, and the fee is paid both
     // ways: the loss there, not at the stop, is what stays within the limit.
     // $100 coin, stop $70: (100 x 1.0025 - 70 x 0.98 x 0.9975) x 0.094275 = $3.00.
     const coinLot = { increment: 0.000001, min: 0.000001, priceIncrement: 0.01, stopGap: 0.02, feeRate: 0.0025 };
     expect(liveOpenQty("long", 100, 70, 30, 30, 0.1, coinLot).qty).toBe(0.094275);
-    expect(liveOpenQty("long", 3000, 2950, 30, 30, 0.1, { increment: 0.0001, min: 0.01 }).reason).toMatch(/smallest order costs \$30.00, more than the \$10.00 one trade may use/);
+    expect(liveOpenQty("long", 3000, 2950, 30, 30, 0.1, { increment: 0.0001, min: 0.01 }).reason).toMatch(/smallest order costs \$30.00, more than the \$12.00 one trade may use/);
   });
 
   it("refuses with a reason a small account would meet", () => {
-    expect(liveOpenQty("long", 12, 11, 30, 30).reason).toMatch(/One share costs \$12.00, more than the \$10.00 one trade may use/);
+    expect(liveOpenQty("long", 13, 11, 30, 30).reason).toMatch(/One share costs \$13.00, more than the \$12.00 one trade may use \(the cash above the \$18.00 the account keeps\)/);
     expect(liveOpenQty("long", 8, 4.5, 30, 30).reason).toMatch(/per-trade loss limit \(\$3.00 on a \$30.00 account\)/);
     expect(liveOpenQty("short", 20, 21, 30, 30).reason).toMatch(/long only/);
     expect(liveOpenQty("long", 20, null, 30, 30).reason).toMatch(/No protective stop/);
@@ -318,9 +324,19 @@ describe("scaleSimForLive", () => {
 
   it("sizes a new coin line and refuses stock trades on live", () => {
     const r = scaleSimForLive([s({ price: 4, stop: 3.8 }), coin()], [], new Map(), 30, 30, { tradingGain: 0, lots });
-    expect(r.lines).toEqual([expect.objectContaining({ positionId: "c1", qty: 0.003333, limitPrice: 3000.3 })]);
+    expect(r.lines).toEqual([expect.objectContaining({ positionId: "c1", qty: 0.004, limitPrice: 3000 })]);
     expect(r.refused).toHaveLength(1);
     expect(r.refused[0].reason).toMatch(/Stock trade: the live account trades crypto and options only/);
+  });
+
+  it("sizes two new coin lines in one pass from the cash the first left, keeping the $18 reserve", () => {
+    const two = [coin(), coin({ positionId: "c2" })];
+    const r = scaleSimForLive(two, [], new Map(), 50, 50, { tradingGain: 0, lots });
+    // $32 above the reserve buys 0.010666 of the first; nothing is left for the second.
+    expect(r.lines).toEqual([expect.objectContaining({ positionId: "c1", qty: 0.010666 })]);
+    expect(r.refused).toHaveLength(1);
+    const spent = r.lines.reduce((a, l) => a + l.qty * (l.limitPrice ?? l.price), 0);
+    expect(50 - spent).toBeGreaterThanOrEqual(LIVE_ACCOUNT_RESERVE);
   });
 
   it("holds options until trading has made $45", () => {

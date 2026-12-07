@@ -89,6 +89,7 @@ import { OWNER_EMAILS } from "@/lib/auth/owner";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import { momentumPass } from "@/lib/brokers/live-momentum";
 import { LIVE_SAME_DAY_DAYS, PAPER_TEST_DAYS, optionPlanPass, type PlanStockLine } from "@/lib/brokers/option-plan";
+import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
 import { nyDate } from "@/lib/brokers/live-momentum";
 import { readPlanScores } from "@/lib/automation/portfolio-manager";
 
@@ -684,12 +685,13 @@ export const OPTION_PLAN_AUTHORIZED = { by: "owner", on: "2026-11-13" } as const
  *   margin for my liking." A stock trade stays on paper and is logged as
  *   one the live account skipped. (Futures and forex aren't offered by the
  *   broker; margin needs $2,000.)
- * - At most a third of the account in one trade: "No more than 1/3 of the
- *   account can be 'invested' on one trade."
- * - The loss allowed on one trade steps up with what trading has made,
- *   never with deposits (his "Go" to this schedule on a $30 start, and "I'll
- *   be adding money incrementally"): `liveRiskFraction`. Options open at the
- *   third step, the premium counted as the loss; they aren't placed yet.
+ * - No per-trade limit, but the account never goes below $18 (2026-12-07,
+ *   replacing the third-of-the-account cap and the stepped per-trade loss
+ *   limit of 2026-11-12): an open spends only the cash above
+ *   `LIVE_ACCOUNT_RESERVE`. `liveRiskFraction` is kept for the record and no
+ *   longer sizes live opens. The simulator's own option lines still open
+ *   only once trading has made `LIVE_OPTIONS_FROM_GAIN`; the options plan
+ *   (`lib/brokers/option-plan.ts`) buys its own contracts.
  * Small-account rules, each fails closed:
  * - Long only (an account under $2,000 cannot borrow shares).
  * - Whole shares, or a coin's own lot, so every line carries a broker stop.
@@ -704,8 +706,15 @@ export const LIVE_MIRROR_AUTHORIZED = { by: "owner", on: "2026-11-12" } as const
 export const LIVE_MIRROR_START = "2026-11-13T14:30:00Z";
 /** Owner, 2026-11-12: live trades these only; stocks stay on paper. */
 export const LIVE_ASSET_CLASSES: readonly AssetClass[] = ["crypto", "option"];
-/** Owner, 2026-11-12: "No more than 1/3 of the account can be 'invested' on one trade." */
-export const LIVE_MAX_POSITION_FRACTION = 1 / 3;
+/**
+ * Owner, 2026-12-07, replacing the third-of-the-account cap of 2026-11-12:
+ * "You are NOT LIMITED in the amount you can trade, but ... allowing it to
+ * get below $18 is highly unadvisedly." An open spends only the cash above
+ * `LIVE_ACCOUNT_RESERVE`, and the per-trade loss limit (`liveRiskFraction`)
+ * is no longer applied to live opens: the account is long only, so even a
+ * total loss on every line leaves the reserve in cash.
+ */
+export const LIVE_OPEN_RISK_FRACTION = Number.POSITIVE_INFINITY;
 /** The loss allowed on one trade before trading has made anything (ref: SRC-004 p.46, Rule 1). */
 export const LIVE_BASE_RISK_FRACTION = 0.1;
 /**
@@ -732,8 +741,8 @@ export const CRYPTO_STOP_LIMIT_GAP = 0.02;
 export const CRYPTO_FEE_RATE = 0.0025;
 /** Engineering choice: one full-size loss at the first step is the day's hold. */
 export const LIVE_DAY_LOSS_HOLD_PCT = 0.1;
-/** Engineering choice: half the $30 starting account. */
-export const LIVE_EQUITY_FLOOR = 15;
+/** Owner, 2026-12-07: the account is never to go below $18. */
+export const LIVE_EQUITY_FLOOR = LIVE_ACCOUNT_RESERVE;
 /** Engineering choice: a $30 account holds one line at a time in practice; two leaves room for a cheap second. */
 export const LIVE_MAX_OPEN_LINES = 2;
 
@@ -768,7 +777,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
 
 /**
  * The quantity a small live account can take for one line, or the reason it
- * can't: at most a third of the account (within the cash on hand), losing at
+ * can't: at most the cash above the reserve (`LIVE_ACCOUNT_RESERVE`), losing at
  * most `riskFraction` of equity at the stop, in whole shares or the coin's
  * lot. The open goes as a limit at the most a unit may cost and still keep
  * both caps at the real fill.
@@ -786,11 +795,11 @@ export function liveOpenQty(
   if (!(price > 0)) return { qty: 0, reason: "No price." };
   if (!usableStop(stop) || !(stop < price)) return { qty: 0, reason: "No protective stop below the entry." };
   if (!(equity > 0) || !(riskFraction > 0)) return { qty: 0, reason: "Account equity unreadable." };
-  const spend = Math.min(0.95 * Math.max(cash, 0), LIVE_MAX_POSITION_FRACTION * equity);
+  const spend = Math.max(0, Math.min(0.95 * Math.max(cash, 0), cash - LIVE_ACCOUNT_RESERVE));
   const byCash = floorTo(spend / price, lot.increment);
   if (byCash < lot.min || byCash * price < LIVE_MIN_ORDER_USD) {
     const unit = lot === WHOLE_SHARES ? `One share costs ${usd(price)}` : `The smallest order costs ${usd(Math.max(lot.min * price, LIVE_MIN_ORDER_USD))}`;
-    return { qty: 0, reason: `${unit}, more than the ${usd(spend)} one trade may use (a third of the account, within the cash on hand).` };
+    return { qty: 0, reason: `${unit}, more than the ${usd(spend)} one trade may use (the cash above the ${usd(LIVE_ACCOUNT_RESERVE)} the account keeps).` };
   }
   const riskAmt = riskFraction * equity;
   // The loss a unit can take: bought at the price plus the fee, sold at the
@@ -827,6 +836,9 @@ export function scaleSimForLive(
 ): { lines: SimLine[]; refused: { line: SimLine; reason: string }[] } {
   const byMirror = new Map(mirror.map((m) => [m.positionId, m]));
   const gain = opts.tradingGain ?? NaN;
+  // New opens in one pass draw on the same cash: each is sized from what the
+  // ones before it left, so together they never spend into the reserve.
+  let cashLeft = cash;
   const lines: SimLine[] = [];
   const refused: { line: SimLine; reason: string }[] = [];
   for (const s of sim) {
@@ -846,10 +858,13 @@ export function scaleSimForLive(
       } else {
         const lot = opts.lots?.get(s.symbol);
         const { qty, limitPrice, reason } = lot
-          ? liveOpenQty(s.side, s.price, s.stop, equity, cash, liveRiskFraction(gain), lot)
+          ? liveOpenQty(s.side, s.price, s.stop, equity, cashLeft, LIVE_OPEN_RISK_FRACTION, lot)
           : { qty: 0, limitPrice: undefined, reason: "The coin's order size couldn't be read from the broker." };
         if (!(qty > 0)) refused.push({ line: s, reason: reason ?? "Not sized." });
-        else lines.push({ ...s, qty, limitPrice });
+        else {
+          lines.push({ ...s, qty, limitPrice });
+          cashLeft -= qty * (limitPrice ?? s.price);
+        }
       }
       continue;
     }

@@ -23,7 +23,7 @@
  * - Then at most one entry, from 10:00 to 15:00 New York: the day's biggest
  *   mover over $5 and 5% that is still running (within 3% of its high for a
  *   riser, its low for a faller), a call on a riser, a put on a faller, the
- *   contract closest to the money that a third of the account buys, 1 to 21
+ *   contract closest to the money that the cash above the reserve buys, 1 to 21
  *   days out.
  * - No entry once three are open, three were bought today, or the account
  *   is under its floor or down its day limit. With the day trades used (3 in
@@ -55,7 +55,7 @@ import {
   type AlpacaPosition,
 } from "@/lib/brokers/alpaca";
 import { fetchDayRanges, fetchMovers, fetchOptionSnapshots, type Mover } from "@/lib/data/alpaca";
-import { chooseLiveContract, ceilTick, liveOptionBudget, type ChainSnapshot } from "@/lib/brokers/live-options";
+import { LIVE_ACCOUNT_RESERVE, chooseLiveContract, ceilTick, liveOptionBudget, type ChainSnapshot } from "@/lib/brokers/live-options";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 
@@ -91,7 +91,7 @@ export const MOMENTUM = {
 } as const;
 
 /** The owner's floor and day-loss hold, as the live mirror keeps them. */
-export const MOMENTUM_EQUITY_FLOOR = 15;
+export const MOMENTUM_EQUITY_FLOOR = LIVE_ACCOUNT_RESERVE;
 export const MOMENTUM_DAY_LOSS_HOLD = 0.1;
 const PDT_EQUITY = 25_000;
 const PDT_MAX = 3;

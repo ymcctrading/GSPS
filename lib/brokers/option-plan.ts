@@ -18,7 +18,7 @@
  *   under $200, the owner's choice for the small account), the strike
  *   nearest the trade's TP1 when it has one (the owner's way: a cheaper
  *   contract out of the money at the target, sold early on a profit), open interest of 100 or more, the one
- *   closest to the money that a third of the account buys, then the
+ *   closest to the money that the cash above the $18 reserve buys, then the
  *   expiration nearest 30 days. None qualifying means no trade.
  * - **Exits, whichever first.** The stock reaches the trade's TP1, breaks
  *   its stop, or the app closes the stock trade; the option doubles (a
@@ -56,7 +56,7 @@ import {
   type AlpacaPosition,
 } from "@/lib/brokers/alpaca";
 import { fetchDayRanges, fetchOptionSnapshots } from "@/lib/data/alpaca";
-import { LIVE_OPTION_BUDGET_FRACTION, chooseLiveContract, ceilTick, liveOptionBudget, type ChainSnapshot } from "@/lib/brokers/live-options";
+import { chooseLiveContract, ceilTick, liveOptionBudget, type ChainSnapshot } from "@/lib/brokers/live-options";
 import { MOMENTUM_DAY_LOSS_HOLD, MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWeekday } from "@/lib/brokers/live-momentum";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
@@ -394,8 +394,8 @@ export async function optionPlanPass(
   const optionsBp = num((account as unknown as { options_buying_power?: string }).options_buying_power);
   const cash = Number.isFinite(optionsBp) ? Math.min(num(account.cash), optionsBp) : num(account.cash);
   const budget = opts.fixedBudget != null ? Math.min(opts.fixedBudget, liveOptionBudget(equity, cash)) : liveOptionBudget(equity, cash);
-  // The take-profit follows today's trade budget (a third of the account): +50% while small.
-  const tpGain = planTakeProfitGain(opts.fixedBudget != null ? opts.fixedBudget : LIVE_OPTION_BUDGET_FRACTION * equity);
+  // The take-profit follows today's trade budget (the cash above the reserve): +50% while small.
+  const tpGain = planTakeProfitGain(opts.fixedBudget != null ? opts.fixedBudget : budget);
   const tpLabel = `+${Math.round(tpGain * 100)}%`;
 
   const recent = await listOrders(creds, { since: new Date(now - 30 * 86_400_000), maxPages: 1 });
