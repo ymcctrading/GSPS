@@ -59,14 +59,21 @@ describe("chooseLiveContract", () => {
   });
 
   it("says why when nothing fits", () => {
-    expect(chooseLiveContract({ AAA261120C00050000: quote(0.6, 0.5) }, q)).toEqual({ reason: "No call on AAA 1 to 21 days out costs $10.00 or less (a third of the account)." });
+    expect(chooseLiveContract({ AAA261120C00050000: quote(0.6, 0.5) }, q)).toEqual({ reason: "No call on AAA 1 to 21 days out costs $10.00 or less (the cash above the $18 the account keeps)." });
     expect(chooseLiveContract(chain, { ...q, budget: 0 })).toEqual({ reason: "No cash for a contract." });
   });
 
-  it("budgets a third of the account within the cash", () => {
-    expect(liveOptionBudget(30, 30)).toBe(10);
-    expect(liveOptionBudget(30, 6)).toBeCloseTo(5.7);
+  it("budgets the cash above the $18 the account keeps (owner, 2026-12-07)", () => {
+    expect(liveOptionBudget(50, 50)).toBe(32);
+    expect(liveOptionBudget(30, 30)).toBe(12);
+    // A contract already held: only the cash counts, so a total loss on it still leaves $18.
+    expect(liveOptionBudget(50, 20)).toBe(2);
+    expect(liveOptionBudget(30, 18)).toBe(0);
+    expect(liveOptionBudget(30, 6)).toBe(0);
+    // A large account: 95% of the cash binds before the reserve does.
+    expect(liveOptionBudget(1000, 1000)).toBe(950);
     expect(liveOptionBudget(Number.NaN, 30)).toBe(0);
+    expect(liveOptionBudget(30, Number.NaN)).toBe(0);
   });
 });
 

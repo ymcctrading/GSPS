@@ -7,8 +7,8 @@
  * The method's option rules (ref: SRC-001 Ch. 19A, `lib/options/gannOptionPlan.ts`)
  * keep their premise: the premium is the whole risk, a call for a rise and a
  * put for a fall. Until the account can afford the method's own contract
- * (30 days, several points out), the owner's budget decides it: at most a
- * third of the account, so the contract is the one closest to the money that
+ * (30 days, several points out), the owner's budget decides it: the cash
+ * above the $18 the account keeps (owner, 2026-12-07), so the contract is the one closest to the money that
  * fits, with the method's 30 days as the tie-break between expirations. The
  * day windows are engineering choices.
  *
@@ -17,8 +17,15 @@
 
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 
-/** Owner, 2026-11-13: a trade may cost up to 33% of what is in the account. */
-export const LIVE_OPTION_BUDGET_FRACTION = 1 / 3;
+/**
+ * What the live account always keeps (owner, 2026-12-07: "You are NOT
+ * LIMITED in the amount you can trade, but this is the only $50 you have, so
+ * allowing it to get below $18 is highly unadvisedly"). It replaces the
+ * 2026-11-13 third-of-the-account budget. A bought option can lose its whole
+ * premium, so a buy may spend only the cash above this: if every contract
+ * held went to nothing, the account would still hold it in cash.
+ */
+export const LIVE_ACCOUNT_RESERVE = 18;
 /** Engineering choice: no contract that expires inside a week (time decay eats a week's hold). */
 export const LIVE_OPTION_MIN_DAYS = 7;
 /** Engineering choice: the search reaches a little past the method's 30 days. */
@@ -28,10 +35,10 @@ const PREFERRED_DAYS = 30;
 
 const DAY_MS = 86_400_000;
 
-/** What one trade may spend: a third of equity, within the cash on hand. */
+/** What one trade may spend: the cash above `LIVE_ACCOUNT_RESERVE`, within 95% of the cash on hand. Never negative. */
 export function liveOptionBudget(equity: number, cash: number): number {
   if (!(equity > 0) || !Number.isFinite(cash)) return 0;
-  return Math.min(0.95 * Math.max(cash, 0), LIVE_OPTION_BUDGET_FRACTION * equity);
+  return Math.max(0, Math.min(0.95 * Math.max(cash, 0), cash - LIVE_ACCOUNT_RESERVE));
 }
 
 /** A snapshot as the data feed returns it (only what is read here). */
@@ -133,7 +140,7 @@ export function chooseLiveContract(
   }
   if (cands.length === 0) {
     const filters = [q.maxSpreadFrac != null ? `a spread within ${Math.round(q.maxSpreadFrac * 100)}% of the ask` : "", q.minOpenInterest != null ? `open interest of ${q.minOpenInterest} or more` : ""].filter(Boolean);
-    return { reason: `No ${q.type} on ${q.underlying} ${minDays} to ${maxDays} days out${filters.length ? ` with ${filters.join(" and ")}` : ""} costs $${budget.toFixed(2)} or less (a third of the account).` };
+    return { reason: `No ${q.type} on ${q.underlying} ${minDays} to ${maxDays} days out${filters.length ? ` with ${filters.join(" and ")}` : ""} costs $${budget.toFixed(2)} or less (the cash above the $${LIVE_ACCOUNT_RESERVE} the account keeps).` };
   }
   // Distance out of the money, in the stock's price: negative is in the money.
   const out = (c: Cand) => (q.type === "call" ? c.strike - q.underlyingPrice : q.underlyingPrice - c.strike);

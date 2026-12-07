@@ -116,11 +116,12 @@ describe("the plan's brakes", () => {
     expect(planEntryHold({ ...g, toClose: 10 })).toMatch(/close/);
   });
 
-  it("two open at most, one under $20, none under $15 or down 10% on the day", () => {
+  it("two open at most, one under $20, none under $18 or down 10% on the day", () => {
     expect(planEntryHold({ ...g, openContracts: 1 })).toBeNull();
     expect(planEntryHold({ ...g, openContracts: 2 })).toMatch(/2 trades already open/);
     expect(planEntryHold({ ...g, equity: 19, lastEquity: 19, openContracts: 1 })).toMatch(/1 trade already open \(under \$20\)/);
-    expect(planEntryHold({ ...g, equity: 14, lastEquity: 14 })).toMatch(/\$15 floor/);
+    expect(planEntryHold({ ...g, equity: 17.99, lastEquity: 17.99 })).toMatch(/\$18 floor/);
+    expect(planEntryHold({ ...g, equity: 18, lastEquity: 18 })).toBeNull();
     expect(planEntryHold({ ...g, equity: 26 })).toMatch(/down 10%/);
   });
 
@@ -439,7 +440,7 @@ describe("optionPlanPass", () => {
     expect(events[0]).toMatchObject({ mode: "paper" });
   });
 
-  it("rests +100% once a third of the account is $200 or more", async () => {
+  it("rests +100% once the trade budget is $200 or more", async () => {
     alpaca.placeOrder.mockResolvedValueOnce({ id: "b1", status: "accepted" }).mockResolvedValueOnce({ id: "t1", status: "new" });
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
     const big = { ...account, equity: "600", last_equity: "600", cash: "600" };

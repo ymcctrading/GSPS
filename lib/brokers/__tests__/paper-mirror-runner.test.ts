@@ -270,69 +270,69 @@ describe("runPaperMirror", () => {
     add_order_id: null, add_seq: 0, stop_order_id: "s1", stop_price: 11, stop_qty: 1, opened_at: openedAt,
   });
 
-  it("live: opens a coin within a third of the account, protected by a stop-limit on what is held", async () => {
+  it("live: opens a coin with the cash above the $18 reserve, protected by a stop-limit on what is held", async () => {
     liveSetup({ daytrade_count: 0 });
     const { client, ops } = fakeSupabase({ positions: [coinOpen], orders: coinOrders });
-    alpaca.getPositions.mockResolvedValueOnce([]).mockResolvedValue(heldAfterFee);
+    alpaca.getPositions.mockResolvedValueOnce([]).mockResolvedValue([{ ...heldAfterFee[0], qty: "0.00398" }]);
     alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
-    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "filled", filled_qty: "0.003333", filled_avg_price: "2999.5" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "filled", filled_qty: "0.00399", filled_avg_price: "2999.5" });
     alpaca.placeExitOrder.mockResolvedValue({ id: "s1", status: "new" });
     const r = await runLiveMirror(client);
     expect(r.errors).toEqual([]);
-    // $10 (a third of $30) buys 0.003333; a good-till-cancelled limit, as crypto takes no day order.
+    // $12 (the $30 account's cash above $18), less the 0.25% fee, buys 0.00399; an immediate-or-cancel limit.
     expect(alpaca.placeOrder).toHaveBeenCalledWith(
       expect.objectContaining({ mode: "live" }),
-      expect.objectContaining({ symbol: "ETH/USD", qty: 0.003333, side: "buy", type: "limit", limitPrice: 3000.3, timeInForce: "ioc" }),
+      expect.objectContaining({ symbol: "ETH/USD", qty: 0.00399, side: "buy", type: "limit", limitPrice: 3000, timeInForce: "ioc" }),
     );
-    // The fee came out of the coin: the stop covers the 0.003325 held, as a stop-limit 2% under.
-    expect(alpaca.placeExitOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.003325, stopLoss: 2950, stopLimit: 2891, side: "sell" }));
+    // The fee came out of the coin: the stop covers the 0.00398 held, as a stop-limit 2% under.
+    expect(alpaca.placeExitOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.00398, stopLoss: 2950, stopLimit: 2891, side: "sell" }));
     const stopWrite = ops.find((o) => o.table === "paper_mirror_lines" && (o.payload as { stop_order_id?: string })?.stop_order_id === "s1");
-    expect(stopWrite?.payload).toMatchObject({ stop_qty: 0.003325, target_qty: 0.003325 });
+    expect(stopWrite?.payload).toMatchObject({ stop_qty: 0.00398, target_qty: 0.00398 });
     const claim = ops.find((o) => o.table === "paper_mirror_lines" && o.op === "insert");
-    expect(claim?.payload).toMatchObject({ mode: "live", target_qty: 0.003333 });
+    expect(claim?.payload).toMatchObject({ mode: "live", target_qty: 0.00399 });
   });
 
-  it("live: a deposit never moves the loss limit's step", async () => {
-    // $60 of equity, all of it deposited: no trading gain, so a tenth ($6) at
-    // an $1,800 stop that may fill 2% under it, fees both ways, allows
-    // 0.004808 of a coin, not the 0.006666 a fifth would.
+  // Owner, 2026-12-07: no per-trade limit, the account never under $18. A
+  // $60 account spends the $42 above the reserve (0.013965 of a $3,000 coin, after the fee)
+  // whatever its deposits or trading gain, even at a wide $1,800 stop.
+  it("live: a deposited account spends the cash above $18", async () => {
     liveSetup({ equity: "60", last_equity: "60", cash: "60", daytrade_count: 0 });
     alpaca.getNetDeposits.mockResolvedValue(60);
     const { client } = fakeSupabase({ positions: [{ ...coinOpen, stop_loss: "1800" }], orders: coinOrders });
     alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
     await runLiveMirror(client);
-    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.004808 }));
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.013965 }));
   });
 
-  it("live: $30 made on $30 deposited takes the second step", async () => {
+  it("live: trading gains don't change what an open may spend", async () => {
     liveSetup({ equity: "60", last_equity: "60", cash: "60", daytrade_count: 0 });
     alpaca.getNetDeposits.mockResolvedValue(30);
     const { client } = fakeSupabase({ positions: [{ ...coinOpen, stop_loss: "1800" }], orders: coinOrders });
     alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
     await runLiveMirror(client);
-    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.006666 }));
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.013965 }));
   });
 
-  it("live: unreadable transfers take the first step", async () => {
+  it("live: unreadable transfers don't change what an open may spend", async () => {
     liveSetup({ equity: "60", last_equity: "60", cash: "60", daytrade_count: 0 });
     alpaca.getNetDeposits.mockRejectedValue(new Error("403"));
     const { client } = fakeSupabase({ positions: [{ ...coinOpen, stop_loss: "1800" }], orders: coinOrders });
     alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
     await runLiveMirror(client);
-    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.004808 }));
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.013965 }));
   });
 
-  it("live: no deposits on record takes the first step, never equity read as all gain", async () => {
+  it("live: no deposits on record doesn't change what an open may spend", async () => {
     liveSetup({ equity: "60", last_equity: "60", cash: "60", daytrade_count: 0 });
     alpaca.getNetDeposits.mockResolvedValue(0);
     const { client } = fakeSupabase({ positions: [{ ...coinOpen, stop_loss: "1800" }], orders: coinOrders });
     alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
     await runLiveMirror(client);
-    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.004808 }));
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ qty: 0.013965 }));
   });
 
   it("live: a coin's stop is sized under the fill when the holding can't be read", async () => {
