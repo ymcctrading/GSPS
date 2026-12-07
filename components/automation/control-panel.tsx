@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import type { LiveEngineStatus } from "@/lib/automation/liveEngineStatus";
 
 type RiskProfile = "PASSIVE" | "MODERATE" | "AGGRESSIVE";
 type DirectionalBias = "BULLISH_ONLY" | "BEARISH_ONLY" | "BOTH";
@@ -35,9 +36,12 @@ const BIAS: { key: DirectionalBias; label: string }[] = [
 export function AutomationControlPanel({
   userId,
   initial,
+  liveEngine = null,
 }: {
   userId: string;
   initial: AutomationProfile;
+  /** The owner's own live account, read on the server; null for everyone else. */
+  liveEngine?: LiveEngineStatus | null;
 }) {
   const [profile, setProfile] = useState<AutomationProfile>(initial);
   const [saving, setSaving] = useState(false);
@@ -102,9 +106,9 @@ export function AutomationControlPanel({
         <CardHeader>
           <CardTitle>Execution mode</CardTitle>
           <CardDescription>
-            Live requires a connected live broker account and is not yet authorized on this
-            deployment — see the note below. Selecting it now saves the preference; the engine
-            keeps trading paper on your behalf until both are in place.
+            {liveEngine != null
+              ? "This manager trades paper. Your own live account is traded separately; select Live to see its status."
+              : "Live requires a connected live broker account and is not yet authorized on this deployment — see the note below. Selecting it now saves the preference; the engine keeps trading paper on your behalf until both are in place."}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -116,7 +120,8 @@ export function AutomationControlPanel({
             selected={profile.execution_mode}
             onSelect={(execution_mode) => persist({ ...profile, execution_mode })}
           />
-          {profile.execution_mode === "live" && (
+          {profile.execution_mode === "live" && liveEngine != null && <LiveEngineNote status={liveEngine} />}
+          {profile.execution_mode === "live" && liveEngine == null && (
             <p className="rounded border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn">
               Live autonomous execution is gated behind a dedicated kill switch and an explicit
               authorization record on this deployment (see docs/
@@ -324,5 +329,31 @@ function RoundNumberAutomationCard() {
         {error && <p className="mt-2 text-xs text-bear">{error}</p>}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * The owner's own live account (lib/automation/liveEngineStatus.ts): it is
+ * traded by the live engine, separately from this manager, which stays on
+ * paper for every profile.
+ */
+function LiveEngineNote({ status }: { status: LiveEngineStatus }) {
+  if (status === "connected") {
+    return (
+      <p className="rounded border border-bull/40 px-3 py-2 text-xs text-bull" data-testid="live-engine-note">
+        Your live account is connected and trading. The live engine places options and crypto
+        trades on it every half hour in market hours, under your small-account rules. The stock
+        manager on this page stays on paper; selecting Live here doesn&apos;t change that. Pause live
+        trading in Settings.
+      </p>
+    );
+  }
+  return (
+    <p className="rounded border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn" data-testid="live-engine-note">
+      {status === "paused"
+        ? "Your live account is paused in Settings, so no live order goes out. Resume it there to trade live."
+        : "No live account is connected. Connect one in Settings to trade live."}{" "}
+      The stock manager on this page stays on paper.
+    </p>
   );
 }

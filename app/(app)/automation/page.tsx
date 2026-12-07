@@ -17,6 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { matchesDirectionalBias } from "@/lib/automation/portfolio-manager";
 import { loadDeployments, type Deployment } from "@/lib/automation/deployments";
 import { formatUsd } from "@/lib/utils";
+import { liveEngineStatusFor } from "@/lib/automation/liveEngineStatus";
 
 export const metadata = {
   title: "Automation — GSPS",
@@ -61,7 +62,7 @@ export default async function AutomationPage() {
           blurb="Automate the full trade lifecycle across stocks, options, futures, crypto, and forex: dynamic trailing stops, hard stop-losses, and directional/volatility controls."
         />
       ) : (
-        <AutomationHub userId={user.id} supabase={supabase} />
+        <AutomationHub userId={user.id} email={user.email ?? null} emailConfirmedAt={user.email_confirmed_at ?? null} supabase={supabase} />
       )}
 
       <GspsAutomationSection userId={user.id} supabase={supabase} />
@@ -246,12 +247,16 @@ async function watchingSetups(
 
 async function AutomationHub({
   userId,
+  email,
+  emailConfirmedAt,
   supabase,
 }: {
   userId: string;
+  email: string | null;
+  emailConfirmedAt: string | null;
   supabase: Awaited<ReturnType<typeof createClient>>;
 }) {
-  const [{ data }, trades, { rows: deployments, error: deploymentsError }] = await Promise.all([
+  const [{ data }, trades, { rows: deployments, error: deploymentsError }, liveEngine] = await Promise.all([
     supabase
       .from("user_automation_profiles")
       .select(
@@ -261,6 +266,7 @@ async function AutomationHub({
       .maybeSingle(),
     recentCritiquedTrades(supabase, userId),
     loadDeployments(supabase, userId),
+    liveEngineStatusFor(supabase, { id: userId, email, email_confirmed_at: emailConfirmedAt }),
   ]);
 
   const merged = { ...DEFAULT_PROFILE, ...(data ?? {}) };
@@ -269,7 +275,7 @@ async function AutomationHub({
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <AutomationControlPanel userId={userId} initial={initial} />
+      <AutomationControlPanel userId={userId} initial={initial} liveEngine={liveEngine} />
       <div className="flex flex-col gap-4">
         <Card data-tour="automation-watching">
           <CardHeader>
