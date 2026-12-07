@@ -681,9 +681,9 @@ export const OPTION_PLAN_AUTHORIZED = { by: "owner", on: "2026-11-13" } as const
  * stays on paper (`AUTONOMOUS_PROVING_PERIOD`). No public record is kept.
  *
  * The owner's own rules for this account (2026-11-12), each fails closed:
- * - Crypto and options only: "Equities don't create a large enough profit
- *   margin for my liking." A stock trade stays on paper and is logged as
- *   one the live account skipped. (Futures and forex aren't offered by the
+ * - Crypto and options, and from 2026-12-07 stocks (his 2026-11-12 rule that
+ *   "Equities don't create a large enough profit margin for my liking" is
+ *   lifted by his "build both now"). (Futures and forex aren't offered by the
  *   broker; margin needs $2,000.)
  * - No per-trade limit, but the account never goes below $18 (2026-12-07,
  *   replacing the third-of-the-account cap and the stepped per-trade loss
@@ -704,8 +704,16 @@ export const OPTION_PLAN_AUTHORIZED = { by: "owner", on: "2026-11-13" } as const
 export const LIVE_MIRROR_AUTHORIZED = { by: "owner", on: "2026-11-12" } as const;
 /** Live opens begin with positions opened from this time (owner: "start live trading tomorrow"). */
 export const LIVE_MIRROR_START = "2026-11-13T14:30:00Z";
-/** Owner, 2026-11-12: live trades these only; stocks stay on paper. */
-export const LIVE_ASSET_CLASSES: readonly AssetClass[] = ["crypto", "option"];
+/**
+ * What the live account may trade. Owner, 2026-11-12: crypto and options only,
+ * stocks stayed on paper. Owner, 2026-12-07 ("keep as is, build both now",
+ * after "zero restrictions" for his accounts): stocks too. A stock line is
+ * copied like a coin: long only, whole shares, within the cash above the
+ * $18 reserve, a broker stop on every line.
+ */
+export const LIVE_ASSET_CLASSES: readonly AssetClass[] = ["us_equity", "crypto", "option"];
+/** Engineering choice: a live open may pay at most this far over the price the simulator filled at. */
+export const LIVE_MAX_SLIPPAGE = 0.02;
 /**
  * Owner, 2026-12-07, replacing the third-of-the-account cap of 2026-11-12:
  * "You are NOT LIMITED in the amount you can trade, but ... allowing it to
@@ -816,7 +824,7 @@ export function liveOpenQty(
   }
   const qty = Math.min(byCash, byRisk);
   const cap = Math.min((worstExit + riskAmt / qty) / (1 + fee), spend / qty);
-  const limitPrice = floorTo(cap, lot.priceIncrement ?? (price >= 1 ? 0.01 : 1e-6));
+  const limitPrice = floorTo(Math.min(cap, price * (1 + LIVE_MAX_SLIPPAGE)), lot.priceIncrement ?? (price >= 1 ? 0.01 : 1e-6));
   if (!(limitPrice > stop)) return { qty: 0, reason: "No room between the stop and the most a unit may cost." };
   return { qty, limitPrice };
 }
@@ -849,7 +857,7 @@ export function scaleSimForLive(
     const assetClass = s.assetClass ?? "us_equity";
     if (!m) {
       if (!LIVE_ASSET_CLASSES.includes(assetClass)) {
-        refused.push({ line: s, reason: "Stock trade: the live account trades crypto and options only (owner's rule); it stays on paper." });
+        refused.push({ line: s, reason: "The live account trades stocks, crypto and options only; this one stays on paper." });
       } else if (assetClass === "option") {
         refused.push({
           line: s,
@@ -858,7 +866,7 @@ export function scaleSimForLive(
             : `Options open once trading has made ${usd(LIVE_OPTIONS_FROM_GAIN)} (so far ${Number.isFinite(gain) ? usd(gain) : "unknown"}).`,
         });
       } else {
-        const lot = opts.lots?.get(s.symbol);
+        const lot = assetClass === "us_equity" ? WHOLE_SHARES : opts.lots?.get(s.symbol);
         const { qty, limitPrice, reason } = lot
           ? liveOpenQty(s.side, s.price, s.stop, equity, cashLeft, LIVE_OPEN_RISK_FRACTION, lot)
           : { qty: 0, limitPrice: undefined, reason: "The coin's order size couldn't be read from the broker." };

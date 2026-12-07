@@ -326,11 +326,23 @@ describe("scaleSimForLive", () => {
     s({ positionId: "c1", symbol: "ETH/USD", assetClass: "crypto", price: 3000, stop: 2950, qty: 0.5, ...over });
   const lots = new Map([["ETH/USD", { increment: 0.000001, min: 0.001, priceIncrement: 0.1 }]]);
 
-  it("sizes a new coin line and refuses stock trades on live", () => {
-    const r = scaleSimForLive([s({ price: 4, stop: 3.8 }), coin()], [], new Map(), 30, 30, { tradingGain: 0, lots });
+  it("sizes a new coin line within the cash above the $18 reserve", () => {
+    const r = scaleSimForLive([coin()], [], new Map(), 30, 30, { tradingGain: 0, lots });
     expect(r.lines).toEqual([expect.objectContaining({ positionId: "c1", qty: 0.004, limitPrice: 3000 })]);
-    expect(r.refused).toHaveLength(1);
-    expect(r.refused[0].reason).toMatch(/Stock trade: the live account trades crypto and options only/);
+    expect(r.refused).toHaveLength(0);
+  });
+
+  it("sizes a new stock line in whole shares within the cash above $18, and never pays far over the price (owner, 2026-12-07)", () => {
+    const r = scaleSimForLive([s({ price: 4, stop: 3.8 })], [], new Map(), 50, 50, { tradingGain: 0 });
+    expect(r.lines).toEqual([expect.objectContaining({ positionId: "p1", qty: 8, limitPrice: 4 })]);
+    // One share of a $5 stock: the limit may not exceed the price by more than 2%.
+    const one = scaleSimForLive([s({ price: 20, stop: 19 })], [], new Map(), 50, 50, { tradingGain: 0 });
+    expect(one.lines[0].qty).toBe(1);
+    expect(one.lines[0].limitPrice).toBeLessThanOrEqual(20.4);
+    // A stock that costs more than the cash above the reserve is refused with its reason.
+    const none = scaleSimForLive([s({ price: 40, stop: 38 })], [], new Map(), 50, 50, { tradingGain: 0 });
+    expect(none.lines).toHaveLength(0);
+    expect(none.refused[0].reason).toMatch(/One share costs \$40.00, more than the \$32.00 one trade may use/);
   });
 
   it("sizes two new coin lines in one pass from the cash the first left, keeping the $18 reserve", () => {

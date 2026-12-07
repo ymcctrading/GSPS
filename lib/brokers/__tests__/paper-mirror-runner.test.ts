@@ -468,13 +468,27 @@ describe("runPaperMirror", () => {
     expect(r2.errors.join(" ")).toMatch(/option plan: orders down/);
   });
 
-  it("live: a stock trade is skipped and recorded with the reason", async () => {
+  it("live: a stock trade is copied in whole shares within the cash above $18 (owner, 2026-12-07)", async () => {
     liveSetup({ daytrade_count: 0 });
-    const { client, ops } = fakeSupabase({ positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] });
+    const { client } = fakeSupabase({ positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] });
+    alpaca.getPositions.mockResolvedValue([]);
+    alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
+    await runLiveMirror(client);
+    // $30 account: $12 above the reserve buys 3 whole shares of a $4 stock, limit no higher than $4.
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "live" }),
+      expect.objectContaining({ symbol: "LOW", qty: 3, side: "buy", type: "limit", limitPrice: 4 }),
+    );
+  });
+
+  it("live: a stock the cash above $18 can't buy one share of is skipped and recorded", async () => {
+    liveSetup({ daytrade_count: 0, cash: "30", equity: "30" });
+    const { client, ops } = fakeSupabase({ positions: [{ ...liveOpen, avg_entry_price: "20", stop_loss: "19", opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] });
     await runLiveMirror(client);
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
     const missed = ops.find((o) => o.table === "paper_mirror_events" && (o.payload as { action: string }).action === "missed");
-    expect((missed?.payload as { note: string }).note).toMatch(/Stock trade/);
+    expect((missed?.payload as { note: string }).note).toMatch(/One share costs \$20.00, more than the \$12.00 one trade may use/);
   });
 
   it("live: a coin opens with the day trades used and the stock market closed", async () => {
