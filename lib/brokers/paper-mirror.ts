@@ -795,7 +795,9 @@ export function liveOpenQty(
   if (!(price > 0)) return { qty: 0, reason: "No price." };
   if (!usableStop(stop) || !(stop < price)) return { qty: 0, reason: "No protective stop below the entry." };
   if (!(equity > 0) || !(riskFraction > 0)) return { qty: 0, reason: "Account equity unreadable." };
-  const spend = Math.max(0, Math.min(0.95 * Math.max(cash, 0), cash - LIVE_ACCOUNT_RESERVE));
+  // The broker's fee is paid on top of the order, so the order is sized to
+  // leave the reserve after it too.
+  const spend = Math.max(0, Math.min(0.95 * Math.max(cash, 0), cash - LIVE_ACCOUNT_RESERVE)) / (1 + (lot.feeRate ?? 0));
   const byCash = floorTo(spend / price, lot.increment);
   if (byCash < lot.min || byCash * price < LIVE_MIN_ORDER_USD) {
     const unit = lot === WHOLE_SHARES ? `One share costs ${usd(price)}` : `The smallest order costs ${usd(Math.max(lot.min * price, LIVE_MIN_ORDER_USD))}`;

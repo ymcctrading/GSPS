@@ -236,6 +236,10 @@ describe("liveOpenQty (a small live account)", () => {
     expect(50 - 8 * 4).toBeGreaterThanOrEqual(LIVE_ACCOUNT_RESERVE);
     // Cash at or under the reserve buys nothing.
     expect(liveOpenQty("long", 4, 3.8, 30, 18, LIVE_OPEN_RISK_FRACTION).qty).toBe(0);
+    // A coin's fee is paid on top, so the whole order and its fee leave the reserve.
+    const feeLot = { increment: 0.000001, min: 0.000001, priceIncrement: 0.01, feeRate: 0.0025 };
+    const fee = liveOpenQty("long", 100, 90, 50, 50, LIVE_OPEN_RISK_FRACTION, feeLot);
+    expect(50 - fee.qty * 100 * 1.0025).toBeGreaterThanOrEqual(LIVE_ACCOUNT_RESERVE - 1e-6);
     // A loss limit, when one is passed, still binds: $3 at $0.20 a share is 15, the cash 3.
     expect(liveOpenQty("long", 4, 3.8, 30, 30)).toEqual({ qty: 3, limitPrice: 4 });
   });
