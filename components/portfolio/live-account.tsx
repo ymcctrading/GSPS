@@ -16,12 +16,15 @@ const tone = (v: number | null) => (v == null ? undefined : v >= 0 ? "text-bull"
 
 /**
  * The Portfolio page's Live view: the member's own Alpaca live account, read
- * from the broker. It shows; it never acts. There is no Close or Edit here,
- * so no button on this view can move real money; positions are managed by
- * the automation's own resting stops, or at the broker.
+ * from the broker. Real money: a buy goes through `/api/orders` (every risk
+ * gate and the $18 cash floor) and a close through `/api/portfolio/live/close`,
+ * each only after an explicit confirm step.
  */
 export function LiveAccountView() {
   const [state, setState] = useState<State>({ kind: "loading" });
+  const [notice, setNotice] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
+  const [confirmClose, setConfirmClose] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(
     () =>
@@ -41,6 +44,27 @@ export function LiveAccountView() {
         .catch((err) => setState({ kind: "error", message: err instanceof Error ? err.message : String(err) })),
     [],
   );
+
+  async function closeIt(symbol: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/portfolio/live/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol, confirm: true }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) setNotice({ tone: "bad", text: typeof body.error === "string" ? body.error : `The close failed (${res.status}).` });
+      else setNotice({ tone: "ok", text: `Close sent for ${symbol}. It fills at market; the figures update within seconds.` });
+    } catch (e) {
+      setNotice({ tone: "bad", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+      setConfirmClose(null);
+      load();
+    }
+  }
 
   useEffect(() => {
     load();
@@ -75,9 +99,15 @@ export function LiveAccountView() {
   return (
     <div className="flex flex-col gap-4 sm:gap-6">
       <div role="note" className="rounded-lg border border-bear/40 bg-bear-soft/30 px-4 py-3 text-sm">
-        <span className="font-semibold">Live account: real money.</span> These figures come straight from your broker. This view
-        only shows the account; nothing on it places, changes or closes an order.
+        <span className="font-semibold">Live account: real money.</span> These figures come straight from your broker. Orders and
+        closes here are real and are sent only after you confirm them.
       </div>
+      {notice && (
+        <div role="status" className={cn("rounded-lg border px-4 py-3 text-sm", notice.tone === "ok" ? "border-bull/40" : "border-bear/40 text-bear")}>
+          {notice.text}
+        </div>
+      )}
+      <LiveOrderForm cash={account.cash} onDone={(n) => { setNotice(n); load(); }} />
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <LiveStat label="Equity" value={usd(account.equity)} />
@@ -118,6 +148,7 @@ export function LiveAccountView() {
                     <th className="py-2 pr-3 font-medium">Price</th>
                     <th className="py-2 pr-3 font-medium">Stop</th>
                     <th className="py-2 pr-3 font-medium">P/L</th>
+                    <th className="py-2 pr-3 font-medium" />
                   </tr>
                 </thead>
                 <tbody className="font-mono">
@@ -138,6 +169,22 @@ export function LiveAccountView() {
                         )}</td>
                       <td className={cn("py-2 pr-3", tone(p.unrealizedPl))}>
                         {usd(p.unrealizedPl)} {p.unrealizedPlPct != null && `(${pct(p.unrealizedPlPct)})`}
+                      </td>
+                      <td className="py-2 pr-3 font-sans">
+                        {confirmClose === p.symbol ? (
+                          <span className="flex items-center gap-2">
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => closeIt(p.symbol)}>
+                              {busy ? "Closing…" : "Confirm close"}
+                            </Button>
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmClose(null)}>
+                              Cancel
+                            </Button>
+                          </span>
+                        ) : (
+                          <Button size="sm" variant="outline" onClick={() => setConfirmClose(p.symbol)}>
+                            Close
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -184,6 +231,88 @@ function LiveStat({ label, value, className }: { label: string; value: string; c
       <CardContent className="p-4">
         <p className="text-xs text-muted">{label}</p>
         <p className={cn("mt-1 font-mono text-lg font-semibold", className)}>{value}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** A live buy: symbol, shares, an optional limit, an optional stop and target (both or neither). Goes through the same placement path and risk gates as every order. */
+function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { tone: "ok" | "bad"; text: string }) => void }) {
+  const [symbol, setSymbol] = useState("");
+  const [qty, setQty] = useState("");
+  const [limit, setLimit] = useState("");
+  const [stop, setStop] = useState("");
+  const [target, setTarget] = useState("");
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const num = (v: string) => (v.trim() === "" ? undefined : Number(v));
+  const q = Number(qty);
+  const lim = num(limit), st = num(stop), tp = num(target);
+  const levelsPartial = (st == null) !== (tp == null);
+  const invalid =
+    !symbol.trim() || !Number.isInteger(q) || q <= 0 ||
+    [lim, st, tp].some((v) => v !== undefined && !(v > 0)) || levelsPartial;
+
+  async function send() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: symbol.trim().toUpperCase(),
+          side: "buy",
+          qty: q,
+          mode: "live",
+          ...(lim != null ? { limitPrice: lim, entryMode: "advised" } : { entryMode: "now" }),
+          ...(st != null && tp != null ? { attachLevels: { stopLoss: st, takeProfit: tp } } : {}),
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) onDone({ tone: "bad", text: typeof body.error === "string" ? body.error : `The order failed (${res.status}).` });
+      else {
+        onDone({ tone: "ok", text: `Live buy sent: ${q} ${symbol.trim().toUpperCase()}.` });
+        setSymbol(""); setQty(""); setLimit(""); setStop(""); setTarget("");
+      }
+    } catch (e) {
+      onDone({ tone: "bad", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+      setArmed(false);
+    }
+  }
+
+  const field = "w-full rounded-md border border-border bg-transparent px-2 py-1.5 font-mono text-sm";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Place a live buy</CardTitle>
+        <CardDescription>
+          Whole shares. Leave the limit blank to buy at market. Add a stop and a target together to have them rest at the broker.
+          The account keeps $18 of cash{cash != null ? ` (cash now ${usd(cash)})` : ""}.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <label className="text-xs text-muted">Symbol<input className={field} value={symbol} onChange={(e) => { setSymbol(e.target.value); setArmed(false); }} /></label>
+          <label className="text-xs text-muted">Shares<input className={field} inputMode="numeric" value={qty} onChange={(e) => { setQty(e.target.value); setArmed(false); }} /></label>
+          <label className="text-xs text-muted">Limit (optional)<input className={field} inputMode="decimal" value={limit} onChange={(e) => { setLimit(e.target.value); setArmed(false); }} /></label>
+          <label className="text-xs text-muted">Stop<input className={field} inputMode="decimal" value={stop} onChange={(e) => { setStop(e.target.value); setArmed(false); }} /></label>
+          <label className="text-xs text-muted">Target<input className={field} inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setArmed(false); }} /></label>
+        </div>
+        {levelsPartial && <p className="text-xs text-bear">Enter both a stop and a target, or neither.</p>}
+        <div className="flex items-center gap-2">
+          {!armed ? (
+            <Button size="sm" disabled={invalid} onClick={() => setArmed(true)}>Review order</Button>
+          ) : (
+            <>
+              <span className="text-sm">Buy {q} {symbol.trim().toUpperCase()} {lim != null ? `at ${usd(lim)} limit` : "at market"} with real money?</span>
+              <Button size="sm" disabled={busy} onClick={send}>{busy ? "Sending…" : "Confirm buy"}</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setArmed(false)}>Cancel</Button>
+            </>
+          )}
+        </div>
       </CardContent>
     </Card>
   );

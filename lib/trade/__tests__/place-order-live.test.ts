@@ -175,7 +175,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("blocks the order when the risk gate disallows new entries", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "450" });
+    getAccount.mockResolvedValue({ equity: "450", cash: "450" });
     evaluateLiveCircuitBreaker.mockResolvedValue({
       decision: { newEntriesAllowed: false, state: "hard_cooldown", reason: "48h loss reached 5%." },
     });
@@ -195,7 +195,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("gates on the circuit's loss and drawdown reads only, with no daily entry count (Q8, R-019)", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "450" });
+    getAccount.mockResolvedValue({ equity: "450", cash: "450" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     placeOrder.mockResolvedValue({ id: "alpaca-order-count", status: "accepted" });
 
@@ -206,7 +206,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("submits a stop-only bracket (no take-profit leg) when attach levels are given, and writes a protocol_exits plan", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000" });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     placeOrder.mockResolvedValue({ id: "alpaca-order-2", status: "accepted" });
 
@@ -234,7 +234,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("refuses a live short on an account that can't short (a cash account or an IRA)", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000", shorting_enabled: false });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000", shorting_enabled: false });
     const result = await placeSimulatedOrder(stubSupabase(), "u1", liveShort);
     expect(result.status).toBe(409);
     expect((result.body as { code: string }).code).toBe("short_not_enabled");
@@ -243,7 +243,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("refuses a live short on a stock the broker won't lend", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000", shorting_enabled: true });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000", shorting_enabled: true });
     getAsset.mockResolvedValue({ symbol: "AAPL", tradable: true, shortable: false, easy_to_borrow: false });
     const result = await placeSimulatedOrder(stubSupabase(), "u1", liveShort);
     expect(result.status).toBe(409);
@@ -254,7 +254,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("places a live hard-to-borrow short with the warning on the response", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000", shorting_enabled: true });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000", shorting_enabled: true });
     getAsset.mockResolvedValue({ symbol: "AAPL", tradable: true, shortable: true, easy_to_borrow: false });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     placeOrder.mockResolvedValue({ id: "alpaca-short", status: "accepted" });
@@ -266,7 +266,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("refuses when a real Alpaca rejection is thrown, and logs it", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "100000" });
+    getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     placeOrder.mockRejectedValue(new Error("insufficient buying power"));
 
@@ -280,7 +280,7 @@ describe("placeSimulatedOrder — live branch", () => {
   });
   it("enforces the position-limit ceilings on a live entry, same as paper (F3.5)", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "450" });
+    getAccount.mockResolvedValue({ equity: "450", cash: "450" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
 
     const result = await placeSimulatedOrder(stubSupabase(), "u1", {
@@ -298,7 +298,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("counts broker-held positions and working live exit plans toward the ceilings", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000" });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     // Another symbol is already held, so the Novice one-correlated-group
     // ceiling refuses a second; the working plan's 150 of planned risk plus
@@ -328,7 +328,7 @@ describe("placeSimulatedOrder — live branch", () => {
     tier.value = "SYSTEM_MASTERY";
     try {
       readLiveAlpacaConnection.mockResolvedValue(connection);
-      getAccount.mockResolvedValue({ equity: "10000" });
+      getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
       evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
       getPositions.mockResolvedValue([{ symbol: "MSFT", market_value: "3000" }]);
       placeOrder.mockResolvedValue({ id: "alpaca-order-ws", status: "accepted" });
@@ -356,7 +356,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("fails closed with 502 when the broker's positions can't be read", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000" });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     getPositions.mockRejectedValue(new Error("network error"));
 
@@ -370,7 +370,7 @@ describe("placeSimulatedOrder — live branch", () => {
     // The live account's own long (ST-4), read once to judge the order protective.
     getPositions.mockResolvedValue([{ symbol: "AAPL", qty: "10", side: "long" }]);
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "450" });
+    getAccount.mockResolvedValue({ equity: "450", cash: "450" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     placeOrder.mockResolvedValue({ id: "alpaca-order-close", status: "accepted" });
 
@@ -391,7 +391,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("refuses a sixth stock: at most five open (A-RISK-08, never-failing rule 8)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "100000" });
+    getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     getPositions.mockResolvedValue(
       ["MSFT", "NVDA", "XOM", "JPM", "KO"].map((symbol) => ({ symbol, qty: "1", avg_entry_price: "100", market_value: "100" })),
@@ -412,7 +412,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("counts a resting live entry toward the five stocks, as on paper (review fix 2, 2026-10-21)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "100000" });
+    getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     getPositions.mockResolvedValue(
       ["MSFT", "NVDA", "XOM", "JPM"].map((symbol) => ({ symbol, qty: "1", avg_entry_price: "100", market_value: "100" })),
@@ -433,7 +433,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("refuses more shares than the capital carries: 30 points a share (A-RISK-01, Q4)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000" });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     // About 49.77 of capital a share at 100, so 10,000 carries 200 shares.
     const result = await placeSimulatedOrder(stubSupabase(), "u1", {
@@ -452,7 +452,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("refuses a live entry risking more than a tenth of the capital (never-failing rule 1)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "10000" });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     // $8 of risk a share: 150 shares risk $1,200, over a tenth of $10,000.
     const input = { ...baseInput, qty: 150, entryMode: "now" as const, referencePrice: 100, attachLevels: { stopLoss: 92, takeProfit: 110 } };
@@ -470,7 +470,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("sizes on the trading unit from the first verified equity, not the whole equity (A-RISK-04)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "15000" });
+    getAccount.mockResolvedValue({ equity: "15000", cash: "15000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     // Started at 10,000, now 15,000: profits have not yet equalled the start,
     // so the unit is still 10,000 and a tenth of it 1,000. 150 shares at $8
@@ -486,7 +486,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("refuses more than a tenth of the profits once they reach the first verified equity (A-RISK-07)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "12000" });
+    getAccount.mockResolvedValue({ equity: "12000", cash: "12000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     // Started at 5,000, now 12,000: 7,000 of profits, so at most 700 at risk.
     // The trading unit (A-RISK-04, from the same first equity) is 10,000, a
@@ -503,7 +503,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("takes no step-up when the win history can't be read: the unit stays at the first verified equity", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "25000" });
+    getAccount.mockResolvedValue({ equity: "25000", cash: "25000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     // Started at 10,000, now 25,000: read, the unit doubles to 20,000 (a tenth
     // 2,000), so 200 shares at $8 (1,600) pass the unit. Unread, no step-up:
@@ -519,7 +519,7 @@ describe("placeSimulatedOrder — live branch", () => {
   it("refuses a live add to a position not in profit (never-failing rule 13)", async () => {
     limits.bypass = true;
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "100000" });
+    getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     getPositions.mockResolvedValue([{ symbol: "AAPL", qty: "10", side: "long", avg_entry_price: "110", market_value: "1000" }]);
     const input = { ...baseInput, qty: 5, entryMode: "now" as const, referencePrice: 100, attachLevels: { stopLoss: 97, takeProfit: 110 } };
@@ -531,7 +531,7 @@ describe("placeSimulatedOrder — live branch", () => {
 
   it("sends the protocol's confirmed entry to the broker at the market, not as a limit (never-failing rule 9)", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "100000" });
+    getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
     placeOrder.mockResolvedValue({ id: "alpaca-order-market", status: "accepted" });
 
