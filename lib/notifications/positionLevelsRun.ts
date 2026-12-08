@@ -43,6 +43,8 @@ import type { AssetClass, Bar } from "@/lib/types";
 const BAR_MINUTES = 5;
 /** How far back the 5-minute read starts: enough to hold the latest released bar. */
 const LOOKBACK_MS = 2 * 3600_000;
+/** The bars whose range counts for "reached": the gap between the calling runs, with a bar to spare. */
+const RANGE_WINDOW_MS = 20 * 60_000;
 
 interface ExitRow {
   id: string;
@@ -122,7 +124,15 @@ export async function runPositionLevelCheck(
         const usable = availableBars(bars.get(symbol) ?? ([] as Bar[]), { timeframe: "5Min", assetClass, delayMs: feed.contractualDelayMs, evaluatedAt: now });
         const last = usable[usable.length - 1];
         if (last && last.c > 0 && Number.isFinite(last.c)) {
-          reads.set(symbol, { price: last.c, high: last.h, low: last.l, at: new Date(Date.parse(last.t) + BAR_MINUTES * 60_000).toISOString() });
+          // "Reached" reads the range of every released bar since the run
+          // before could have (the calling runs are at most 15 minutes apart),
+          // so a touch between runs is not missed; the daily dedupe keeps it
+          // to one notice.
+          const lastAt = Date.parse(last.t);
+          const recent = usable.filter((b) => Date.parse(b.t) > lastAt - RANGE_WINDOW_MS && Number.isFinite(b.h) && Number.isFinite(b.l));
+          const high = Math.max(last.c, ...recent.map((b) => b.h));
+          const low = Math.min(last.c, ...recent.map((b) => b.l));
+          reads.set(symbol, { price: last.c, high, low, at: new Date(lastAt + BAR_MINUTES * 60_000).toISOString() });
         }
       }
     }

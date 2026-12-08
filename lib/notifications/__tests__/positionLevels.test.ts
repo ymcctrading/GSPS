@@ -46,6 +46,7 @@ describe("readPositionLevels", () => {
     expect(readPositionLevels(long, { price: 96.5, low: 94.8, high: 97, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["stop:reached"]);
     expect(readPositionLevels(long, { price: 105, low: 104, high: 110.2, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["tp1:reached"]);
     expect(readPositionLevels(short, { price: 92, low: 89.5, high: 93, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["tp1:reached"]);
+    expect(readPositionLevels(short, { price: 103, low: 102, high: 105.5, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["stop:reached"]);
   });
 
   it("mirrors every level for a short", () => {
@@ -165,6 +166,30 @@ describe("runPositionLevelCheck", () => {
     expect(r).toMatchObject({ notices: 1, bell: 1, push: 1 });
     expect(push.sent).toBe(1);
     expect((inserts[1].rows[0] as { status: string }).status).toBe("sent");
+  });
+
+  it("reads a touch in an earlier bar since the last run as reached", async () => {
+    const inserts: { table: string; rows: unknown[] }[] = [];
+    const bars = {
+      ...provider,
+      fetchBarsBatch: async (symbols: string[]) =>
+        new Map(
+          symbols.map((s) => [
+            s,
+            [
+              { t: "2026-12-08T15:20:00Z", o: 100, h: 100, l: 94.5, c: 97, v: 1 },
+              { t: "2026-12-08T15:30:00Z", o: 97, h: 98, l: 97, c: 98, v: 1 },
+            ],
+          ]),
+        ),
+    } as unknown as MarketDataProvider;
+    const service = fakeService(
+      { protocol_exits: [{ id: "t1", user_id: "u1", symbol: "AAA", side: "long", entry_price: 100, stop_loss: 95, applied_stop: null, take_profit_1: 110, master_profit: 130 }], notification_log: [] },
+      inserts,
+    );
+    const r = await runPositionLevelCheck(service, bars, new Date("2026-12-08T16:00:00Z"));
+    expect(r).toMatchObject({ notices: 1, bell: 1 });
+    expect((inserts[0].rows[0] as { title: string }).title).toBe("AAA long: stop reached");
   });
 
   it("does not read equities outside the regular session", async () => {
