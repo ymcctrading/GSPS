@@ -4,7 +4,8 @@
  * pass that (open monitors ran to 4,361 on 2026-12-08) goes through this.
  * The caller orders the query by a unique column so pages don't overlap. A
  * failed page throws, so a partial read is never taken for the whole.
- * Engineering only (no market rule).
+ * Assumes the project's API row cap (`max_rows`) is 1,000; lower it and this
+ * stops after the first page. Engineering only (no market rule).
  */
 
 export const ROW_PAGE = 1000;

@@ -15,7 +15,7 @@
  * through the plan's entry (or its stop) as of a stated time. It never says
  * "buy", "now" or "filled". The plan's entry still waits for its confirmation
  * on closed bars after the open (`lib/trade/place-order.ts`), and a gap is
- * read as Gann reads one: an opening gap in new territory can be the
+ * read as the method reads one (ref: SRC-007): an opening gap in new territory can be the
  * culmination of the move, and a filled gap reverses the minor trend only
  * (ref: SRC-007 pp. 319-325, built in `lib/gann/extremeRules.ts`). So the
  * notice tells the member to look before the open, not to chase. A gap
@@ -32,10 +32,10 @@
  * Deduplicated once a New York day per member, symbol, side and kind, so three
  * runs in a morning send each notice once. Push and the bell only, never email.
  *
- * Mandate: 1. Gann as above; the plan's entry and stop are the method's, and
+ * Mandate: 1. The method as above; the plan's entry and stop are the method's, and
  * the point measure is `pricePoint`. Nothing new is decided. 2. No
- * periodicity claim (Dewey N/A); the window is the premarket session's own,
- * anchored to the clock. 3. Hermetic: Cause and Effect (the notice claims the
+ * periodicity claim (the cycle standard, SRC-032, N/A); the window is the premarket session's own,
+ * anchored to the clock. 3. Design principles: Cause and Effect (the notice claims the
  * cause it saw, the gap, not its effect), Rhythm (rides the morning's
  * returning runs, no stored counter), Polarity (every rule has its short
  * mirror). Law of Creation: the night's plan ⊗ the morning's premarket price
