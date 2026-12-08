@@ -104,6 +104,12 @@ export function chooseLiveContract(
     openInterest?: Map<string, number>;
     minOpenInterest?: number;
     /**
+     * The smallest delta taken (owner, 2026-12-08: "a good strike price has a
+     * delta north of .24"; under it the contract rarely pays). A contract whose
+     * delta the feed does not give is not taken when this is set.
+     */
+    minDelta?: number;
+    /**
      * The strike to aim for (the setup's TP1, owner 2026-11-13: buy the call
      * whose strike sits near where the move is expected to reach, cheaper for
      * being out of the money, and sell early on a profit). When it lies on
@@ -136,10 +142,11 @@ export function chooseLiveContract(
     const limitPrice = floorTick(budget / (100 * qty), ask);
     if (!(limitPrice >= ask)) continue;
     const d = s.greeks?.delta;
+    if (q.minDelta != null && !(typeof d === "number" && Number.isFinite(d) && Math.abs(d) >= q.minDelta)) continue;
     cands.push({ symbol: symbol.toUpperCase(), expiration: p.expiration, strike: p.strike, ask, qty, limitPrice, delta: typeof d === "number" && Number.isFinite(d) ? Math.abs(d) : null, days });
   }
   if (cands.length === 0) {
-    const filters = [q.maxSpreadFrac != null ? `a spread within ${Math.round(q.maxSpreadFrac * 100)}% of the ask` : "", q.minOpenInterest != null ? `open interest of ${q.minOpenInterest} or more` : ""].filter(Boolean);
+    const filters = [q.maxSpreadFrac != null ? `a spread within ${Math.round(q.maxSpreadFrac * 100)}% of the ask` : "", q.minOpenInterest != null ? `open interest of ${q.minOpenInterest} or more` : "", q.minDelta != null ? `a delta of ${q.minDelta} or more` : ""].filter(Boolean);
     return { reason: `No ${q.type} on ${q.underlying} ${minDays} to ${maxDays} days out${filters.length ? ` with ${filters.join(" and ")}` : ""} costs $${budget.toFixed(2)} or less (the cash above the $${LIVE_ACCOUNT_RESERVE} the account keeps).` };
   }
   // Distance out of the money, in the stock's price: negative is in the money.

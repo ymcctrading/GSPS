@@ -54,6 +54,20 @@ describe("the plan's contract filter", () => {
     expect(chooseLiveContract(chain, { ...q, openInterest: oi })).toMatchObject({ symbol: "AAA261127C00056000" });
   });
 
+  it("refuses a contract under the delta floor, or one with no delta, when a floor is set", () => {
+    const chain = {
+      AAA261127C00055000: quote(0.09, 0.08, 0.2), // delta .20: under the floor
+      AAA261127C00056000: quote(0.08, 0.07, 0.26), // delta .26: taken
+      AAA261127C00057000: quote(0.07, 0.065), // no delta: refused
+    };
+    const all = new Map(Object.keys(chain).map((k) => [k, 500]));
+    expect(chooseLiveContract(chain, { ...q, openInterest: all, minDelta: 0.24 })).toMatchObject({ symbol: "AAA261127C00056000" });
+    const none = { AAA261127C00055000: quote(0.09, 0.08, 0.2) };
+    expect(chooseLiveContract(none, { ...q, openInterest: all, minDelta: 0.24 })).toMatchObject({ reason: expect.stringContaining("delta of 0.24") });
+    expect(OPTION_PLAN.minDelta).toBe(0.24);
+    expect(OPTION_PLAN.deltaFloorEquity).toBe(200);
+  });
+
   it("aims the strike at the setup's TP1 when it lies on the trade's side", () => {
     const chain = {
       AAA261127C00051000: quote(0.09, 0.08, 0.45),
@@ -183,7 +197,7 @@ describe("optionPlanPass", () => {
     alpaca.listOptionContracts.mockResolvedValue([{ symbol: CALL, open_interest: "350" }]);
     data.fetchDayRanges.mockResolvedValue(new Map([["RUN", { price: 20, high: 21, low: 19 }]]));
     // The chain answers a query by underlying; held contracts are valued from their own quotes.
-    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [CALL]: quote(0.09, 0.08, 0.2) }));
+    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [CALL]: quote(0.09, 0.08, 0.3) }));
   });
 
   it("carries the app's Execute-grade trade as a call and rests a +50% take-profit while the account is small", async () => {
@@ -216,7 +230,7 @@ describe("optionPlanPass", () => {
     expect(planSpreadLimit(10)).toBe(0.5);
     expect(planSpreadLimit(199.99)).toBe(0.5);
     expect(planSpreadLimit(200)).toBe(0.2);
-    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(0.1, 0.06, 0.2) }); // 40% wide
+    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(0.1, 0.06, 0.3) }); // 40% wide
     alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
     await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
@@ -249,7 +263,7 @@ describe("optionPlanPass", () => {
   it("buys a put for a short", async () => {
     const PUT = "RUN261127P00018000";
     alpaca.listOptionContracts.mockResolvedValue([{ symbol: PUT, open_interest: "350" }]);
-    data.fetchOptionSnapshots.mockResolvedValue({ [PUT]: quote(0.09, 0.08, -0.2) });
+    data.fetchOptionSnapshots.mockResolvedValue({ [PUT]: quote(0.09, 0.08, -0.3) });
     alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
     await optionPlanPass(supabase, creds, account, [], OPEN, [line({ side: "short", stop: 22, tp1: 16 })], new Set(), Date.now() + 30_000, MON_11);
@@ -378,7 +392,7 @@ describe("optionPlanPass", () => {
     expect(late.held.join(" ")).toMatch(/last hour/);
     // A test day may buy a contract expiring that day; live never takes one inside 7 days.
     const ODTE = "RUN261113C00022000";
-    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [ODTE]: quote(0.05, 0.04, 0.2) }));
+    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [ODTE]: quote(0.05, 0.04, 0.3) }));
     alpaca.listOptionContracts.mockResolvedValue([{ symbol: ODTE, open_interest: "900" }]);
     await optionPlanPass(supabase, creds, account, [], fri, [line({ positionId: ID2, openedAt: new Date(FRI_11).toISOString(), entry: 19 })], new Set(), Date.now() + 30_000, FRI_11, { mode: "paper", fixedBudget: 10 });
     expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: ODTE, side: "buy" }));
@@ -390,7 +404,7 @@ describe("optionPlanPass", () => {
     const FRI_11 = Date.parse("2026-11-13T16:00:00Z");
     const fri = { isOpen: true, nextClose: Date.parse("2026-11-13T21:00:00Z") };
     const ODTE = "RUN261113C00022000";
-    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [ODTE]: quote(0.05, 0.04, 0.2) }));
+    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [ODTE]: quote(0.05, 0.04, 0.3) }));
     alpaca.listOptionContracts.mockResolvedValue([{ symbol: ODTE, open_interest: "900" }]);
     data.fetchDayRanges.mockResolvedValue(new Map([["RUN", { price: 20, high: 20.1, low: 19 }]]));
     alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
@@ -434,7 +448,7 @@ describe("optionPlanPass", () => {
   it("paper practices at the live size", async () => {
     alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
-    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(0.09, 0.08, 0.2), RUN261127C00020000: quote(0.9, 0.8, 0.5) });
+    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(0.09, 0.08, 0.3), RUN261127C00020000: quote(0.9, 0.8, 0.5) });
     alpaca.listOptionContracts.mockResolvedValue([{ symbol: CALL, open_interest: "350" }, { symbol: "RUN261127C00020000", open_interest: "900" }]);
     const big = { ...account, equity: "100000", last_equity: "100000", cash: "100000" };
     await optionPlanPass(supabase, creds, big, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11, { mode: "paper", fixedBudget: 10 });
@@ -448,6 +462,20 @@ describe("optionPlanPass", () => {
     const big = { ...account, equity: "600", last_equity: "600", cash: "600" };
     await optionPlanPass(supabase, creds, big, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(2, creds, expect.objectContaining({ side: "sell", limitPrice: 0.18 }));
+  });
+
+  it("takes a contract under a .24 delta while equity is under $200, and refuses it from $200 up", async () => {
+    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [CALL]: quote(0.09, 0.08, 0.1) }));
+    alpaca.placeOrder.mockResolvedValueOnce({ id: "b1", status: "accepted" }).mockResolvedValueOnce({ id: "t1", status: "new" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
+    const small = await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(small.placed).toBeGreaterThan(0);
+    alpaca.placeOrder.mockClear();
+    const big = { ...account, equity: "250", last_equity: "250", cash: "250" };
+    const refused = await optionPlanPass(supabase, creds, big, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(refused.placed).toBe(0);
+    expect(refused.held.join(" ")).toMatch(/delta of 0\.24/);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
   it("uses the plan's figures", () => {
