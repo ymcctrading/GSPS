@@ -53,6 +53,7 @@ import { closePaperPosition } from "@/lib/trade/close-position";
 import { pickOptionContract } from "@/lib/trade/option-pick";
 import { getTradePlan } from "@/lib/lifecycle/store";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { logOption, noticeOption } from "@/lib/trade/sim-option-log";
 
 /**
  * Engineering choices, labelled. The baseline is the general rule; the lenient
@@ -187,6 +188,8 @@ async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExi
     const why = reason == null ? `Holding: ${priced ? `premium ${premium}` : "no premium quote"}, ${armed ? "break-even sell armed" : "not yet up 50%"}.` : `Held: market closed (${EXIT_WORDS[reason]}).`;
     await writer.from("sim_option_exits").update({ armed, held_reason: why, last_checked_at: nowIso }).eq("id", row.id).eq("status", "working");
     out.held.push(`${row.symbol}: ${why}`);
+    // One record line a day per reason; the premium's change is not a new reason.
+    await logOption(supabase, userId, "held", row.symbol, reason == null ? (armed ? "Holding: break-even sell armed." : "Holding: no exit rule has fired.") : why, now);
     return;
   }
   const closed = await closePaperPosition(supabase, userId, row.symbol);
@@ -208,6 +211,10 @@ async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExi
     .eq("id", row.id)
     .eq("status", "working");
   out.closed.push(`${row.symbol}: ${EXIT_WORDS[reason]}`);
+  const sold = closed.order?.filled_avg_price ?? (priced ? premium : null);
+  const result = sold != null ? ` Paid $${row.entry_premium.toFixed(2)}, sold at $${Number(sold).toFixed(2)} a share (${(((Number(sold) - row.entry_premium) / row.entry_premium) * 100).toFixed(0)}%).` : "";
+  await logOption(supabase, userId, "sold", row.symbol, `${EXIT_WORDS[reason]}${result}`, now);
+  await noticeOption(supabase, userId, row.underlying, `Sold ${row.underlying} option`, `${row.symbol}: ${EXIT_WORDS[reason]}${result}`);
 }
 
 /** The owner runs the lenient profile for the run to $15,000; the baseline is what a member would get. */
@@ -264,9 +271,11 @@ export async function openSimOptions(
     .filter((c) => (scores.get(`${c.instrument.toUpperCase()}:${c.direction}`) ?? -1) >= OPTION_PLAN.minScore && !taken.has(c.plan_id))
     .sort((a, b) => (scores.get(`${b.instrument.toUpperCase()}:${b.direction}`) ?? 0) - (scores.get(`${a.instrument.toUpperCase()}:${a.direction}`) ?? 0));
 
-  const note = (symbol: string, bought: string | { symbol: string }) => {
-    if (typeof bought === "string") out.held.push(`${symbol}: ${bought}`);
-    else {
+  const note = async (symbol: string, bought: string | { symbol: string }) => {
+    if (typeof bought === "string") {
+      out.held.push(`${symbol}: ${bought}`);
+      await logOption(supabase, userId, "held", symbol, bought, now);
+    } else {
       open += 1;
       out.opened.push(bought.symbol);
     }
@@ -276,10 +285,11 @@ export async function openSimOptions(
     const hold = entryHold(now, open, profile);
     if (hold) {
       out.held.push(`${c.instrument}: ${hold}`);
+      await logOption(supabase, userId, "held", c.instrument, hold, now);
       return out; // a gate that holds one holds all, the fund lane included
     }
     try {
-      note(c.instrument, await openFromPlan(supabase, userId, c, now, profile));
+      await note(c.instrument, await openFromPlan(supabase, userId, c, now, profile));
     } catch (e) {
       out.errors.push(`${c.instrument}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -290,10 +300,11 @@ export async function openSimOptions(
     const hold = entryHold(now, open, profile);
     if (hold) {
       out.held.push(`${symbol}: ${hold}`);
+      await logOption(supabase, userId, "held", symbol, hold, now);
       break;
     }
     try {
-      note(symbol, await openSameDayFund(supabase, userId, symbol, now, profile, deps.scan ?? ((s) => scanTicker(s))));
+      await note(symbol, await openSameDayFund(supabase, userId, symbol, now, profile, deps.scan ?? ((s) => scanTicker(s))));
     } catch (e) {
       out.errors.push(`${symbol}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -412,5 +423,8 @@ async function buyContract(
   // The contract is held either way; without its row nothing would watch it,
   // so say so loudly instead of dropping the error.
   if (error) throw new Error(`Bought ${pick.symbol} but its exit watch could not be saved: ${error.message}`);
+  const what = `Bought 1 ${q.underlying.toUpperCase()} ${type} (${pick.symbol}), strike ${pick.strike}, expires ${pick.expiration}, at about $${paid.toFixed(2)} a share ($${(paid * 100).toFixed(0)} a contract)${q.sameDay ? ", a same-day contract sold before the bell" : ""}.`;
+  await logOption(supabase, userId, "bought", pick.symbol, what, q.now);
+  await noticeOption(supabase, userId, q.underlying.toUpperCase(), `Bought ${q.underlying.toUpperCase()} option`, what);
   return { symbol: pick.symbol };
 }
