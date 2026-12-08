@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { TradeRecord } from "../trade-record";
 import { readTradeRecord } from "@/lib/portfolio/tradeRecord";
 
@@ -57,9 +57,11 @@ describe("TradeRecord", () => {
     fireEvent.click(screen.getAllByText("Add a note")[0]);
     fireEvent.change(screen.getByPlaceholderText(/What you saw/), { target: { value: " bought into resistance " } });
     fireEvent.click(screen.getByText("Save note"));
-    await waitFor(() => expect(screen.getByText("bought into resistance")).toBeTruthy());
+    // Wait for the save to finish, not for the typed words: the textarea holds
+    // them too, so they match while the button still reads "Saving…".
+    expect((await screen.findAllByText("Edit note")).length).toBe(1);
+    expect(screen.getByText("bought into resistance").tagName).toBe("P");
     const put = fetchMock.mock.calls.find(([u]) => String(u) === "/api/trade-notes")!;
     expect(JSON.parse(String(put[1]?.body))).toMatchObject({ tradeLogId: "t3" });
-    expect(screen.getAllByText("Edit note").length).toBe(1);
   });
 });
