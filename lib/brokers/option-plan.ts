@@ -87,6 +87,8 @@ export const OPTION_PLAN = {
   smallBudgetSpreadFrac: 0.5,
   smallBudget: 200,
   minOpenInterest: 100,
+  /** Owner, 2026-12-08: no contract under a delta of .24; the strike may sit out of the money while the account is small. */
+  minDelta: 0.24,
   minScore: EXECUTE_SCORE_THRESHOLD,
   /** Losses in a row that stop entries for the next trading day. */
   lossesInARow: 2,
@@ -594,7 +596,7 @@ export async function optionPlanPass(
       }
       const c = chooseLiveContract(chain, {
         underlying: sym, type, underlyingPrice: price, budget, today, minDays, maxDays: OPTION_PLAN.maxDays,
-        maxSpreadFrac: planSpreadLimit(budget), strikeTarget: l.tp1, openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest,
+        maxSpreadFrac: planSpreadLimit(budget), strikeTarget: l.tp1, openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: OPTION_PLAN.minDelta,
       });
       if ("reason" in c) {
         reasons.push(`${sym} (${l.score}/9): ${c.reason}`);
