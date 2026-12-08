@@ -46,6 +46,7 @@ import { isProtectiveOrder } from "@/lib/trade/kill-switch";
 import type { createClient } from "@/lib/supabase/server";
 import type { AssetClass } from "@/lib/types";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { profileColumnsFor } from "@/lib/trade/exit-profile-plan";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -907,6 +908,17 @@ async function attachRestingExitPlan(
       exits_attached_at: now,
       applied_stop: levels.stopLoss,
       applied_stop_reason: "protocol",
+      // The member's exit profile: reductions in steps (paper first).
+      ...(exitPlan.runnerQty > 0 && exitPlan.scaleOutQty === 0
+        ? await profileColumnsFor(supabase, userId, {
+            symbol,
+            side: side === "buy" ? "long" : "short",
+            entry: fillPrice,
+            stop: levels.stopLoss,
+            tp1: levels.takeProfit,
+            mtp: levels.masterProfit ?? null,
+          })
+        : {}),
     })
     .select("id")
     .maybeSingle();
