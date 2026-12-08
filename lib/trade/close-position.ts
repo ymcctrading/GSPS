@@ -20,7 +20,7 @@ import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { brokerStatusFrom, recordOrderExecution } from "@/lib/learning/record";
 import { buildTradeLogRow } from "@/lib/portfolio/trade-log";
 import { insertTradeLog } from "@/lib/portfolio/trade-log-insert";
-import { closeSimPlanForSymbol } from "@/lib/trade/exit-manager-sim";
+import { closeSimPlanForSymbol, trimSimPlansForSymbol } from "@/lib/trade/exit-manager-sim";
 
 export interface ClosedPosition {
   ok: true;
@@ -43,11 +43,24 @@ export interface CloseRefused {
   code: "managed_partial_close";
 }
 
+/** True when every working plan on the symbol can give up part of its shares (no merged lots). */
+async function canTrimPlans(supabase: SupabaseClient, userId: string, symbol: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("protocol_exits")
+    .select("lots")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .eq("symbol", symbol)
+    .eq("status", "working")
+    .is("merged_into", null);
+  if (error) return false;
+  return (data ?? []).every((r) => !Array.isArray(r.lots) || r.lots.length === 0);
+}
+
 /**
  * Close `qty` of a paper position (all of it when omitted) at market. A part
- * of a position with a working managed exit is refused: the plan exits the
- * whole position (Q14), and selling a part would leave it working on shares
- * no longer held.
+ * of a position with a working managed exit is sold and taken out of its
+ * plan(s), which keep managing what is left.
  */
 export async function closePaperPosition(
   supabase: SupabaseClient,
@@ -59,10 +72,15 @@ export async function closePaperPosition(
   const startedAt = Date.now();
   const before = await getOpenPosition(supabase, userId, ticker);
   if (!before) return { ok: true, alreadyFlat: true };
-  if (qty != null && qty < before.qty - 1e-6 && (await hasWorkingPlan(supabase, userId, ticker)) !== false) {
+  const part = qty != null && qty < before.qty - 1e-6;
+  const managed = part ? (await hasWorkingPlan(supabase, userId, ticker)) !== false : false;
+  // A part of a managed position is sold and taken out of its plan(s), which
+  // keep managing the rest. A plan that can't be read, or a pyramided line
+  // whose lots would no longer match, is refused with nothing sold.
+  if (managed && !(await canTrimPlans(supabase, userId, ticker))) {
     return {
       ok: false,
-      error: `Your ${ticker} position runs on a managed exit, which exits the whole position, so part of it can't be sold on its own. Close all of it, or edit its exit levels. Nothing was sold.`,
+      error: `Your ${ticker} position runs on a managed exit that can't be split here, so part of it can't be sold on its own. Close all of it, or edit its exit levels. Nothing was sold.`,
       code: "managed_partial_close",
     };
   }
@@ -76,8 +94,11 @@ export async function closePaperPosition(
   // across whatever tranches already filled plus this close.
   const plan = fullClose ? await closeSimPlanForSymbol(supabase, userId, ticker, fill.price) : null;
 
-  let tradeLogged = plan != null;
-  if (!plan) {
+  // A part of a managed position: the plans give up the shares and log them.
+  const trimmed = managed ? await trimSimPlansForSymbol(supabase, userId, ticker, fill.qty, fill.price) : null;
+
+  let tradeLogged = plan != null || (trimmed != null && trimmed.logged);
+  if (!plan && !managed) {
     const row = buildTradeLogRow({
       userId,
       position: {
