@@ -103,6 +103,11 @@ jobs:
           export VERCEL_GIT_REPO_SLUG=gsps
           # The free instance has 512 MB; keep Node's heap under it.
           export NODE_OPTIONS=--max-old-space-size=400
+          # Real-time equity data, declared and verified by the owner on 2026-12-08
+          # (docs/DATA_DELAY_AND_FRESHNESS.md, "Live-feed transition"): the free
+          # IEX feed's latest trade and quote were under a second old at 10:15 AM ET.
+          export MARKET_DATA_REALTIME=true
+          export MARKET_DATA_REALTIME_VERIFIED_AT=2026-12-08T15:15:03Z
           # Only the names below, and only those with a value, so a secret not
           # yet added leaves its feature off instead of set to "". The PUT
           # replaces the service's whole environment.
@@ -111,7 +116,8 @@ jobs:
           names = """NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_VAPID_PUBLIC_KEY
           VAPID_SUBJECT RESEND_FROM VERCEL_GIT_REPO_OWNER VERCEL_GIT_REPO_SLUG CRON_SECRET SUPABASE_SECRET_KEY
           ALPACA_API_KEY ALPACA_API_SECRET CREDENTIALS_ENCRYPTION_KEY RESEND_API_KEY VAPID_PRIVATE_KEY SEC_USER_AGENT FINNHUB_API_KEY
-          TWELVE_DATA_API_KEY OANDA_API_KEY SENTRY_DSN NEXT_PUBLIC_SENTRY_DSN NODE_OPTIONS GIT_COMMIT_SHA""".split()
+          TWELVE_DATA_API_KEY OANDA_API_KEY SENTRY_DSN NEXT_PUBLIC_SENTRY_DSN NODE_OPTIONS GIT_COMMIT_SHA
+          MARKET_DATA_REALTIME MARKET_DATA_REALTIME_VERIFIED_AT""".split()
           env = [{"key": n, "value": os.environ[n]} for n in names if os.environ.get(n)]
           json.dump(env, sys.stdout)
           print("Set:", ", ".join(sorted(e["key"] for e in env)), file=sys.stderr)

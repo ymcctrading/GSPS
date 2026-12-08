@@ -52,6 +52,7 @@ Owner directives DATA-DELAY-001 and NOTIFY-FRESHNESS-001. Full record and covera
   - The flag alone reads as delayed.
   - Never set either without the owner's go-ahead.
   - Replays keep the contract's delay whatever the environment.
+  - **Fired 2026-12-08 (owner's go-ahead):** both variables are written by `deploy-render.yml` after the free IEX feed measured under a second late at 10:15 AM ET; details in `docs/DATA_DELAY_AND_FRESHNESS.md`. The 15Min execution timeframe is a separate override and is unchanged.
 
 ### Execution timeframe — reverted to 15Min early (2026-09-09 through 2026-09-17)
 
