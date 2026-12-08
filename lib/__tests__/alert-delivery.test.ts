@@ -160,15 +160,16 @@ describe("intraday bell delivery", () => {
     expect(await recordIntradayBells(db.client, [alert("SPY")], { ...args, now })).toBe(0);
     now = new Date("2026-10-21T19:50:00Z");
     expect(await recordIntradayBells(db.client, [alert("SPY")], { ...args, now })).toBe(0);
-    // Turned down, then up again: each turn is a new move.
+    // Turned down: a sale is for study only (lib/trade/short-study.ts), so it
+    // writes nothing, and the long after it is the same standing move.
     now = new Date("2026-10-21T20:00:00Z");
-    expect(await recordIntradayBells(db.client, [alert("SPY", { direction: "down" })], { ...args, now })).toBe(2);
+    expect(await recordIntradayBells(db.client, [alert("SPY", { direction: "down" })], { ...args, now })).toBe(0);
     now = new Date("2026-10-21T20:15:00Z");
-    expect(await recordIntradayBells(db.client, [alert("SPY")], { ...args, now })).toBe(2);
+    expect(await recordIntradayBells(db.client, [alert("SPY")], { ...args, now })).toBe(0);
     // The next New York session starts afresh.
     now = new Date("2026-10-22T14:00:00Z");
     expect(await recordIntradayBells(db.client, [alert("SPY")], { ...args, now })).toBe(2);
-    expect(db.tables.in_app_notifications).toHaveLength(8);
+    expect(db.tables.in_app_notifications).toHaveLength(4);
   });
 
   it("writes a notice at a plan's entry once in 12 hours, as before", async () => {
@@ -192,11 +193,12 @@ describe("intraday bell delivery", () => {
     expect(await recordIntradayBells(db.client, [alert("SPY", { type: "trend_continuation" } as Partial<Alert>)], args)).toBe(2);
   });
 
-  it("treats the other direction as a new signal", async () => {
+  it("writes no sale to the bell: shorts are for study only", async () => {
     const db = fakeDb(seed());
     const args = { intervalBySymbol: new Map([["SPY", 1]]), now };
     await recordIntradayBells(db.client, [alert("SPY")], args);
-    expect(await recordIntradayBells(db.client, [alert("SPY", { direction: "down" })], args)).toBe(2);
+    // A sale is for study only (lib/trade/short-study.ts): the bell holds it.
+    expect(await recordIntradayBells(db.client, [alert("SPY", { direction: "down" })], args)).toBe(0);
   });
 
   it("keeps Pro's notices within its daily bound of setups, by symbol", async () => {
@@ -217,7 +219,7 @@ describe("intraday bell delivery", () => {
     // A new signal on a symbol already noticed today still reaches them; a sixth symbol does not.
     now = new Date("2026-10-21T16:30:00Z");
     expect(
-      await recordIntradayBells(db.client, [alert("SPY", { direction: "down" }), alert("AAPL")], {
+      await recordIntradayBells(db.client, [alert("SPY", { type: "trend_continuation" } as Partial<Alert>), alert("AAPL")], {
         intervalBySymbol,
         now,
       }),

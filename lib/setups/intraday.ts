@@ -33,6 +33,7 @@
  * scanner itself advises against.
  */
 
+import { SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
 import { NOTICE_SIGNALS, SIGNAL_LABELS, SIGNAL_DESCRIPTIONS, tradeHold } from "@/lib/scanner/intradayDisplay";
 import type { Alert, RecentSystemAlert } from "@/lib/scanner/intraday";
 import type { IntradayChartPlan } from "@/lib/chart/planForTimeframe";
@@ -163,6 +164,13 @@ export function intradayChecks(alert: Alert): SetupCheck[] {
 }
 
 export function buildIntradaySynopsis(alert: Alert): string {
+  const text = synopsisOf(alert);
+  // A short held only because shorts are for study (lib/trade/short-study.ts)
+  // keeps its levels on the card, for study, with the note after them.
+  return tradeHold(alert) === SHORT_STUDY_HOLD && !isReversalRisk(alert) ? `${text} ${SHORT_STUDY_HOLD}` : text;
+}
+
+function synopsisOf(alert: Alert): string {
   if (isReversalRisk(alert)) {
     return `${SIGNAL_DESCRIPTIONS.reversal_risk} ${alert.whyThisAppeared}`;
   }
@@ -175,7 +183,7 @@ export function buildIntradaySynopsis(alert: Alert): string {
   // A signal held from trading (measured losing, against the main trend, or after its pullback over-balanced)
   // is shown for study, not as a plan.
   const held = tradeHold(alert);
-  if (held) return `${first} ${held}`;
+  if (held && held !== SHORT_STUDY_HOLD) return `${first} ${held}`;
 
   const levels = intradayLevels(alert);
   if (levels.entry == null || levels.stop == null) return first;

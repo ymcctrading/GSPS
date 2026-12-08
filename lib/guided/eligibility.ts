@@ -52,6 +52,7 @@
  * what a maintainer reads when a symbol they expected did not appear.
  */
 
+import { isStudyOnlyShort, SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
 import type { ScanResult } from "@/lib/types";
 import { meetsLiquidityFloor } from "@/lib/scan/liquidity";
 import { MIN_GUIDED_QTY } from "@/lib/guided/config";
@@ -95,6 +96,10 @@ export function assessEligibility(
     reasons.push(`Scan failed: ${result.error}`);
     return { eligible: false, reasons };
   }
+
+  // Stock shorts are for study only (owner, 2026-12-08;
+  // lib/trade/short-study.ts): Guided Mode recommends none.
+  if (isStudyOnlyShort(result.direction)) reasons.push(SHORT_STUDY_HOLD);
 
   // A breached stop retires the plan (owner decision, 2026-09-30;
   // lib/gann/stopBreach.ts). Named first so the reason a person reads is the
@@ -192,17 +197,20 @@ export function stillMatches(
   },
   shortable?: boolean,
 ): { ok: boolean; reason: string | null } {
-  const verdict = assessEligibility(result, shortable);
-  if (!verdict.eligible) {
-    return { ok: false, reason: verdict.reasons[0] };
-  }
-
+  // The flip is named first: it is the real reason a flipped plan fails,
+  // even where the new side is also ineligible (a short, while shorts are
+  // for study only).
   if (result.direction !== agreed.direction) {
     return {
       ok: false,
       reason:
         "This setup has flipped direction since the recommendation was shown, so the order wasn't placed. Refresh for the current plan.",
     };
+  }
+
+  const verdict = assessEligibility(result, shortable);
+  if (!verdict.eligible) {
+    return { ok: false, reason: verdict.reasons[0] };
   }
 
   const levels = result.levels!;

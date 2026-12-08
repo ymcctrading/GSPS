@@ -1,5 +1,6 @@
 "use client";
 
+import { isStudyOnlyShort, SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Check, ChevronDown, ChevronUp, Minus, X } from "lucide-react";
@@ -147,6 +148,9 @@ export function SetupCardPanel({
         <p className="text-sm leading-relaxed">{model.synopsis}</p>
       )}
       {model.setAsideNote && <p className="text-xs text-muted">{model.setAsideNote}</p>}
+      {isStudyOnlyShort(model.side) && !model.setAsideNote?.includes(SHORT_STUDY_HOLD) && !model.synopsis?.includes(SHORT_STUDY_HOLD) && (
+        <p className="text-xs text-muted">{SHORT_STUDY_HOLD}</p>
+      )}
 
       {full && (
         <>

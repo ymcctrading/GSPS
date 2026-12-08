@@ -50,6 +50,7 @@ import { checkAlertFreshness } from "@/lib/notifications/freshness";
 import { tickerHref } from "@/lib/routes";
 import { etDateKey } from "@/lib/market/session";
 import { APPROACH_NOTICES, NOTICE_SIGNALS } from "@/lib/scanner/intradayDisplay";
+import { isStudyOnlyShort } from "@/lib/trade/short-study";
 import { approachDue, approachLeadMinutes } from "@/lib/scanner/entryApproach";
 import { storedIdsFor } from "@/lib/scanner/storedSignalIds";
 
@@ -205,7 +206,11 @@ export async function notifySubscribedUsers(
       const minScore = row?.min_score ?? DEFAULT_PREFS.min_score;
       const policy = await getUserEntitlementPolicy(service, userId);
       const mine = dueForLead(
-        alertsForTier(alerts, policy, args.intervalBySymbol).filter((a) => alertScore(a) >= minScore),
+        // A short is for study only (lib/trade/short-study.ts): never pushed,
+        // save a reversal-risk warning, which protects a held position.
+        alertsForTier(alerts, policy, args.intervalBySymbol).filter(
+          (a) => alertScore(a) >= minScore && (a.type === "reversal_risk" || !isStudyOnlyShort(a.direction)),
+        ),
         approachLeadMinutes(row?.entry_lead_minutes),
       );
       if (mine.length === 0) continue;

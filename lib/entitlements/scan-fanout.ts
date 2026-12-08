@@ -10,6 +10,7 @@
  * callers pass in the qualifying ranked setups a scan already produced.
  */
 
+import { isStudyOnlyShort } from "@/lib/trade/short-study";
 import { isQualifiedSetup } from "@/lib/dashboard/bestPlan";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectVisibleResults, type RankedSetup } from "@/lib/entitlements/result-selection";
@@ -195,6 +196,10 @@ export async function evaluateMonitorsAndNotify(
     // setup that was never live. The Reject is handled below, as the
     // invalidation it is.
     if (!isQualifiedSetup(setup.value.decision)) continue;
+    // Stock shorts are for study only (lib/trade/short-study.ts, owner
+    // 2026-12-08): the setup stays on the lists, but arms no monitor, so it
+    // sends no alert, makes no plan and nothing automated trades it.
+    if (isStudyOnlyShort(setup.side)) continue;
 
     // Advance any already-open AWAITING_ENTRY_CONFIRMATION plan for this
     // symbol before evaluating the monitor -- confirmation is observed

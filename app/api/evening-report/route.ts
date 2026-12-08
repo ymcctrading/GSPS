@@ -449,6 +449,7 @@ export async function GET(req: NextRequest) {
       held:
         tradeHold({
           type: storedSignalType(String(a.signal_id)),
+          direction: sideOf(String(a.signal_type)),
           againstDailyTrend: a.metadata?.againstDailyTrend === true,
           reactionOverbalanced: a.metadata?.reactionOverbalanced === true,
           againstMainTrend: a.metadata?.againstMainTrend === true,

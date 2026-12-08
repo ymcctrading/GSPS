@@ -44,6 +44,7 @@
  * trigger to be past.
  */
 
+import { isStudyOnlyShort } from "@/lib/trade/short-study";
 import { pricePoint } from "@/lib/gann/pointScale";
 import { isTradingDay } from "@/lib/market/calendar";
 import { isCryptoSymbol } from "@/lib/market/cryptoSymbol";
@@ -136,6 +137,8 @@ export function readPremarketGap(
   prevClose: number | null = null,
 ): PremarketGap | null {
   if (isCryptoSymbol(symbol) || !read) return null;
+  // A short plan is for study only (lib/trade/short-study.ts): no premarket gap notice.
+  if (isStudyOnlyShort(plan.direction)) return null;
   const { price, at } = read;
   if (!(price > 0) || !Number.isFinite(price)) return null;
   if (!(plan.entry > 0) || !(plan.stop > 0)) return null;

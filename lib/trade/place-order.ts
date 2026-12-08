@@ -56,6 +56,7 @@ import {
   type AlpacaCreds,
 } from "@/lib/brokers/alpaca";
 import { hardToBorrowWarning, liveShortAccountRefusal, opensShort, shortAssetRefusal } from "@/lib/trade/short-eligibility";
+import { studyOnlyShortRefusal, studyOnlyShortWarning } from "@/lib/trade/short-study";
 import { closePaperPosition } from "@/lib/trade/close-position";
 import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { workingLiveEntries, type WorkingLiveEntry } from "@/lib/trade/live-working-entries";
@@ -499,6 +500,8 @@ export async function placeSimulatedOrder(
   supabase: SupabaseClient,
   userId: string,
   input: OrderInput,
+  /** `automated`: placed by GSPS, not typed on the ticket (Guided Mode, the demo, pyramid adds, the portfolio manager). */
+  options: { automated?: boolean } = {},
 ): Promise<PlacedOrder> {
   // Refuse before anything is written or priced.
   // The simulator fills synchronously, so there is no "accepted but not yet
@@ -545,6 +548,16 @@ export async function placeSimulatedOrder(
       };
     }
   }
+
+  // Stock shorts are for study only (lib/trade/short-study.ts, owner
+  // 2026-12-08): nothing automated opens or grows one, paper or live, and a
+  // member's own short on the ticket goes with a warning. A bought put passes.
+  const opensShortHere =
+    !isProtective && opensShort(existingPosition?.side ?? null, existingPosition?.qty ?? 0, input.side, input.qty);
+  const automated = options.automated === true || !!input.sourcePlanId;
+  const studyRefused = studyOnlyShortRefusal({ ...input, automated }, opensShortHere);
+  if (studyRefused) return studyRefused;
+  const studyWarning = studyOnlyShortWarning({ ...input, automated }, opensShortHere);
 
   const halted = isProtective ? null : killSwitchRefusal();
   if (halted) return { status: 503, body: { ...halted } };
@@ -602,8 +615,11 @@ export async function placeSimulatedOrder(
   const notes: PlacementNotes = { shortWarning: null };
   if (isProtective) return placeChecked(supabase, userId, input, isProtective, existingPosition, notes);
   return withWarning(
-    await withOrderLock(supabase, userId, () => placeChecked(supabase, userId, input, isProtective, existingPosition, notes)),
-    notes.shortWarning,
+    withWarning(
+      await withOrderLock(supabase, userId, () => placeChecked(supabase, userId, input, isProtective, existingPosition, notes)),
+      notes.shortWarning,
+    ),
+    studyWarning,
   );
 }
 

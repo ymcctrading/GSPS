@@ -615,7 +615,10 @@ describe("Edit exit levels: the swing plan, the intraday plan or your own", () =
     expect(inputs.map((i) => Number(i.value))).toEqual([205, 228, 236]);
   });
 
-  it("says so when the intraday plan stands on the other side", async () => {
+  // A sale's intraday plan is for study only (lib/trade/short-study.ts), so it
+  // is not offered as a plan to take levels from; the other-side reading is
+  // covered in lib/portfolio's plan-levels tests.
+  it("offers no intraday plan from a sale, which is for study only", async () => {
     const user = userEvent.setup();
     const { fetchMock } = mockApi({ positions });
     routeExtra(fetchMock, {
@@ -627,7 +630,7 @@ describe("Edit exit levels: the swing plan, the intraday plan or your own", () =
     render(<PortfolioPage />);
     await user.click((await screen.findAllByRole("button", { name: "Edit" }))[0]);
     await user.click(screen.getByRole("button", { name: "Use the intraday plan" }));
-    expect(await screen.findByText("The intraday plan is on the other side of a long.")).toBeInTheDocument();
+    expect(await screen.findByText("No intraday plan stands for this symbol right now.")).toBeInTheDocument();
     const inputs = screen.getAllByRole("spinbutton") as HTMLInputElement[];
     expect(inputs.map((i) => Number(i.value))).toEqual([195, 225, 240]);
   });

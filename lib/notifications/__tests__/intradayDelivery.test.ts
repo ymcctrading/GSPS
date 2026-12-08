@@ -314,8 +314,10 @@ describe("notifySubscribedUsers: dedupe and the log", () => {
     expect(await next([alert()])).toEqual({ push: 0 });
     // 10-27 sent 150 emails for 63 member-symbol-direction pairs, every repeat a new score.
     expect(await next([alert({ confidence: 80 })])).toEqual({ push: 0 });
-    expect(await next([alert({ direction: "down" })])).toEqual({ push: 1 });
-    expect(await next([alert()])).toEqual({ push: 1 });
+    // A sale is for study only (lib/trade/short-study.ts): it is never pushed,
+    // so the turn leaves no log and the long that follows is the same move.
+    expect(await next([alert({ direction: "down" })])).toEqual({ push: 0 });
+    expect(await next([alert()])).toEqual({ push: 0 });
     // A different signal on the same symbol is its own move.
     expect(await next([alert({ type: "trend_continuation" } as Partial<Alert>)])).toEqual({ push: 1 });
   });
@@ -385,9 +387,9 @@ describe("notifySubscribedUsers: the message", () => {
       users: [{ id: "u1", email: "a@x.test" }],
       prefs: [{ user_id: "u1", email_enabled: true, push_enabled: true }],
     });
-    await run(client, [alert({ direction: "down", confidence: 67 } as Partial<Alert>)]);
+    await run(client, [alert({ confidence: 67 } as Partial<Alert>)]);
     const push = sendPushMock.mock.calls[0][2];
-    expect(push.title).toContain("SPY intraday, down");
+    expect(push.title).toContain("SPY intraday, up");
     expect(push.tag).toBe("intraday-SPY");
     expect(push.url).toContain("SPY");
     expect(push.body).toContain("no measured record yet");
