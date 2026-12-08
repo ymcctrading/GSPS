@@ -482,3 +482,17 @@ describe("optionPlanPass", () => {
     expect(OPTION_PLAN).toMatchObject({ takeProfit: 1, cut: 0.5, breakEvenAfter: 0.5, maxOpen: 2, minDays: 7, maxSpreadFrac: 0.2, minOpenInterest: 100, minScore: 7 });
   });
 });
+
+describe("enteredLevel (a monitor's setup must be through its entry)", () => {
+  it("long needs price above, short below, and both need a known entry and price", async () => {
+    const { enteredLevel } = await import("@/lib/brokers/option-plan");
+    expect(enteredLevel("long", 10, 10.5)).toBe(true);
+    expect(enteredLevel("long", 10, 10)).toBe(false);
+    expect(enteredLevel("long", 10, 9.5)).toBe(false);
+    expect(enteredLevel("short", 10, 9.5)).toBe(true);
+    expect(enteredLevel("short", 10, 10.5)).toBe(false);
+    expect(enteredLevel("long", null, 10)).toBe(false);
+    expect(enteredLevel("long", 10, undefined)).toBe(false);
+    expect(enteredLevel("long", 10, NaN)).toBe(false);
+  });
+});

@@ -399,7 +399,7 @@ describe("runPaperMirror", () => {
     );
   });
 
-  it("a paper same-day test day adds the day's Execute-grade setups at the live size; live never does", async () => {
+  it("a paper same-day test day adds the day's Execute-grade setups at the live size; live adds them on any day, each held until price clears its entry", async () => {
     plan.PAPER_TEST_DAYS.push("2026-11-16");
     try {
       liveSetup({ daytrade_count: 0 });
@@ -416,7 +416,8 @@ describe("runPaperMirror", () => {
       );
       const live = fakeSupabase({ active_monitors: monitors }).client;
       await runLiveMirror(live);
-      expect(plan.optionPlanPass).toHaveBeenLastCalledWith(live, expect.anything(), expect.anything(), expect.anything(), expect.anything(), [], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live" });
+      expect(plan.optionPlanPass).toHaveBeenLastCalledWith(live, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+        [expect.objectContaining({ positionId: "m1", symbol: "NVS", requireCleared: true })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live" });
       // A live same-day day adds them too, at the live budget.
       plan.LIVE_SAME_DAY_DAYS.push("2026-11-16");
       liveSetup({ daytrade_count: 0 });

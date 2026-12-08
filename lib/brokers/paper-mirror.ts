@@ -584,6 +584,27 @@ async function logIdea(supabase: SupabaseClient, idea: (typeof PAPER_IDEAS)[numb
   if (error) throw new Error(`paper_mirror_events: ${error.message}`);
 }
 
+/**
+ * Writes each reason the live options plan bought nothing as one `plan_held`
+ * event, once a day per reason, so the record answers "why no trade" (a
+ * skipped buy is part of the honest record, like a missed share buy).
+ */
+export async function recordPlanHolds(supabase: SupabaseClient, held: string[]): Promise<void> {
+  const reasons = [...new Set(held.filter((h) => h.startsWith("plan:")).map((h) => h.slice(0, 400)))];
+  if (reasons.length === 0) return;
+  const dayStart = new Date(`${nyDate(Date.now())}T00:00:00-05:00`).toISOString();
+  const { data, error } = await supabase.from("paper_mirror_events").select("note").eq("mode", "live").eq("action", "plan_held").gte("created_at", dayStart);
+  if (error) throw new Error(`paper_mirror_events: ${error.message}`);
+  const seen = new Set((data ?? []).map((r) => String(r.note)));
+  for (const note of reasons) {
+    if (seen.has(note)) continue;
+    const { error: e } = await supabase.from("paper_mirror_events").insert({
+      mode: "live", position_id: randomUUID(), symbol: "PLAN", side: "long", action: "plan_held", qty: 0, sim_price: null, stop_price: null, broker_order_id: null, status: "skipped", note,
+    });
+    if (e) throw new Error(`paper_mirror_events: ${e.message}`);
+  }
+}
+
 /** The owner's Execute-grade setups read in the last day, as plan lines (a same-day day only). */
 async function readTestSetups(supabase: SupabaseClient, userId: string): Promise<PlanStockLine[]> {
   const { data, error } = await supabase
@@ -985,6 +1006,10 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       // its own trade keyed by its monitor; a setup that leaves Execute is sold.
       const sameDayDay = (mode === "paper" ? PAPER_TEST_DAYS : LIVE_SAME_DAY_DAYS).includes(nyDate(Date.now()));
       if (sameDayDay) lines.push(...(await readTestSetups(supabase, userId)));
+      // The live account follows the owner's Execute setups on any day (its
+      // shares cost more than the cash above the reserve, so options are its
+      // only way in): each is a plan line once price clears its entry level.
+      else if (mode === "live") lines.push(...(await readTestSetups(supabase, userId)).filter((l) => !lines.some((x) => x.symbol === l.symbol && x.side === l.side)).map((l) => ({ ...l, requireCleared: true })));
       const [account2, positions2] = m.placed > 0 ? await Promise.all([getAccount(planCreds), getPositions(planCreds)]) : [account, positions];
       const testDay = mode === "paper" && PAPER_TEST_DAYS.includes(nyDate(Date.now()));
       const planBudget = testDay ? { fixedBudget: PAPER_TEST_BUDGET } : budget;
@@ -992,6 +1017,7 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       result.placed += p.placed;
       result.held.push(...p.held);
       result.errors.push(...p.errors);
+      if (mode === "live") await recordPlanHolds(supabase, p.held).catch((err) => result.errors.push(`plan hold record: ${err instanceof Error ? err.message : String(err)}`));
     })().catch((err) => result.errors.push(`option plan: ${err instanceof Error ? err.message : String(err)}`));
     if (mode === "paper") await placePaperIdeas(supabase, planCreds, Date.now()).catch((err) => result.errors.push(`paper idea: ${err instanceof Error ? err.message : String(err)}`));
   } finally {
