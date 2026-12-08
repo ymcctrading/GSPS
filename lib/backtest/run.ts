@@ -26,6 +26,7 @@ import { UNCONDITIONED_ATTRIBUTION } from "@/lib/backtest/scope";
 import { fetchUniverseStrengthSince } from "@/lib/data/universeStrength";
 import type { UniverseStrength } from "@/lib/gann/universeStrength";
 import { LIVE_EXIT_RULE } from "@/lib/trade/protocol-exit";
+import { EXIT_PROFILE_IDS, isExitProfileId } from "@/lib/trade/exit-profiles";
 import type { GannExitRuleName } from "@/lib/gann/exitRules";
 import { loadInstrumentReferenceHistory } from "@/lib/data/instrumentReference";
 import type { Bar, Timeframe } from "@/lib/types";
@@ -126,6 +127,8 @@ export interface BacktestRequest {
   usePlanLevels?: boolean;
   /** The member's Protect profits switch: MTP exit and the entry locked at TP1. See `ReplayOptions.protectProfits`. */
   protectProfits?: boolean;
+  /** An exit profile (cautious, goldilocks, aggressive). See `ReplayOptions.exitProfile`. */
+  exitProfile?: ReplayOptions["exitProfile"];
   /** Add to winners on Gann's pyramiding rules. See `ReplayOptions.pyramid`. */
   pyramid?: boolean;
   /** The trade style walked. See `ReplayOptions.tradeStyle`. Defaults to `"swing"`. */
@@ -576,6 +579,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     useProductionStop,
     usePlanLevels,
     protectProfits,
+    exitProfile,
     pyramid,
     entryRule,
     exitRule,
@@ -598,6 +602,14 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
   if (resolveDisableExits(disableExits, exitRule ?? LIVE_EXIT_RULE).size > 0 && profile === "intraday") {
     throw new Error("disableExits applies to the swing profile's exit rules; the intraday profile has its own exits");
   }
+  // Exit profiles are measured on the swing walk only; the intraday and core
+  // walks have their own exits, so asking for one there would be ignored.
+  if (exitProfile !== undefined && !isExitProfileId(exitProfile)) {
+    throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)} (expected ${EXIT_PROFILE_IDS.join(", ")})`);
+  }
+  if (exitProfile !== undefined && profile !== "swing") {
+    throw new Error(`exitProfile applies to the swing profile's exit rules (got profile "${profile}")`);
+  }
 
   const sinceMs = since === undefined ? null : Date.parse(since);
   if (sinceMs !== null && Number.isNaN(sinceMs)) {
@@ -613,6 +625,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     ...(useProductionStop !== undefined ? { useProductionStop } : {}),
     ...(usePlanLevels !== undefined ? { usePlanLevels } : {}),
     ...(protectProfits !== undefined ? { protectProfits } : {}),
+    ...(exitProfile !== undefined ? { exitProfile } : {}),
     ...(pyramid !== undefined ? { pyramid } : {}),
     ...(tradeStyle !== undefined ? { tradeStyle } : {}),
     ...(entryRule !== undefined ? { entryRule } : {}),

@@ -1,0 +1,203 @@
+import { describe, expect, it } from "vitest";
+import type { Bar } from "@/lib/types";
+import { walkGannExit } from "@/lib/backtest/replay";
+import { replay } from "@/lib/backtest/replay";
+import { getEntitlementPolicy, exitProfileFor } from "@/lib/entitlements/policy";
+import { TIER_ORDER } from "@/lib/tiers";
+import {
+  EXIT_PROFILES,
+  allTimeHighBefore,
+  EXIT_PROFILE_IDS,
+  EXIT_PROFILES_LIVE,
+  firstPartialConfirmed,
+  isExitProfileId,
+  profileWalkLegs,
+  resolveProfileLevel,
+} from "@/lib/trade/exit-profiles";
+
+const bar = (t: string, o: number, h: number, l: number, c: number, v = 1000): Bar => ({ t, o, h, l, c, v });
+
+describe("exit profiles", () => {
+  it("stay shadow-only", () => {
+    expect(EXIT_PROFILES_LIVE).toBe(false);
+  });
+
+  it("partials never sell more than the position", () => {
+    for (const id of EXIT_PROFILE_IDS) {
+      const total = EXIT_PROFILES[id].partials.reduce((a, p) => a + p.fraction, 0);
+      expect(total).toBeLessThanOrEqual(1 + 1e-9);
+      for (const p of EXIT_PROFILES[id].partials) expect(p.fraction).toBeGreaterThan(0);
+    }
+  });
+
+  it("member-facing copy names no source or method", () => {
+    const text = EXIT_PROFILE_IDS.map((id) => `${EXIT_PROFILES[id].label} ${EXIT_PROFILES[id].summary}`).join(" ");
+    expect(text).not.toMatch(/gann|jensen|dewey|astro/i);
+  });
+
+  it("recognises its ids only", () => {
+    expect(isExitProfileId("goldilocks")).toBe(true);
+    expect(isExitProfileId("structure")).toBe(false);
+    expect(isExitProfileId(null)).toBe(false);
+  });
+});
+
+describe("resolveProfileLevel", () => {
+  const ctx = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 };
+  it("prices plan levels and risk multiples, long and short", () => {
+    expect(resolveProfileLevel({ kind: "plan_tp1" }, ctx)).toBe(106);
+    expect(resolveProfileLevel({ kind: "plan_mtp" }, ctx)).toBe(115);
+    expect(resolveProfileLevel({ kind: "risk_multiple", r: 1.5 }, ctx)).toBe(106);
+    expect(resolveProfileLevel({ kind: "risk_multiple", r: 1 }, { long: false, entry: 100, stop: 104, tp1: 94, mtp: null })).toBe(96);
+  });
+  it("answers null for a missing, non-finite or wrong-side level", () => {
+    expect(resolveProfileLevel({ kind: "plan_mtp" }, { ...ctx, mtp: null })).toBeNull();
+    expect(resolveProfileLevel({ kind: "plan_tp1" }, { ...ctx, tp1: Number.NaN })).toBeNull();
+    expect(resolveProfileLevel({ kind: "plan_tp1" }, { ...ctx, tp1: 99 })).toBeNull();
+    expect(resolveProfileLevel({ kind: "risk_multiple", r: 1 }, { ...ctx, stop: 100 })).toBeNull();
+  });
+});
+
+describe("profileWalkLegs", () => {
+  const ctx = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 };
+  it("cautious: half at TP1 with the skip rule, entry locked at TP1, the rest at the MTP while TP2 is not its own level", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, ctx)).toEqual({
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: true }],
+      protect: { tp1: 106, mtp: 115 },
+    });
+    // The plan's TP2 equal to the MTP (as today) is no step of its own.
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 115 }).scaleOuts).toHaveLength(1);
+  });
+  it("cautious steps: a quarter more at TP2 when it is its own level", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 110 }).scaleOuts).toEqual([
+      { price: 106, fraction: 0.5, skipWhenConfirmed: true },
+      { price: 110, fraction: 0.25, skipWhenConfirmed: false },
+    ]);
+  });
+  it("goldilocks: entry locked at 1R, half at 1.5R, no MTP", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.goldilocks, ctx)).toEqual({
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
+      protect: { tp1: 104, mtp: null },
+    });
+  });
+  it("aggressive: nothing on top of the live exit", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.aggressive, ctx)).toEqual({});
+  });
+  it("cautious with no MTP still locks the entry at TP1", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, mtp: null }).protect).toEqual({ tp1: 106, mtp: null });
+  });
+});
+
+describe("firstPartialConfirmed", () => {
+  const quiet = Array.from({ length: 30 }, (_, i) => bar(`2026-01-${String(i + 1).padStart(2, "0")}`, 100, 101, 99, 100, 1000));
+  it("is false on ordinary volume", () => {
+    expect(firstPartialConfirmed(quiet)).toBe(false);
+  });
+  it("is true when the last completed session's volume and range expand", () => {
+    const loud = [...quiet.slice(0, 29), bar("2026-01-30", 100, 106, 99, 105, 2000)];
+    expect(firstPartialConfirmed(loud)).toBe(true);
+  });
+  it("is false on high volume without wider ranges, and on too little history", () => {
+    const volOnly = [...quiet.slice(0, 29), bar("2026-01-30", 100, 101, 99, 100, 5000)];
+    expect(firstPartialConfirmed(volOnly)).toBe(false);
+    expect(firstPartialConfirmed(quiet.slice(0, 10))).toBe(false);
+  });
+});
+
+describe("walkGannExit with profile legs", () => {
+  // Entry 100, stop 96. TP1 106 is reached on the 2nd bar, then price falls back through the entry.
+  const bars = [
+    bar("2026-10-19T14:30:00Z", 100, 101, 99.5, 100.5),
+    bar("2026-10-19T14:45:00Z", 101, 107, 100.5, 106),
+    bar("2026-10-19T15:00:00Z", 106, 106, 98, 98.5),
+  ];
+  it("banks half at TP1 and leaves the rest at the locked entry", () => {
+    const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 });
+    const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: [], crossedLevel: null, ...legs });
+    expect(walked.reason).toBe("break_even");
+    // half at 106 (+6) and half at 100 (0): +3 a unit.
+    expect(walked.exit).toBeCloseTo(103, 9);
+  });
+  it("skips the partial when the completed sessions confirm, and stops the whole position at TP1", () => {
+    const daily = [
+      ...Array.from({ length: 29 }, (_, i) => bar(`2026-09-${String(i + 1).padStart(2, "0")}T04:00:00Z`, 100, 101, 99, 100, 1000)),
+      bar("2026-10-16T04:00:00Z", 100, 106, 99, 105, 2000),
+    ];
+    const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 });
+    const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: daily, crossedLevel: null, ...legs });
+    expect(walked.exit).toBeCloseTo(106, 9);
+  });
+});
+
+describe("walkGannExit steps", () => {
+  it("reduces at TP1 and TP2 in one candle's reach, then closes the rest at the MTP", () => {
+    const bars = [
+      bar("2026-10-19T14:30:00Z", 100, 101, 99.5, 100.5),
+      bar("2026-10-19T14:45:00Z", 101, 111, 100.5, 110),
+      bar("2026-10-19T15:00:00Z", 110, 116, 109, 115),
+    ];
+    const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, tp2: 110, mtp: 115 });
+    const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: [], crossedLevel: null, ...legs });
+    expect(walked.reason).toBe("master_target");
+    // 0.5 x 6 + 0.25 x 10 + 0.25 x 15 = 9.25 a unit.
+    expect(walked.exit).toBeCloseTo(109.25, 9);
+  });
+});
+
+describe("replay exitProfile option", () => {
+  const bars = Array.from({ length: 60 }, (_, i) => bar(`2026-01-${String((i % 28) + 1).padStart(2, "0")}T15:00:00Z`, 100, 101, 99, 100));
+  it("refuses to combine with Protect profits, or to run under another exit rule", () => {
+    expect(() => replay("TEST", bars, { targetR: 2, dailyBars: [], exitProfile: "cautious", protectProfits: true })).toThrow(/pick one/);
+    expect(() => replay("TEST", bars, { targetR: 2, dailyBars: [], exitProfile: "cautious", exitRule: "bracket" })).toThrow(/structure/);
+  });
+});
+
+describe("tier mapping (owner, 2026-12-08)", () => {
+  it("starts Novice and Pro on cautious, Expert and Wall Street on aggressive, and lets every tier pick Balanced", () => {
+    expect(getEntitlementPolicy("PRACTICE").exitProfiles.default).toBe("cautious");
+    expect(getEntitlementPolicy("STANDARD").exitProfiles.default).toBe("cautious");
+    expect(getEntitlementPolicy("INVESTOR_MODE").exitProfiles.default).toBe("aggressive");
+    expect(getEntitlementPolicy("SYSTEM_MASTERY").exitProfiles.default).toBe("aggressive");
+    for (const t of TIER_ORDER) {
+      const { default: d, allowed } = getEntitlementPolicy(t).exitProfiles;
+      expect(allowed).toContain("goldilocks");
+      expect(allowed).toContain(d);
+    }
+  });
+  it("honours an allowed pick and falls back otherwise", () => {
+    expect(exitProfileFor("PRACTICE", "goldilocks")).toBe("goldilocks");
+    expect(exitProfileFor("PRACTICE", "aggressive")).toBe("cautious");
+    expect(exitProfileFor("SYSTEM_MASTERY", null)).toBe("aggressive");
+    expect(exitProfileFor("STANDARD", "nonsense")).toBe("cautious");
+  });
+});
+
+describe("all-time highs (owner, 2026-12-08): the live exit decides", () => {
+  const ctx = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 };
+  it("gives a long filled at or above the prior high no profile at all", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: 99 })).toEqual({});
+    expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 100 })).toEqual({});
+  });
+  it("drops only the levels above the prior high", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: 110 })).toEqual({
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: true }],
+      protect: { tp1: 106, mtp: null },
+    });
+    expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 105 })).toEqual({ protect: { tp1: 104, mtp: null } });
+  });
+  it("leaves shorts and an unknown high unchanged", () => {
+    const short = { long: false, entry: 100, stop: 104, tp1: 94, mtp: 85, allTimeHigh: 90 };
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, short).scaleOuts?.[0].price).toBe(94);
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: null }).protect).toEqual({ tp1: 106, mtp: 115 });
+  });
+  it("reads the highest finite high across the series it is given", () => {
+    expect(allTimeHighBefore([{ h: 5 }, { h: Number.NaN }], [{ h: 9 }], null)).toBe(9);
+    expect(allTimeHighBefore([], undefined)).toBeNull();
+  });
+  it("is on for every profile, and member copy promises no fixed target", () => {
+    for (const id of EXIT_PROFILE_IDS) {
+      expect(EXIT_PROFILES[id].deferAtAllTimeHigh).toBe(true);
+      expect(EXIT_PROFILES[id].summary).not.toMatch(/target|take profit/i);
+    }
+  });
+});
