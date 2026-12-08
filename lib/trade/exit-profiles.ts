@@ -53,13 +53,21 @@
  * what aggressive earns with a higher win rate), not a third that beats both.
  *
  * Restored (owner, 2026-12-08 12:29 PM ET: "I'd prefer to revert to our
- * previous agreeive [aggressive] passive and goldilocks zone win percentages", and "we
- * determined yesterday that exits weren't the issue, entries were"): the three
- * defaults are EXP-006's chosen variants as ported above; the stepped exit
- * (TP1, TP2, MTP with the skip rule) is a fourth profile any tier may pick.
- * The win rates above were measured with EXP-006's own entry and point stop.
- * On the production plan's entries and stops (EXP-007, six years of daily
- * bars, longs) the same exits win far less often; the entry is the open work.
+ * previous agreeive [aggressive] passive and goldilocks zone win percentages",
+ * and "we determined yesterday that exits weren't the issue, entries were"):
+ * the three defaults are EXP-006's chosen rules exactly, as EXP-008 walked
+ * them on the production entries (project files
+ * `indicator-test/exp008-tight/REPORT.md`): cautious = A-ref (half halfway to
+ * TP1, the rest at TP1, the entry locked after 3 points or at that first
+ * sale); goldilocks = G2 (lock at 1R, half at 1.5R, weekly trail); aggressive
+ * = B-ref (lock after 3 points, weekly trail; nothing sold early). The
+ * stepped exit (TP1, TP2, MTP with the skip rule) is a fourth profile any tier
+ * may pick. The win rates above came with EXP-006's own entry and point stop;
+ * on the production entries, longs, 2018-23 then 2024-26 (EXP-008):
+ * cautious 48%/1.21/+0.037R then 48%/1.32/+0.064R; goldilocks 34%/2.24/
+ * +0.064R then 33%/2.40/+0.087R; aggressive 31%/2.36/+0.073R then 30%/2.55/
+ * +0.093R; the live exit 32.5%/2.41/+0.047R then 31.6%/2.50/+0.050R. The
+ * entry is the open work.
  *
  * Status: shadow. `EXIT_PROFILES_LIVE` is false. The replay measures the
  * profiles (`ReplayOptions.exitProfile`); the exit manager reads them only
@@ -70,6 +78,8 @@
  * Pure and client-safe: no method names in any string here.
  */
 
+import { pricePoint } from "@/lib/gann/pointScale";
+
 /** Whether any live or paper position is managed by a profile yet. Shadow until the owner says. */
 export const EXIT_PROFILES_LIVE = false;
 
@@ -77,12 +87,18 @@ export type ExitProfileId = "cautious" | "goldilocks" | "aggressive" | "stepped"
 
 export const EXIT_PROFILE_IDS: readonly ExitProfileId[] = ["cautious", "goldilocks", "aggressive", "stepped"];
 
-/** A price a profile acts at: the plan's TP1 or MTP, or a multiple of the trade's risk past the entry. */
+/**
+ * A price a profile acts at: the plan's TP1, TP2 or MTP; a fraction of the
+ * way from the entry to TP1; a multiple of the trade's risk past the entry;
+ * or a number of points past the entry (`pricePoint` at the entry price).
+ */
 export type ProfileLevel =
   | { kind: "plan_tp1" }
   | { kind: "plan_tp2" }
   | { kind: "plan_mtp" }
-  | { kind: "risk_multiple"; r: number };
+  | { kind: "tp1_fraction"; f: number }
+  | { kind: "risk_multiple"; r: number }
+  | { kind: "points"; n: number };
 
 export interface ProfilePartial {
   at: ProfileLevel;
@@ -99,10 +115,22 @@ export interface ExitProfile {
   /** Partial exits in the order price reaches them. Empty: the whole position runs on the trailing stop. */
   partials: readonly ProfilePartial[];
   /**
-   * Once the best price has reached this level, the stop is never behind the
-   * entry. Null: only the structure stop's own break-even step acts.
+   * Where the rest of the position leaves. Absent: at the MTP when a partial
+   * names it, otherwise nowhere (the rest runs on the stops).
    */
-  breakEvenAt: ProfileLevel | null;
+  closeAt?: ProfileLevel;
+  /**
+   * Once the best price has reached this level (the nearest, when several),
+   * the stop is never behind the entry. Null: only the structure stop's own
+   * break-even step acts.
+   */
+  breakEvenAt: ProfileLevel | readonly ProfileLevel[] | null;
+  /**
+   * Once the stop is at or past the entry, it also trails `points` points
+   * under the lowest low (over the highest high, short) of the last
+   * `sessions` completed sessions, and only ever tightens. Null: none.
+   */
+  trail: { points: number; sessions: number } | null;
   /**
    * The owner's skip rule: when the first partial is reached and volume and
    * volatility confirm (`firstPartialConfirmed`), nothing is sold there; the
@@ -115,40 +143,41 @@ export interface ExitProfile {
 }
 
 export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
-  // EXP-006 A-ref: half reduced at the first reaction zone, entry locked there, the rest at
-  // the master zone, break-even after 3 points from the structure stop.
+  // EXP-006 A-ref, exactly (EXP-005 X1): half at half the range, the entry
+  // locked after 3 points of profit (or at that first sale), the rest at the
+  // full range. The range on the plan is the way from the entry to TP1.
   cautious: {
     id: "cautious",
     label: "Cautious",
-    summary: "Reduces the position by half at the first reaction zone (TP1), where price most often turns back, and locks the entry there; the rest leaves at the master zone (MTP).",
-    // EXP-006 A-ref exactly, the night's setting the owner restored
-    // (2026-12-08 12:29 PM ET): half at TP1, the rest at the MTP.
-    partials: [
-      { at: { kind: "plan_tp1" }, fraction: 0.5 },
-      { at: { kind: "plan_mtp" }, fraction: 0.5 },
-    ],
-    breakEvenAt: { kind: "plan_tp1" },
+    summary: "Reduces the position by half halfway to the first reaction zone (TP1) and the rest at TP1, where price most often turns back; the entry is locked as soon as the trade is a small step ahead.",
+    partials: [{ at: { kind: "tp1_fraction", f: 0.5 }, fraction: 0.5 }],
+    closeAt: { kind: "plan_tp1" },
+    breakEvenAt: [{ kind: "points", n: 3 }, { kind: "tp1_fraction", f: 0.5 }],
+    trail: null,
     skipFirstPartialWhenConfirmed: false,
     deferAtAllTimeHigh: true,
   },
-  // EXP-006 G2 (3-point stop, tops rising): stop to entry at one risk ahead,
-  // half off at 1.5 risks, the rest on the weekly trail.
+  // EXP-006 G2: stop to entry at one risk ahead, half at 1.5 risks, the rest
+  // on the weekly trail (3 points under the lowest low of the last 5 sessions).
   goldilocks: {
     id: "goldilocks",
     label: "Balanced",
-    summary: "Locks the entry once the trade is one risk ahead, reduces the position by half at one and a half times the risk, and lets the rest run on a trailing stop.",
+    summary: "Locks the entry once the trade is one risk ahead, reduces the position by half at one and a half times the risk, and lets the rest run on a stop that trails under the past week's low.",
     partials: [{ at: { kind: "risk_multiple", r: 1.5 }, fraction: 0.5 }],
     breakEvenAt: { kind: "risk_multiple", r: 1 },
+    trail: { points: 3, sessions: 5 },
     skipFirstPartialWhenConfirmed: false,
     deferAtAllTimeHigh: true,
   },
-  // EXP-006 B-ref: nothing reduced early; the live "structure" exit unchanged.
+  // EXP-006 B-ref (EXP-005 X3): nothing reduced, the entry locked after 3
+  // points of profit, then the weekly trail.
   aggressive: {
     id: "aggressive",
     label: "Aggressive",
-    summary: "Reduces nothing early: the whole position runs on a trailing stop that locks the entry once the trade is ahead, for fewer but larger wins.",
+    summary: "Reduces nothing early: the entry is locked once the trade is a small step ahead, and the whole position runs on a stop that trails under the past week's low, for fewer but larger wins.",
     partials: [],
-    breakEvenAt: null,
+    breakEvenAt: { kind: "points", n: 3 },
+    trail: { points: 3, sessions: 5 },
     skipFirstPartialWhenConfirmed: false,
     deferAtAllTimeHigh: true,
   },
@@ -166,6 +195,7 @@ export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
       { at: { kind: "plan_mtp" }, fraction: 0.25 },
     ],
     breakEvenAt: { kind: "plan_tp1" },
+    trail: null,
     skipFirstPartialWhenConfirmed: true,
     deferAtAllTimeHigh: true,
   },
@@ -229,6 +259,14 @@ export function resolveProfileLevel(level: ProfileLevel, ctx: ProfileTradeContex
     case "plan_mtp":
       price = ctx.mtp;
       break;
+    case "tp1_fraction":
+      price = Number.isFinite(ctx.tp1) && (long ? ctx.tp1 > entry : ctx.tp1 < entry) && level.f > 0 && level.f <= 1 ? entry + level.f * (ctx.tp1 - entry) : null;
+      break;
+    case "points": {
+      const pt = pricePoint(entry);
+      price = Number.isFinite(level.n) && level.n > 0 && pt > 0 ? entry + (long ? 1 : -1) * level.n * pt : null;
+      break;
+    }
     case "risk_multiple":
       price = risk > 0 && Number.isFinite(level.r) && level.r > 0 ? entry + (long ? 1 : -1) * level.r * risk : null;
       break;
@@ -300,6 +338,12 @@ export interface ProfileWalkLegs {
   scaleOuts?: { price: number; fraction: number; skipWhenConfirmed: boolean }[];
   /** Lock the entry once the best price reaches `tp1`; close the rest at `mtp`. */
   protect?: { tp1: number; mtp: number | null };
+  /**
+   * Once the stop is at or past the entry, trail it `offset` (a price
+   * distance fixed at the fill) beyond the extreme of the last `sessions`
+   * completed sessions; it only ever tightens.
+   */
+  trail?: { offset: number; sessions: number };
 }
 
 export function profileWalkLegs(profile: ExitProfile, ctx: ProfileTradeContext): ProfileWalkLegs {
@@ -309,8 +353,8 @@ export function profileWalkLegs(profile: ExitProfile, ctx: ProfileTradeContext):
   // A level above the prior all-time high is in that ground too: dropped.
   const below = (price: number | null) => (price != null && (ath == null || price <= ath) ? price : null);
   const nearer = (a: number, b: number) => (ctx.long ? a < b : a > b);
-  const atMtp = profile.partials.find((p) => p.at.kind === "plan_mtp");
-  const mtp = atMtp ? below(resolveProfileLevel(atMtp.at, ctx)) : null;
+  const closer = profile.closeAt ?? profile.partials.find((p) => p.at.kind === "plan_mtp")?.at;
+  const mtp = closer ? below(resolveProfileLevel(closer, ctx)) : null;
   // Each reduction before the MTP, priced; one that cannot be priced, or sits
   // at or past the MTP, is dropped and its share stays on.
   const priced = profile.partials
@@ -322,11 +366,46 @@ export function profileWalkLegs(profile: ExitProfile, ctx: ProfileTradeContext):
   if (priced.length > 0) {
     legs.scaleOuts = priced.map((p) => ({ price: p.price, fraction: p.fraction, skipWhenConfirmed: p.first && profile.skipFirstPartialWhenConfirmed }));
   }
-  const lock = profile.breakEvenAt ? below(resolveProfileLevel(profile.breakEvenAt, ctx)) : null;
+  const lockLevels: readonly ProfileLevel[] = profile.breakEvenAt == null ? [] : Array.isArray(profile.breakEvenAt) ? profile.breakEvenAt : [profile.breakEvenAt as ProfileLevel];
+  // The nearest lock level that can be priced.
+  const lock = lockLevels
+    .map((l) => below(resolveProfileLevel(l, ctx)))
+    .filter((p): p is number => p != null)
+    .reduce<number | null>((best, p) => (best == null || nearer(p, best) ? p : best), null);
   if (lock != null || mtp != null) {
     // With no lock level the MTP alone acts: a lock at the MTP itself is never
     // reached before the MTP closes the trade.
     legs.protect = { tp1: lock ?? (mtp as number), mtp };
   }
+  if (profile.trail) {
+    const offset = profile.trail.points * pricePoint(ctx.entry);
+    if (Number.isFinite(offset) && offset > 0 && Number.isInteger(profile.trail.sessions) && profile.trail.sessions > 0) {
+      legs.trail = { offset, sessions: profile.trail.sessions };
+    }
+  }
   return legs;
+}
+
+/**
+ * A profile's weekly trail read live (`ProfileWalkLegs.trail`), as the
+ * replay's walker applies it: once the stop in force is at or past the entry,
+ * the stop moves to `offset` beyond the extreme of the last `sessions`
+ * COMPLETED daily sessions. Returns the new stop only when it is tighter than
+ * the one in force; null otherwise (not armed, too little history, or a
+ * non-finite value).
+ */
+export function trailedStop(
+  long: boolean,
+  entry: number,
+  stopInForce: number,
+  completed: readonly { h: number; l: number }[],
+  trail: { offset: number; sessions: number },
+): number | null {
+  if (![entry, stopInForce, trail.offset].every(Number.isFinite) || !(trail.offset > 0) || !(trail.sessions > 0)) return null;
+  if (long ? stopInForce < entry : stopInForce > entry) return null;
+  const week = completed.slice(-trail.sessions);
+  if (week.length === 0) return null;
+  const trailed = long ? Math.min(...week.map((d) => d.l)) - trail.offset : Math.max(...week.map((d) => d.h)) + trail.offset;
+  if (!Number.isFinite(trailed)) return null;
+  return (long ? trailed > stopInForce : trailed < stopInForce) ? trailed : null;
 }

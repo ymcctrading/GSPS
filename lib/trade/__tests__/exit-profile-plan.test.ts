@@ -11,14 +11,19 @@ import {
 const long = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 114 };
 
 describe("buildStoredProfile", () => {
-  it("cautious: half at TP1, the rest at the MTP (TP2 is not its own level yet)", () => {
+  it("cautious: half halfway to TP1, the rest at TP1, the entry locked at that first sale", () => {
     const p = buildStoredProfile("cautious", long)!;
-    expect(p.legs.scaleOuts).toEqual([{ price: 106, fraction: 0.5, skipWhenConfirmed: false }]);
-    expect(p.legs.protect).toEqual({ tp1: 106, mtp: 114 });
+    expect(p.legs.scaleOuts).toEqual([{ price: 103, fraction: 0.5, skipWhenConfirmed: false }]);
+    expect(p.legs.protect).toEqual({ tp1: 103, mtp: 106 });
     expect(p.steps).toEqual([]);
   });
-  it("aggressive has no legs, so the plan runs on the structure exit alone", () => {
-    expect(buildStoredProfile("aggressive", long)).toBeNull();
+  it("aggressive sells nothing: only the 3-point lock and the weekly trail", () => {
+    const p = buildStoredProfile("aggressive", long)!;
+    expect(p.legs.scaleOuts).toBeUndefined();
+    expect(p.legs.protect?.mtp).toBeNull();
+    expect(p.legs.trail?.sessions).toBe(5);
+    expect(readStoredProfile(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    expect(readStoredProfile({ id: "aggressive", legs: { trail: { offset: -1, sessions: 5 } } })).toBeNull();
   });
   it("a long at an all-time high gets no legs", () => {
     expect(buildStoredProfile("cautious", { ...long, allTimeHigh: 100 })).toBeNull();
@@ -34,7 +39,7 @@ describe("buildStoredProfile", () => {
 describe("planProfileSteps", () => {
   const confirmedNo = async () => false;
   const base = (over: Partial<Parameters<typeof planProfileSteps>[0]> = {}) => ({
-    profile: buildStoredProfile("cautious", long)!,
+    profile: buildStoredProfile("stepped", long)!,
     side: "long" as const,
     best: 105,
     origQty: 10,
@@ -50,11 +55,13 @@ describe("planProfileSteps", () => {
     expect(await planProfileSteps(base({ best: 106 }))).toEqual([{ kind: "reduce", i: 0, qty: 5, price: 106 }]);
   });
   it("does not sell a step twice", async () => {
-    const profile = withSteps(buildStoredProfile("cautious", long)!, [{ kind: "reduce", i: 0, qty: 5, price: 106 }], "t");
+    const profile = withSteps(buildStoredProfile("stepped", long)!, [{ kind: "reduce", i: 0, qty: 5, price: 106 }], "t");
     expect(await planProfileSteps(base({ profile, best: 110, runnerQty: 5 }))).toEqual([]);
   });
-  it("cautious (no skip rule) reduces at TP1 even when volume and volatility confirm", async () => {
-    expect(await planProfileSteps(base({ best: 107, confirmed: async () => true }))).toEqual([{ kind: "reduce", i: 0, qty: 5, price: 106 }]);
+  it("cautious (no skip rule) reduces halfway to TP1 even when volume and volatility confirm", async () => {
+    const profile = buildStoredProfile("cautious", long)!;
+    expect(await planProfileSteps(base({ profile, best: 102.9 }))).toEqual([]);
+    expect(await planProfileSteps(base({ profile, best: 104, confirmed: async () => true }))).toEqual([{ kind: "reduce", i: 0, qty: 5, price: 103 }]);
   });
   it("stepped skips the first step when volume and volatility confirm, and says so once", async () => {
     const stepped = buildStoredProfile("stepped", long)!;
@@ -69,7 +76,7 @@ describe("planProfileSteps", () => {
     expect(a).toEqual([{ kind: "reduce", i: 0, qty: 1, price: 106 }]);
   });
   it("a short reduces when the best price falls to the level", async () => {
-    const p = buildStoredProfile("cautious", { long: false, entry: 100, stop: 104, tp1: 94, mtp: 86 })!;
+    const p = buildStoredProfile("stepped", { long: false, entry: 100, stop: 104, tp1: 94, mtp: 86 })!;
     expect(await planProfileSteps(base({ profile: p, side: "short", best: 95 }))).toEqual([]);
     expect(await planProfileSteps(base({ profile: p, side: "short", best: 94 }))).toEqual([{ kind: "reduce", i: 0, qty: 5, price: 94 }]);
   });
@@ -111,9 +118,10 @@ describe("profileColumnsFor", () => {
     const out = await profileColumnsFor(sb, "u", input, { tier: async () => "STANDARD", bars: async () => ({ bars: [{ h: 130 }], monthly: [] }) });
     expect(out.exit_profile?.id).toBe("cautious");
   });
-  it("an Expert's default profile (aggressive) adds nothing", async () => {
-    const out = await profileColumnsFor(sb, "u", input, { tier: async () => "INVESTOR_MODE", bars: async () => ({ bars: [], monthly: [] }) });
-    expect(out).toEqual({});
+  it("an Expert's default profile (aggressive) carries the 3-point lock and the weekly trail", async () => {
+    const out = await profileColumnsFor(sb, "u", input, { tier: async () => "INVESTOR_MODE", bars: async () => ({ bars: [{ h: 130 }], monthly: [] }) });
+    expect(out.exit_profile?.id).toBe("aggressive");
+    expect(out.exit_profile?.legs.trail?.sessions).toBe(5);
   });
   it("a long filled at its prior all-time high defers to the structure exit", async () => {
     const out = await profileColumnsFor(sb, "u", input, { tier: async () => "STANDARD", bars: async () => ({ bars: [{ h: 100 }], monthly: [] }) });

@@ -67,7 +67,7 @@ describe("walkShadowTrade (R-032: production's reaction entry and the method's e
     expect(r.barsHeld).toBe(1);
   });
 
-  it("walks each exit profile over the same fill: cautious banks TP1 and the MTP while the live exit still runs", () => {
+  it("walks each exit profile over the same fill: cautious banks halfway to TP1 and the rest at TP1 while the live exit still runs", () => {
     const sessionBars = session("2026-08-25", [[101, 101.5, 99.8, 100.2], [100.3, 100.5, 100.0, 100.3], [100.4, 101, 100.2, 100.8]]);
     const after = Array.from({ length: 3 }, (_, i) => {
       const p = 104 + i * 4;
@@ -78,9 +78,10 @@ describe("walkShadowTrade (R-032: production's reaction entry and the method's e
     const input = { ...base, sessionBars, sessionComplete: true, dailyBars: [...past, ...after], maxHoldDays: 5, tp1: 102, mtp: 108 };
     expect(walkShadowTrade(input).outcome).toBe("pending");
     const profiles = walkShadowProfiles(input);
-    // Half at TP1 102 (fill 100.4) and the rest at the MTP 108, on the plan's 4-point risk.
+    // Half halfway to TP1 (101.2, fill 100.4) and the rest at TP1 102, which the
+    // next session gaps over: it fills at that open, 104. On the plan's 4-point risk.
     expect(profiles.cautious?.outcome).toBe("win");
-    expect(profiles.cautious?.rMultiple).toBeCloseTo((0.5 * (102 - 100.4) + 0.5 * (108 - 100.4)) / 4, 6);
+    expect(profiles.cautious?.rMultiple).toBeCloseTo((0.5 * (101.2 - 100.4) + 0.5 * (104 - 100.4)) / 4, 6);
     expect(profiles.aggressive).toBeUndefined();
     // Filled above every earlier high: the live exit decides, so cautious is still open too.
     const athInput = { ...input, dailyBars: [...history("2026-08-25"), ...after] };

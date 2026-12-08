@@ -536,6 +536,45 @@ describe("manageSimulatedExits — an exit profile reduces in steps (owner, 2026
   });
 });
 
+describe("manageSimulatedExits — a profile's weekly trail (owner, 2026-12-08)", () => {
+  const aggressive = { id: "aggressive", legs: { protect: { tp1: 105, mtp: null }, trail: { offset: 5, sessions: 5 } }, steps: [] as unknown[] };
+  const plan = (over: Record<string, unknown> = {}) =>
+    amdPlan({
+      symbol: "ZZZ", qty: 10, entry_price: 100, stop_loss: 96, take_profit_1: 106, master_profit: 114,
+      scale_out_qty: 0, master_qty: 0, runner_qty: 10, high_water: 100, applied_stop: 96, applied_stop_reason: "protocol",
+      exit_profile: aggressive, ...over,
+    });
+  const sessions = (lows: number[]) => ({ bars: lows.map((l, i) => ({ t: `2026-12-0${i + 1}T05:00:00Z`, o: l + 2, h: l + 4, l, c: l + 2, v: 1 })), monthly: [] });
+
+  beforeEach(async () => {
+    quotePrice.mockReset();
+    executeFill.mockReset();
+    readLiveRebuy.mockReset().mockResolvedValue(null);
+    readLiveGannExit.mockClear();
+    readLiveBestSinceFill.mockReset().mockResolvedValue(null);
+  });
+
+  it("raises a stop already at the entry under the last sessions' lowest low", async () => {
+    const live = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    live.mockResolvedValueOnce(sessions([108, 110, 109, 111, 112]) as never);
+    quotePrice.mockResolvedValue(115);
+    const { client, updates } = stubSupabase(plan({ high_water: 114, applied_stop: 100, applied_stop_reason: "trailing" }));
+    await manageSimulatedExits(client, "user-1");
+    expect(executeFill).not.toHaveBeenCalled();
+    expect(updates.some((u) => u.applied_stop === 103 && u.applied_stop_reason === "trailing")).toBe(true);
+  });
+
+  it("does nothing while the stop is still behind the entry", async () => {
+    const live = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    live.mockResolvedValue(sessions([108, 110, 109, 111, 112]) as never);
+    quotePrice.mockResolvedValue(101);
+    const { client, updates } = stubSupabase(plan({ high_water: 102 }));
+    await manageSimulatedExits(client, "user-1");
+    expect(updates.some((u) => u.applied_stop === 103)).toBe(false);
+    live.mockResolvedValue({ bars: [], monthly: [] } as never);
+  });
+});
+
 describe("trimSimPlansForSymbol — part of a managed position sold by hand", () => {
   function trimStub(plans: Record<string, unknown>[]) {
     const updates: Record<string, unknown>[] = [];
