@@ -63,6 +63,11 @@ describe("summarizeRiskBook", () => {
     expect(s.positions[0]).toMatchObject({ riskUsd: 0, stopPastEntry: true });
   });
 
+  it("shows the owner's test allowance of ten stocks on his own accounts only", () => {
+    expect(summarizeRiskBook({ ...base, positions: [] }).markets.maxStocks).toBe(5);
+    expect(summarizeRiskBook({ ...base, positions: [], ownerTest: true }).markets.maxStocks).toBe(10);
+  });
+
   it("counts resting entries in the markets and the capital held, as placement does", () => {
     const s = summarizeRiskBook({
       ...base,

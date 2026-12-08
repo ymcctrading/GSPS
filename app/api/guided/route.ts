@@ -95,7 +95,7 @@ export async function GET() {
     const caps = resolveGuidedCaps((settings as { prefs?: unknown } | null)?.prefs ?? null, guidedPolicy);
 
     const account = await readGuidedAccount(supabase, user.id);
-    const usage = readCapUsage(account.openSymbols);
+    const usage = readCapUsage(account.openSymbols, account.ownerTest === true);
     if (usage.blockedReason) {
       return NextResponse.json({
         enabled: false,

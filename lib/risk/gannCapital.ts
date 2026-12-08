@@ -50,6 +50,12 @@ import { isOtherMarket } from "@/lib/market/otherMarkets";
 export const CAPITAL_POINTS_PER_SHARE = 30;
 /** "Spread risk over 4 or 5 stocks": the upper end (owner, 2026-10-16). */
 export const MAX_OPEN_STOCKS = 5;
+/**
+ * The owner's own accounts hold up to this many stocks while he tests
+ * (owner, 2026-12-08: "your accounts only, to 10"). Members keep
+ * `MAX_OPEN_STOCKS`; the other capital rules still apply to him.
+ */
+export const OWNER_TEST_MAX_OPEN_STOCKS = 10;
 /** "Two or three markets" for everything else: the upper end, so a third is allowed. */
 export const MAX_OPEN_OTHER_MARKETS = 3;
 /** "Never risk more than one-tenth of your capital on any one trade." */
@@ -71,6 +77,8 @@ export interface CapitalRuleInput {
   qty: number;
   /** Open positions, at the price each was opened at. */
   open: { symbol: string; qty: number; price: number }[];
+  /** One of the owner's accounts: the stock count is `OWNER_TEST_MAX_OPEN_STOCKS`. */
+  ownerTest?: boolean;
 }
 
 export interface CapitalRuleRefusal {
@@ -83,9 +91,14 @@ export function capitalHeld(open: CapitalRuleInput["open"]): number {
   return open.reduce((sum, p) => sum + Math.abs(p.qty) * capitalPerShare(p.price), 0);
 }
 
+/** How many stocks may be open at once: Gann's five, or the owner's test allowance. */
+export function maxOpenStocksFor(ownerTest = false): number {
+  return ownerTest ? OWNER_TEST_MAX_OPEN_STOCKS : MAX_OPEN_STOCKS;
+}
+
 /** How many markets of this symbol's class may be open at once. */
-export function maxOpenMarketsFor(symbol: string): number {
-  return isOtherMarket(symbol) ? MAX_OPEN_OTHER_MARKETS : MAX_OPEN_STOCKS;
+export function maxOpenMarketsFor(symbol: string, ownerTest = false): number {
+  return isOtherMarket(symbol) ? MAX_OPEN_OTHER_MARKETS : maxOpenStocksFor(ownerTest);
 }
 
 /** "BTC/USD" and "BTCUSD" are the same market. */
@@ -97,7 +110,7 @@ export function capitalRuleRefusal(input: CapitalRuleInput): CapitalRuleRefusal 
   const symbol = input.symbol.toUpperCase();
   const other = isOtherMarket(symbol);
   const held = new Set(input.open.filter((p) => isOtherMarket(p.symbol) === other).map((p) => marketKey(p.symbol)));
-  const cap = maxOpenMarketsFor(symbol);
+  const cap = maxOpenMarketsFor(symbol, input.ownerTest === true);
   if (!held.has(marketKey(symbol)) && held.size >= cap) {
     const kind = other ? "markets besides stocks (crypto, commodity and currency funds)" : "stocks";
     return {
