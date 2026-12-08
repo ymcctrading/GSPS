@@ -76,18 +76,41 @@ export async function loadGapAudience(service: SupabaseClient): Promise<Map<stri
     set.add(s);
     audience.set(profile, set);
   };
+  // Every row, page by page: the API answers at most 1,000 rows a request, and
+  // open monitors alone ran to 4,361 on 2026-12-08.
   const [items, monitors, orders] = await Promise.all([
-    service.from("watchlist_items").select("symbol, watchlists!inner(user_id)"),
-    service.from("active_monitors").select("profile_id, symbol").in("state", ["WATCH", "EXECUTE"]),
-    service.from("orders").select("user_id, symbol").in("status", RESTING_ORDER),
+    readAllRows<{ symbol: string; watchlists: { user_id: string } | { user_id: string }[] }>((f, t) =>
+      service.from("watchlist_items").select("id, symbol, watchlists!inner(user_id)").order("id").range(f, t),
+    ),
+    readAllRows<{ profile_id: string; symbol: string }>((f, t) =>
+      service.from("active_monitors").select("id, profile_id, symbol").in("state", ["WATCH", "EXECUTE"]).order("id").range(f, t),
+    ),
+    readAllRows<{ user_id: string; symbol: string }>((f, t) =>
+      service.from("orders").select("id, user_id, symbol").in("status", RESTING_ORDER).order("id").range(f, t),
+    ),
   ]);
-  for (const row of (items.data ?? []) as unknown as { symbol: string; watchlists: { user_id: string } | { user_id: string }[] }[]) {
+  for (const row of items) {
     const owners = Array.isArray(row.watchlists) ? row.watchlists : [row.watchlists];
     for (const o of owners) add(o?.user_id, row.symbol);
   }
-  for (const row of (monitors.data ?? []) as { profile_id: string; symbol: string }[]) add(row.profile_id, row.symbol);
-  for (const row of (orders.data ?? []) as { user_id: string; symbol: string }[]) add(row.user_id, row.symbol);
+  for (const row of monitors) add(row.profile_id, row.symbol);
+  for (const row of orders) add(row.user_id, row.symbol);
   return audience;
+}
+
+const PAGE = 1000;
+
+/** Every row of a query, a page at a time. A failed page throws, so a partial audience is never read as whole. */
+export async function readAllRows<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    out.push(...((data ?? []) as T[]));
+    if (!data || data.length < PAGE) return out;
+  }
 }
 
 /** The latest lists' resting, expired and retired flags, and each symbol's best score. */

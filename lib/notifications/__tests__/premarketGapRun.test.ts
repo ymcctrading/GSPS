@@ -15,7 +15,7 @@ vi.mock("@/lib/entitlements/policy", () => ({
 vi.mock("@/lib/entitlements/delivery", () => ({ inQuietHours: async () => false }));
 vi.mock("@/lib/notifications/web-push", () => ({ vapidConfig: () => null, sendPushToProfile: async () => ({ success: true }) }));
 
-import { runPremarketGapCheck } from "@/lib/notifications/premarketGapRun";
+import { readAllRows, runPremarketGapCheck } from "@/lib/notifications/premarketGapRun";
 import type { MarketDataProvider } from "@/lib/data/provider";
 import type { Bar } from "@/lib/types";
 
@@ -27,6 +27,10 @@ function fakeService(tables: Record<string, unknown[]>, inserts: { table: string
     const result = { data: tables[table] ?? [], error: null };
     const chain: Record<string, unknown> = {};
     for (const m of ["select", "in", "eq", "gte", "order", "limit"]) chain[m] = () => chain;
+    chain.range = (from: number, to: number) => {
+      const rows = (tables[table] ?? []).slice(from, to + 1);
+      return Promise.resolve({ data: rows, error: null });
+    };
     chain.maybeSingle = async () => ({ data: (tables[table] ?? [])[0] ?? null, error: null });
     chain.insert = async (rows: unknown[]) => {
       inserts.push({ table, rows });
@@ -55,6 +59,18 @@ function provider(): MarketDataProvider {
       ),
   } as unknown as MarketDataProvider;
 }
+
+describe("readAllRows", () => {
+  it("reads past the API's 1,000-row page", async () => {
+    const rows = Array.from({ length: 2_345 }, (_, i) => ({ id: i }));
+    const got = await readAllRows<{ id: number }>(async (f, t) => ({ data: rows.slice(f, t + 1), error: null }));
+    expect(got).toHaveLength(2_345);
+  });
+
+  it("throws on a failed page rather than returning part of the rows", async () => {
+    await expect(readAllRows(async () => ({ data: null, error: { message: "boom" } }))).rejects.toThrow("boom");
+  });
+});
 
 describe("runPremarketGapCheck", () => {
   // Dispatch reads the wall clock; hold it a second after the run.
