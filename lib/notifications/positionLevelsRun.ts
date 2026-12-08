@@ -8,12 +8,14 @@
  * member, deduplicated once a New York day per trade, level and state through
  * `notification_log`. Never email.
  *
- * Quiet hours: a stop near or reached is the member's own money moving and is
+ * Quiet hours: every level notice is the member's own money moving and is
  * pushed whatever the quiet hours, as every "Your trade" notice is
- * (`keyNotice.ts`); a profit level near or reached waits for them to end.
+ * (`keyNotice.ts`). (Holding a target notice for the end of quiet hours would
+ * need a delivery queue; the daily dedupe would otherwise drop it.)
  *
  * Called after the response (`after()`) of the intraday scan's system runs and
- * the price-alert sweep, so no scan waits on it. Cost: one database read of the
+ * the price-alert sweep (both 13-21 UTC on weekdays today, so crypto trades
+ * are read only then), so no scan waits on it. Cost: one database read of the
  * open trades, one batched bar read per asset class, and the log reads.
  */
 
@@ -22,7 +24,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { MarketDataProvider } from "@/lib/data/provider";
 import { syntheticDataRefusal } from "@/lib/data/feed-mode";
 import { availableBars, resolveFeedPolicy } from "@/lib/data/timeliness";
-import { inQuietHours } from "@/lib/entitlements/delivery";
 import { isCryptoSymbol } from "@/lib/market/cryptoSymbol";
 import { equitySession, etDateKey } from "@/lib/market/session";
 import { readAllRows } from "@/lib/supabase/readAllRows";
@@ -108,7 +109,7 @@ export async function runPositionLevelCheck(
     const live = trades.filter((t) => isCryptoSymbol(t.symbol) || equityOpen);
     if (live.length === 0) return { trades: trades.length, notices: 0 };
 
-    const reads = new Map<string, { price: number; at: string }>();
+    const reads = new Map<string, { price: number; at: string; high: number; low: number }>();
     const policies = new Map<AssetClass, ReturnType<typeof resolveFeedPolicy>>();
     for (const assetClass of ["us_equity", "crypto"] as const) {
       const symbols = [...new Set(live.filter((t) => isCryptoSymbol(t.symbol) === (assetClass === "crypto")).map((t) => t.symbol))];
@@ -121,7 +122,7 @@ export async function runPositionLevelCheck(
         const usable = availableBars(bars.get(symbol) ?? ([] as Bar[]), { timeframe: "5Min", assetClass, delayMs: feed.contractualDelayMs, evaluatedAt: now });
         const last = usable[usable.length - 1];
         if (last && last.c > 0 && Number.isFinite(last.c)) {
-          reads.set(symbol, { price: last.c, at: new Date(Date.parse(last.t) + BAR_MINUTES * 60_000).toISOString() });
+          reads.set(symbol, { price: last.c, high: last.h, low: last.l, at: new Date(Date.parse(last.t) + BAR_MINUTES * 60_000).toISOString() });
         }
       }
     }
@@ -173,15 +174,11 @@ export async function runPositionLevelCheck(
         let attempted = false;
         let pushError: string | null = null;
         if (pushUsers.has(userId)) {
-          const quiet = await inQuietHours(service, userId);
-          const send = quiet ? due.filter((n) => n.level === "stop") : due;
-          if (send.length > 0) {
-            attempted = true;
-            const result = await sendPushToProfile(service, userId, positionLevelPushMessage(send, sessionKey));
-            pushed = result.success;
-            pushError = result.success ? null : (result.error ?? null);
-            if (result.success) push += 1;
-          }
+          attempted = true;
+          const result = await sendPushToProfile(service, userId, positionLevelPushMessage(due, sessionKey));
+          pushed = result.success;
+          pushError = result.success ? null : (result.error ?? null);
+          if (result.success) push += 1;
         }
         // One log row a notice: the bell is written, so the notice is told
         // whether or not a push went out.

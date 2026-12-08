@@ -84,9 +84,16 @@ const finitePositive = (x: number | null | undefined): x is number => typeof x =
  * once is one notice, at TP2), and a level is skipped when it sits on the
  * wrong side of the entry (a malformed plan says nothing about it).
  */
-export function readPositionLevels(trade: OpenTrade, read: { price: number; at: string } | null): PositionLevelNotice[] {
+export function readPositionLevels(
+  trade: OpenTrade,
+  read: { price: number; at: string; high?: number | null; low?: number | null } | null,
+): PositionLevelNotice[] {
   if (!read || !finitePositive(read.price) || !finitePositive(trade.entry)) return [];
   const up = trade.side === "long";
+  // The bar's own range counts for "reached": a bar that traded through a
+  // level and closed back still reached it. Near reads the close.
+  const high = finitePositive(read.high) ? Math.max(read.high, read.price) : read.price;
+  const low = finitePositive(read.low) ? Math.min(read.low, read.price) : read.price;
   const out: PositionLevelNotice[] = [];
   const base = {
     tradeId: trade.id,
@@ -103,7 +110,8 @@ export function readPositionLevels(trade: OpenTrade, read: { price: number; at: 
   // may sit past the entry on the profit side; it is still the floor.
   if (finitePositive(trade.stop)) {
     const gap = up ? read.price - trade.stop : trade.stop - read.price;
-    if (gap <= 0) out.push({ ...base, level: "stop", state: "reached", levelPrice: trade.stop });
+    const through = up ? low <= trade.stop : high >= trade.stop;
+    if (through) out.push({ ...base, level: "stop", state: "reached", levelPrice: trade.stop });
     else if (gap <= threePoints(trade.stop)) out.push({ ...base, level: "stop", state: "near", levelPrice: trade.stop });
   }
 
@@ -116,7 +124,8 @@ export function readPositionLevels(trade: OpenTrade, read: { price: number; at: 
   let near: { key: "tp1" | "tp2" | "mtp"; level: number } | null = null;
   for (const t of targets) {
     const gap = up ? t.level - read.price : read.price - t.level;
-    if (gap <= 0) reached = t;
+    const through = up ? high >= t.level : low <= t.level;
+    if (through) reached = t;
     else {
       if (gap <= threePoints(t.level)) near = t;
       break;
@@ -166,12 +175,12 @@ export function positionLevelBellRow(n: PositionLevelNotice): { symbol: string; 
   if (n.level === "stop") {
     body =
       n.state === "reached"
-        ? `As of ${when}, ${n.symbol} traded at ${money(n.price)}, through your ${stopWord} at ${money(n.levelPrice)}. The plan's exit rules close the trade there; check the position.`
+        ? `By ${when}, ${n.symbol} traded through your ${stopWord} at ${money(n.levelPrice)}; the last price read was ${money(n.price)}. The plan's exit rules close the trade there; check the position.`
         : `As of ${when}, ${n.symbol} traded at ${money(n.price)}, close to your ${stopWord} at ${money(n.levelPrice)} (entry ${money(n.entry)}). The stop stands where it is; moving it further away adds risk the plan did not take.`;
   } else {
     body =
       n.state === "reached"
-        ? `As of ${when}, ${n.symbol} traded at ${money(n.price)}, at or through ${name} ${money(n.levelPrice)} (entry ${money(n.entry)}). Your exit settings decide what is sold there; check the position.`
+        ? `By ${when}, ${n.symbol} reached ${name} ${money(n.levelPrice)} (entry ${money(n.entry)}); the last price read was ${money(n.price)}. Your exit settings decide what is sold there; check the position.`
         : `As of ${when}, ${n.symbol} traded at ${money(n.price)}, close to ${name} ${money(n.levelPrice)} (entry ${money(n.entry)}).`;
   }
   return { symbol: n.symbol, verdict: "Your trade", title: positionLevelTitle(n), body };
@@ -180,7 +189,7 @@ export function positionLevelBellRow(n: PositionLevelNotice): { symbol: string; 
 /** One push naming a member's notices, stops first. Pure. */
 export function positionLevelPushMessage(notices: PositionLevelNotice[], sessionKey: string): PushMessage {
   const sorted = [...notices].sort((a, b) => Number(b.level === "stop") - Number(a.level === "stop") || a.symbol.localeCompare(b.symbol));
-  const items = sorted.slice(0, 6).map((n) => `${n.symbol} ${n.state === "reached" ? "at" : "near"} ${LEVEL_NAMES[n.level]} ${money(n.levelPrice)} (${money(n.price)})`);
+  const items = sorted.slice(0, 6).map((n) => `${n.symbol} ${n.state === "reached" ? "reached" : "near"} ${LEVEL_NAMES[n.level]} ${money(n.levelPrice)} (last ${money(n.price)})`);
   const more = sorted.length - Math.min(6, sorted.length);
   return {
     title: sorted.length === 1 ? positionLevelTitle(sorted[0]) : `${sorted.length} open trades at or near their levels`,

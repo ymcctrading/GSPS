@@ -10,8 +10,11 @@ import {
   type OpenTrade,
 } from "@/lib/notifications/positionLevels";
 
-vi.mock("@/lib/entitlements/delivery", () => ({ inQuietHours: async () => false }));
-vi.mock("@/lib/notifications/web-push", () => ({ vapidConfig: () => null, sendPushToProfile: async () => ({ success: true }) }));
+const push = vi.hoisted(() => ({ on: false, sent: 0 }));
+vi.mock("@/lib/notifications/web-push", () => ({
+  vapidConfig: () => (push.on ? {} : null),
+  sendPushToProfile: async () => ((push.sent += 1), { success: true }),
+}));
 
 import { runPositionLevelCheck, toOpenTrade } from "@/lib/notifications/positionLevelsRun";
 import type { MarketDataProvider } from "@/lib/data/provider";
@@ -37,6 +40,12 @@ describe("readPositionLevels", () => {
     expect(readPositionLevels(long, { price: 121, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["tp2:reached"]);
     expect(readPositionLevels(long, { price: 130 - threePoints(130) * 0.5, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["tp2:reached", "mtp:near"]);
     expect(readPositionLevels(long, { price: 131, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["mtp:reached"]);
+  });
+
+  it("counts a bar that traded through a level and closed back as reached", () => {
+    expect(readPositionLevels(long, { price: 96.5, low: 94.8, high: 97, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["stop:reached"]);
+    expect(readPositionLevels(long, { price: 105, low: 104, high: 110.2, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["tp1:reached"]);
+    expect(readPositionLevels(short, { price: 92, low: 89.5, high: 93, at }).map((n) => `${n.level}:${n.state}`)).toEqual(["tp1:reached"]);
   });
 
   it("mirrors every level for a short", () => {
@@ -73,11 +82,11 @@ describe("delivery", () => {
   it("words the bell and push as of the reading, never as now", () => {
     const row = positionLevelBellRow(tp);
     expect(row).toMatchObject({ verdict: "Your trade", title: "AAA long: TP1 reached" });
-    expect(row.body).toMatch(/^As of /);
+    expect(row.body).toMatch(/^By .* ET, AAA reached TP1 110.00/);
     expect(row.body).not.toMatch(/\bnow\b/i);
     const msg = positionLevelPushMessage([tp, stop], "2026-12-08");
     expect(msg.title).toBe("2 open trades at or near their levels");
-    expect(msg.body.startsWith("AAA at stop")).toBe(true);
+    expect(msg.body.startsWith("AAA reached stop")).toBe(true);
     expect(positionLevelHash(stop, "2026-12-08")).toBe("t1-position_stop_reached-2026-12-08");
   });
 });
@@ -133,6 +142,29 @@ describe("runPositionLevelCheck", () => {
     expect(r).toMatchObject({ trades: 1, notices: 1, bell: 1, push: 0 });
     expect(inserts.map((i) => i.table)).toEqual(["in_app_notifications", "notification_log"]);
     expect((inserts[1].rows[0] as { status: string }).status).toBe("skipped");
+  });
+
+  it("pushes a profit level to a member with push on, whatever the quiet hours, and logs it sent", async () => {
+    push.on = true;
+    push.sent = 0;
+    const inserts: { table: string; rows: unknown[] }[] = [];
+    const bars = {
+      ...provider,
+      fetchBarsBatch: async (symbols: string[]) => new Map(symbols.map((s) => [s, [{ t: "2026-12-08T15:30:00Z", o: 111, h: 111, l: 111, c: 111, v: 1 }]])),
+    } as unknown as MarketDataProvider;
+    const service = fakeService(
+      {
+        protocol_exits: [{ id: "t1", user_id: "u1", symbol: "AAA", side: "long", entry_price: 100, stop_loss: 95, applied_stop: null, take_profit_1: 110, master_profit: 130 }],
+        notification_preferences: [{ user_id: "u1", push_enabled: true }],
+        notification_log: [],
+      },
+      inserts,
+    );
+    const r = await runPositionLevelCheck(service, bars, new Date("2026-12-08T16:00:00Z"));
+    push.on = false;
+    expect(r).toMatchObject({ notices: 1, bell: 1, push: 1 });
+    expect(push.sent).toBe(1);
+    expect((inserts[1].rows[0] as { status: string }).status).toBe("sent");
   });
 
   it("does not read equities outside the regular session", async () => {
