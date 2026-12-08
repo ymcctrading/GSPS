@@ -52,6 +52,15 @@
  * cautious pole with the aggressive one; measured, it is a mixture (it earns
  * what aggressive earns with a higher win rate), not a third that beats both.
  *
+ * Restored (owner, 2026-12-08 12:29 PM ET: "I'd prefer to revert to our
+ * previous agreeive [aggressive] passive and goldilocks zone win percentages", and "we
+ * determined yesterday that exits weren't the issue, entries were"): the three
+ * defaults are EXP-006's chosen variants as ported above; the stepped exit
+ * (TP1, TP2, MTP with the skip rule) is a fourth profile any tier may pick.
+ * The win rates above were measured with EXP-006's own entry and point stop.
+ * On the production plan's entries and stops (EXP-007, six years of daily
+ * bars, longs) the same exits win far less often; the entry is the open work.
+ *
  * Status: shadow. `EXIT_PROFILES_LIVE` is false. The replay measures the
  * profiles (`ReplayOptions.exitProfile`); the exit manager reads them only
  * once its own thread wires them and paper has run first. Which tier gets
@@ -64,9 +73,9 @@
 /** Whether any live or paper position is managed by a profile yet. Shadow until the owner says. */
 export const EXIT_PROFILES_LIVE = false;
 
-export type ExitProfileId = "cautious" | "goldilocks" | "aggressive";
+export type ExitProfileId = "cautious" | "goldilocks" | "aggressive" | "stepped";
 
-export const EXIT_PROFILE_IDS: readonly ExitProfileId[] = ["cautious", "goldilocks", "aggressive"];
+export const EXIT_PROFILE_IDS: readonly ExitProfileId[] = ["cautious", "goldilocks", "aggressive", "stepped"];
 
 /** A price a profile acts at: the plan's TP1 or MTP, or a multiple of the trade's risk past the entry. */
 export type ProfileLevel =
@@ -111,17 +120,15 @@ export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
   cautious: {
     id: "cautious",
     label: "Cautious",
-    summary: "Reduces the position by half at the first reaction zone (TP1), where price most often turns back, and locks the entry there; a quarter more at TP2, and the rest at the master zone (MTP).",
-    // The owner's steps (2026-12-08): reduce at TP1 and TP2, the rest at the
-    // MTP. Where TP2 is not its own level (the plan's TP2 is still the MTP),
-    // its quarter stays on, and this is exactly EXP-006's half-and-half.
+    summary: "Reduces the position by half at the first reaction zone (TP1), where price most often turns back, and locks the entry there; the rest leaves at the master zone (MTP).",
+    // EXP-006 A-ref exactly, the night's setting the owner restored
+    // (2026-12-08 12:29 PM ET): half at TP1, the rest at the MTP.
     partials: [
       { at: { kind: "plan_tp1" }, fraction: 0.5 },
-      { at: { kind: "plan_tp2" }, fraction: 0.25 },
-      { at: { kind: "plan_mtp" }, fraction: 0.25 },
+      { at: { kind: "plan_mtp" }, fraction: 0.5 },
     ],
     breakEvenAt: { kind: "plan_tp1" },
-    skipFirstPartialWhenConfirmed: true,
+    skipFirstPartialWhenConfirmed: false,
     deferAtAllTimeHigh: true,
   },
   // EXP-006 G2 (3-point stop, tops rising): stop to entry at one risk ahead,
@@ -143,6 +150,23 @@ export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
     partials: [],
     breakEvenAt: null,
     skipFirstPartialWhenConfirmed: false,
+    deferAtAllTimeHigh: true,
+  },
+  // The owner's steps (2026-12-08 1:07 AM ET), an option on every tier since
+  // he restored the night's settings as the defaults: reduce at TP1 and TP2,
+  // the rest at the MTP, with his skip rule at TP1. Where TP2 is not its own
+  // level (the plan's TP2 is still the MTP) its quarter stays on for the MTP.
+  stepped: {
+    id: "stepped",
+    label: "Stepped",
+    summary: "Reduces the position in steps: half at the first reaction zone (TP1), where the entry is locked, a quarter at TP2 and the rest at the master zone (MTP). When volume and volatility both rise into TP1, it keeps the whole position and moves the stop up to TP1 instead.",
+    partials: [
+      { at: { kind: "plan_tp1" }, fraction: 0.5 },
+      { at: { kind: "plan_tp2" }, fraction: 0.25 },
+      { at: { kind: "plan_mtp" }, fraction: 0.25 },
+    ],
+    breakEvenAt: { kind: "plan_tp1" },
+    skipFirstPartialWhenConfirmed: true,
     deferAtAllTimeHigh: true,
   },
 };
