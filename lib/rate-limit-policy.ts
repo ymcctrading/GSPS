@@ -70,7 +70,15 @@ const SCAN_PREFIXES = [
 const SCAN_PATTERNS = [/^\/api\/strategy-plugins\/[^/]+\/(evaluate|backtest)$/];
 
 const OUTBOUND_ANY_METHOD = ["/api/notifications/send-test", "/api/billing/checkout", "/api/billing/portal"];
-const OUTBOUND_WRITES = ["/api/notifications/push-subscription", "/api/promotion/upgrade", "/api/promotion/paths/upgrade"];
+const OUTBOUND_WRITES = [
+  "/api/notifications/push-subscription",
+  "/api/promotion/upgrade",
+  "/api/promotion/paths/upgrade",
+  // Saving, removing and testing a member's webhook (a test calls their address).
+  "/api/settings/webhooks",
+];
+// Making or revoking a read-only API token: a credential.
+const CREDENTIAL_WRITES = ["/api/settings/api-tokens"];
 
 const ORDER_WRITES = [
   "/api/orders",
@@ -93,7 +101,7 @@ function startsWithAny(path: string, prefixes: string[]): boolean {
 /** The bucket an /api request draws from. */
 export function rateLimitBucket(path: string, method: string): RateLimitBucket {
   const write = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
-  if (startsWithAny(path, CREDENTIAL_PREFIXES)) return "credential";
+  if (startsWithAny(path, CREDENTIAL_PREFIXES) || (write && startsWithAny(path, CREDENTIAL_WRITES))) return "credential";
   if (startsWithAny(path, OUTBOUND_ANY_METHOD) || (write && startsWithAny(path, OUTBOUND_WRITES))) return "outbound";
   if (write && startsWithAny(path, ORDER_WRITES)) return "order";
   if (SCAN_PATTERNS.some((re) => re.test(path)) || startsWithAny(path, SCAN_PREFIXES)) return "scan";

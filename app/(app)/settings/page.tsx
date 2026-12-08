@@ -20,6 +20,7 @@ import {
 import { GuidedCapsForm } from "@/components/guided/guided-caps-form";
 import { AccountSettings } from "@/components/settings/account-settings";
 import { NotificationSettings } from "@/components/settings/notification-settings";
+import { ApiAccessSettings } from "@/components/settings/api-access-settings";
 import { BillingSettings } from "@/components/settings/billing-settings";
 import { ReferralSettings } from "@/components/settings/referral-settings";
 import { PromotionSettings } from "@/components/settings/promotion-settings";
@@ -189,6 +190,8 @@ export default function SettingsPage() {
       </Card>
 
       <NotificationSettings />
+
+      <ApiAccessSettings />
 
       <Card>
         <CardHeader>
