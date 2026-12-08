@@ -22,6 +22,7 @@ import type { ExitsState, OrderRow, Portfolio, SyncState } from "@/components/po
 import { countOpenLegs, groupByDisposition, sectionOrders } from "@/lib/portfolio/sections";
 import { formatUsd, formatPct, cn } from "@/lib/utils";
 import { lastTradeNote } from "@/lib/portfolio/close-note";
+import { OwnerTestTrades } from "@/components/portfolio/owner-test-trades";
 import { resolvePartial, type PartialMode } from "@/lib/portfolio/partial-amount";
 import { intradayChartPlan } from "@/lib/setups/intraday";
 import { LEVEL_SOURCE_PLACED_ON } from "@/lib/trade/level-source";
@@ -354,6 +355,7 @@ function PaperPortfolio() {
       </div>
       <AnalyticsDashboard />
 
+      <OwnerTestTrades onPlaced={refresh} />
       <ClosePositionModal position={closing} onClose={() => setClosing(null)} onClosed={refresh} />
       <ProtectPositionModal
         position={protecting}
