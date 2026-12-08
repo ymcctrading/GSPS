@@ -87,8 +87,15 @@ export const OPTION_PLAN = {
   smallBudgetSpreadFrac: 0.5,
   smallBudget: 200,
   minOpenInterest: 100,
-  /** Owner, 2026-12-08: no contract under a delta of .24; the strike may sit out of the money while the account is small. */
+  /** Owner, 2026-12-08: no contract under a delta of .24 ... */
   minDelta: 0.24,
+  /**
+   * ... but only once the account is over $200 (owner, 2026-12-08: the rule
+   * "will not apply to my accounts until they are north of $200"). Under it the
+   * strike may sit out of the money, bought cheap just before a move the
+   * surge identifier sees.
+   */
+  deltaFloorEquity: 200,
   minScore: EXECUTE_SCORE_THRESHOLD,
   /** Losses in a row that stop entries for the next trading day. */
   lossesInARow: 2,
@@ -596,7 +603,7 @@ export async function optionPlanPass(
       }
       const c = chooseLiveContract(chain, {
         underlying: sym, type, underlyingPrice: price, budget, today, minDays, maxDays: OPTION_PLAN.maxDays,
-        maxSpreadFrac: planSpreadLimit(budget), strikeTarget: l.tp1, openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: OPTION_PLAN.minDelta,
+        maxSpreadFrac: planSpreadLimit(budget), strikeTarget: l.tp1, openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
       });
       if ("reason" in c) {
         reasons.push(`${sym} (${l.score}/9): ${c.reason}`);
