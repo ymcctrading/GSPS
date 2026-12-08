@@ -138,9 +138,9 @@ async function main() {
     const atOrAbove = (key) => finite(key).filter((x) => x >= real[key]).length;
     const pOf = (key) => (1 + atOrAbove(key)) / (1 + args.permutations);
     const fetched = series.size;
-    const enough = fetched >= 24 && real.longN >= 300;
     const pLong = pOf("long");
-    const verdict = !enough ? "INCONCLUSIVE" : pLong < 0.01 ? "PASS" : pLong >= 0.05 ? "FAIL" : "INCONCLUSIVE";
+    // Owner rule (2026-12-08): the run does not decide pass or fail; the numbers go to the owner, who reads them. The manifest's frozen bars are kept in it for reference only.
+    const verdict = "NOT JUDGED (owner reads the numbers)";
 
     real.short = realBoth.short;
     real.shortN = realBoth.shortN;

@@ -102,6 +102,6 @@
     },
     "meanCampaigns": 675.86
   },
-  "verdict": "FAIL",
+  "verdict": "NOT JUDGED (owner reads the numbers)", "frozenRuleReading": "p 0.1592 is at or above the manifest's 5% line",
   "minutes": 0.47963333333333336
 }

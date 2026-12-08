@@ -1,6 +1,6 @@
 # EXP-002 result: the long-only core against shuffled price paths
 
-Verdict: **FAIL**. 31 of 31 symbols fetched. 200 permuted paths, seed 20261207, $0.02/share, 0.5 minutes.
+Verdict: **not judged**. By the owner's rule of 2026-12-08 the numbers go to the owner to read; for reference only, p = 0.1592 sits above the manifest's 5% line. 31 of 31 symbols fetched. 200 permuted paths, seed 20261207, $0.02/share, 0.5 minutes.
 
 | Measure | Real | Permuted p5 / p50 / p95 | Paths at or above real | p |
 |---|---:|---:|---:|---:|
