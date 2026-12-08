@@ -12,6 +12,7 @@
  *    emptied the lists instead of leaving the previous run in place.
  */
 
+import { decisionRecordFields, type DecisionRecordFields } from "@/lib/scan/decisionRecord";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { hasTradePlan } from "@/lib/marketScan";
 import { toPublicSignalSummary } from "@/lib/signals/publicSummary";
@@ -23,7 +24,7 @@ export type Direction = "bullish" | "bearish";
 
 const DIRECTIONS: Direction[] = ["bullish", "bearish"];
 
-export interface DailyScanRow {
+export interface DailyScanRow extends Partial<Omit<DecisionRecordFields, "strategy_version">> {
   scan_date: string;
   direction: Direction;
   rank: number;
@@ -79,9 +80,13 @@ export function buildScanRows(
   scanDate: string,
   direction: Direction,
   results: ScanResult[],
+  /** The live score-adjustment model's version the scan ran with (null: default weights). */
+  modelVersion: number | null = null,
 ): DailyScanRow[] {
   const writtenAt = new Date().toISOString();
   return results.filter(hasTradePlan).map((r, i) => ({
+    // The canonical decision record's fields (lib/scan/decisionRecord.ts, migration 0161).
+    ...decisionRecordFields(r, modelVersion),
     scan_date: scanDate,
     direction,
     rank: i + 1,

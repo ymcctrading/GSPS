@@ -55,6 +55,7 @@
  * and a setup that no longer ranks simply drops off on the next write.
  */
 
+import { getActiveWeightSet } from "@/lib/scoring/active-weights";
 import { loadSweptCandidatesWithBasis } from "@/lib/scan/universeSweep";
 import { retireSweepFromScan } from "@/lib/scan/sweepRetirement";
 import { randomUUID } from "node:crypto";
@@ -243,9 +244,13 @@ export async function runScheduledScan(
   // cards with this run's top-`perSide` results, same as `/api/market-scan`
   // -- see this function's header comment above.
   try {
+    // The live model's version, for the decision record (migration 0161).
+    const modelVersion = await getActiveWeightSet()
+      .then((w) => w.version)
+      .catch(() => null);
     const rows = [
-      ...buildScanRows(output.scanDate, "bullish", output.bullish),
-      ...buildScanRows(output.scanDate, "bearish", output.bearish),
+      ...buildScanRows(output.scanDate, "bullish", output.bullish, modelVersion),
+      ...buildScanRows(output.scanDate, "bearish", output.bearish, modelVersion),
     ];
     const outcome = await persistDailyScans(service, output.scanDate, rows);
     if (outcome.error) {

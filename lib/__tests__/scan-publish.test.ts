@@ -7,6 +7,7 @@ import {
   type DailyScanRow,
 } from "@/lib/scan/publish";
 import type { ScanResult, TradeLevels } from "@/lib/types";
+import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
 
 function levels(entry: number): TradeLevels {
   return {
@@ -78,6 +79,12 @@ describe("buildScanRows", () => {
     expect(JSON.stringify(row.detail)).not.toContain("the model, longhand");
     expect(row.detail).toHaveProperty("scoreSummary");
     expect(row.detail.retired).toBe(false);
+  });
+
+  it("carries the decision record's fields on every row, with the dated strategy label", () => {
+    const [row] = buildScanRows("2026-08-05", "bullish", [result()], 4);
+    expect(row).toMatchObject({ model_version: 4, timeframe: expect.any(String), record_schema_version: 1 });
+    expect(row.strategy_version).toBe(STORED_STRATEGY_VERSION);
   });
 
   it("drops a result whose plan priced out non-finite", () => {
