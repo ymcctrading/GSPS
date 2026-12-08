@@ -262,7 +262,7 @@ async function runAndPersist(options: { fanOutToProfiles: boolean } = { fanOutTo
       } else {
         // Queued, not run here: the scan finishes at about +42s to +48s, so
         // the inline fan-out reached at most 6 of 24 members a run and none on
-        // most (2026-10-22). /api/scan-fanout serves it within the minute,
+        // most (2026-10-22). /api/scan-fanout is requested as the job is inserted (0158) and serves it,
         // with its own budget (lib/entitlements/fanout-queue.ts).
         const queueStartedAt = Date.now();
         fanOutQueued = await enqueueFanOut(service, {
