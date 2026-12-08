@@ -18,7 +18,8 @@ describe("LiveAccountView", () => {
     render(<LiveAccountView />);
     expect(await screen.findByText(/Live account: real money/)).toBeInTheDocument();
     expect(screen.getByText("Live positions (1)")).toBeInTheDocument();
-    expect(screen.getByText("1 of 3")).toBeInTheDocument();
+    expect(screen.getByText("Buying power")).toBeInTheDocument();
+    expect(screen.queryByText(/of 3/)).toBeNull();
     // Nothing is sent from a first click: Close only arms a confirm step,
     // and the buy form's Review button is disabled until the form is valid.
     expect(screen.getByRole("button", { name: "Review order" })).toBeDisabled();

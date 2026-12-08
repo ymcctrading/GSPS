@@ -117,16 +117,7 @@ export function LiveAccountView() {
           className={tone(account.dayPl)}
         />
         <LiveStat label="Cash" value={usd(account.cash)} />
-        <LiveStat
-          label="Day trades (5 sessions)"
-          value={
-            account.dayTradeCount == null
-              ? "—"
-              : account.equity != null && account.equity >= 25_000
-                ? String(account.dayTradeCount)
-                : `${account.dayTradeCount} of 3`
-          }
-        />
+        <LiveStat label="Buying power" value={usd(account.buyingPower)} />
       </div>
 
       <Card>

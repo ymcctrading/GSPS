@@ -40,6 +40,7 @@
  * runs, the 45-day reach and the strike band read.
  */
 
+import { DAY_TRADE_LIMIT_ACTIVE } from "@/lib/brokers/day-trade-rule";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -425,7 +426,7 @@ export async function optionPlanPass(
   // Day trades: a same-day contract with a sell already resting holds one;
   // an emergency exit may take the last free one; any other same-day sell
   // only while one more stays free.
-  let free = equity >= PDT_EQUITY ? Infinity : Number.isFinite(dayTrades) ? Math.max(0, PDT_MAX - dayTrades) : 0;
+  let free = !DAY_TRADE_LIMIT_ACTIVE || equity >= PDT_EQUITY ? Infinity : Number.isFinite(dayTrades) ? Math.max(0, PDT_MAX - dayTrades) : 0;
   for (const p of held) if (boughtToday.has(p.symbol) && restingSells(p.symbol).length > 0) free -= 1;
   free = Math.max(free, 0);
 
