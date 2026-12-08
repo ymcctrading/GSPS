@@ -402,6 +402,7 @@ const ACADEMY_2: Academy = {
           objectives: [
             "Distinguish entry trigger from invalidation/stop, take-profit-1, and master target.",
             "Explain why an entry should not be taken before its trigger condition actually occurs.",
+            "Say what each of the plan's notices (before the open, and near the stop or a target) asks you to do.",
           ],
           estimatedMinutes: 12,
           instruction: [
@@ -410,6 +411,8 @@ const ACADEMY_2: Academy = {
             "This lesson maps directly onto GSPS's own entry-confirmation lifecycle: the platform will not treat a setup as confirmed until its trigger condition has actually occurred, for the same reason taught here.",
             "Mr. Bull names the entry trigger and the targets: the price that proves the idea is working, and the places where he will take profit.",
             "Mrs. Bear names the invalidation and the stop: the price that proves the idea wrong, and the order that gets you out when it happens. A plan needs both before the order goes in.",
+            "GSPS tells you when price reaches these levels, so you act on the plan instead of watching the screen. Before the open, if a stock has already traded through a plan's entry, you get a notice: a premarket price is not a fill, the entry still waits for a confirmed bar after the open, and a gap is not chased, because an opening gap can mark the end of a move as easily as the start. If it traded through the stop before the open, the plan is broken and its entry no longer stands, so check any order resting on it. Once you are in a trade, you are told when price comes near or reaches the stop, TP1, TP2 and the MTP.",
+            "Mrs. Bear's rule for the stop notice: a stop is never moved further away to avoid being hit, because that adds risk the plan did not take. Mr. Bull's rule for the target notices: decide before the trade what you will sell at TP1, TP2 and the MTP, so the notice is a reminder of a choice already made.",
           ],
           application:
             "For a hypothetical setup, write out all four levels (entry trigger, invalidation/stop, take-profit-1, master target) in the correct order relative to each other for a long position.",
@@ -422,6 +425,16 @@ const ACADEMY_2: Academy = {
             q(
               "Acting before an entry trigger confirms is best described as:",
               ["Disciplined anticipation", "Front-running your own plan", "Standard GSPS practice", "Risk-free"],
+              1,
+            ),
+            q(
+              "Before the open, a stock trades above your plan's buy-stop entry. What does that mean?",
+              ["You are filled at that price", "The entry still waits for a confirmed bar after the open, and the gap is not chased", "Move the stop further away", "Cancel the stop loss"],
+              1,
+            ),
+            q(
+              "You get a notice that price is near your stop. The plan says to:",
+              ["Move the stop further away so it is not hit", "Leave the stop where it is", "Double the position", "Remove the stop"],
               1,
             ),
           ],
@@ -887,11 +900,14 @@ const ACADEMY_4: Academy = {
             "A fixed profit target caps a winner. Mrs. Bear's point: you can't know in advance how far a move will run, so let the market tell you when it is over, through a broken swing low or a failed level, instead of guessing a price. GSPS plans show a first target as a level to watch, not as an order that sells there, and the trade runs until its stop or the trend says otherwise.",
             "Mr. Bull's caution: a trail set too tight gets stopped out by ordinary pullbacks. Give a trade room for its normal swings, and tighten only as the move gets old or fast.",
             "Mrs. Bear's rule for the trail: once a trade is in profit, move the stop to at least break-even, and then only ever in the trade's favour, never back.",
+            "Taking profit in parts is the common middle road. Many traders sell part of the position at the first target (TP1), more at the second (TP2), and the rest at the master target (MTP) or when the trailing stop is hit, so a winner pays something even if the move fails later. In GSPS your exit settings decide what is sold at each target, and once the stop has moved in your favour, a notice that price is near it calls it your trailing stop.",
+            "Mr. Bull and Mrs. Bear agree on one thing here: write the plan for each part before you enter. Mr. Bull wants the last part to ride as far as the move will go; Mrs. Bear wants each part's exit decided while you are calm, not in the moment.",
           ],
           application: "Take a trade you know that went well. Where would the stop have been after each higher swing low? Where would that trail have taken you out?",
           quiz: [
             q("Once a trade is far enough ahead, many traders move the stop to:", ["Further away", "The entry price", "Zero", "The first target"], 1),
             q("A stop trailed under each higher swing low takes you out when:", ["It is Friday", "The trend breaks", "Volume rises once", "Price touches a round number"], 1),
+            q("Selling part of a position at TP1 and more at TP2 is done so that:", ["The trade can never lose", "A winner pays something even if the move later fails", "The stop can be removed", "Commissions are lower"], 1),
           ],
           reviewMeta: AUTHOR,
         },
