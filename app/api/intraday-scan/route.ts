@@ -98,6 +98,7 @@ import type { Bar } from "@/lib/types";
 import { isCronAuthorized } from "@/lib/cron-auth";
 import { reportAlpacaRateUse } from "@/lib/ops/rateUsage";
 import { storedSignalType } from "@/lib/scanner/storedSignalIds";
+import { schedulePremarketGapCheck } from "@/lib/notifications/premarketGapRun";
 
 export const maxDuration = 120;
 
@@ -149,6 +150,7 @@ function isSystemScan(req: NextRequest): boolean {
 export async function GET(req: NextRequest) {
   const systemScan = isSystemScan(req);
   const now = new Date();
+  if (systemScan) schedulePremarketGapCheck("intraday-scan", now);
 
   const supabase = systemScan ? createServiceClient() : await createClient();
   let userId: string | null = null;

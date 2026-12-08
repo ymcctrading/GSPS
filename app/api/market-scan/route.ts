@@ -28,6 +28,7 @@ import { loadSweptCandidatesWithBasis } from "@/lib/scan/universeSweep";
 import { retireSweepFromScan } from "@/lib/scan/sweepRetirement";
 import { recordShadowSignals } from "@/lib/shadow/record";
 import { reportAlpacaRateUse } from "@/lib/ops/rateUsage";
+import { schedulePremarketGapCheck } from "@/lib/notifications/premarketGapRun";
 
 /**
  * scan_executions.source for this route's own per-profile monitor fan-out.
@@ -357,6 +358,7 @@ export async function GET(req: NextRequest) {
   if (!isCronAuthorized(req.headers.get("authorization"))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  schedulePremarketGapCheck("market-scan");
   return runAndPersist({ fanOutToProfiles: true });
 }
 
