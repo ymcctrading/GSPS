@@ -194,6 +194,8 @@ const ACADEMY_1: Academy = {
             "A public market exists to do two things: discover a price that reflects everyone's current information and willingness to trade (called price discovery), and route money toward the companies people collectively judge most worthwhile (called capital allocation: a growing company can raise money by selling new shares, and a well-priced stock makes that easier). Neither function works without disagreement — a market where everyone agreed on fair value would have no trades, because a trade requires a buyer who thinks the price is fair-or-better and a seller who thinks the same in the opposite direction.",
             "Price discovery is continuous, not a single event. Every trade is one data point in a running estimate that never finishes updating, because new information never stops arriving: earnings (the profit a company reports each quarter), macro data (news about the whole economy, such as jobs or inflation), sentiment shifts (changes in the crowd's mood) and order flow (the stream of buy and sell orders itself).",
             "This matters for how you read GSPS output: a signal, a score, a pattern is a snapshot of that continuous, disagreement-driven process — not a verdict from an authority. " + NO_GUARANTEE_DISCLAIMER,
+            "Mr. Bull's view: a price that keeps changing is a chance. When buyers keep agreeing to pay more, the move tells you something before any headline does.",
+            "Mrs. Bear's view: the same price can change against you just as fast. Every price is only today's agreement, so no level is safe just because it held yesterday.",
           ],
           application:
             "Pick one U.S.-listed stock you recognize. In one or two sentences, describe what information you think is currently being priced into it — earnings expectations, a macro factor, sentiment, something else.",
@@ -224,6 +226,8 @@ const ACADEMY_1: Academy = {
             "Retail investors (individuals trading their own money), market makers, institutional asset managers, algorithmic or systematic traders (computer programs trading on fixed rules), and corporate insiders (a company's own executives and directors, who must report their trades) all trade the same securities (stocks and similar investments) for different reasons. A market maker is like that stall-holder: a firm that always stands ready to buy and to sell (called providing liquidity: making it easy for others to trade quickly), earning the small gap between its buying and selling price. It cares about not getting stuck with too many shares (inventory risk), not about where the price goes next. An institutional manager (a pension fund, mutual fund or insurer investing other people's money) may have to rebalance on a schedule, buying or selling to get back to its target mix, regardless of its view on price. A retail trader has no rulebook from clients telling them what they must hold (a mandate), but also no risk department forcing them to cap their losses, the controls larger firms are required to run. That freedom cuts both ways.",
             "None of these incentives are visible directly in a price chart — but they explain patterns you will see repeatedly: end-of-quarter rebalancing flows, bigger swings on the days options contracts expire (an option is a contract to buy or sell a stock at a set price by a set date), and fewer willing traders around scheduled news.",
             "GSPS scope: this platform scans and charts U.S. stocks and funds (including funds that hold commodity and currency futures) and crypto, and places trades in U.S. stocks, funds and crypto, with options on paper only. Futures and forex show live quotes only for now. Every participant discussion in this academy is grounded in the U.S. stock market, not futures, forex, or crypto market structure.",
+            "Mr. Bull's question: who is buying, and are they still buying? A move that big, patient buyers are behind tends to last longer than one that a crowd chased.",
+            "Mrs. Bear's question: who is on the other side of your trade, and what do they know or need? Someone selling to you may simply have a better reason than you have.",
           ],
           application:
             "Name one type of participant whose forced or scheduled activity (not conviction-driven) could explain a price move that otherwise looks unexplained.",
@@ -254,6 +258,8 @@ const ACADEMY_1: Academy = {
             "These four words get used interchangeably but describe different processes. Investing puts money into a company because of how its business is doing (its fundamentals: sales, profits, debts) and holds it for years. Trading takes a position (buys or sells shares) based on a defined, risk-managed thesis, meaning a clear reason with the possible loss decided in advance, over a shorter horizon (days to weeks rather than years) with an explicit exit plan. Speculation bets on which way price will move (a directional bet) with limited underlying analysis, often on a shorter horizon, and can be a legitimate, small, clearly-labeled part of a plan. Gambling stakes money on an outcome with no persistent edge (an edge is a reason your choices should win more than chance over many tries) and often no risk-defined exit — the defining failure is not the time horizon, it's the absence of a repeatable, evaluable process.",
             "A profitable outcome does not retroactively make an undisciplined decision a 'trade' — and an unprofitable outcome does not make a disciplined, risk-defined decision a mistake. GSPS School teaches process; it never teaches outcome-chasing.",
             "Common fraud patterns to recognize: guaranteed-return pitches (no legitimate market participant can guarantee returns), pressure to act immediately without independent verification, and unregistered/unlicensed 'advisors' soliciting funds outside a regulated brokerage relationship.",
+            "Mr. Bull's rule: a trade is a plan you could explain to someone before you place it: why, where you get in, where you get out, and how much.",
+            "Mrs. Bear's rule: if you can't say how much you could lose, it isn't a trade yet. It's a bet, whatever the result turns out to be.",
           ],
           application:
             "Write one sentence distinguishing a 'trade' from a 'gamble' using the process criterion from this lesson, not the outcome.",
@@ -291,6 +297,8 @@ const ACADEMY_1: Academy = {
             "There are other ways to act on a sell setup. You can buy a put option, which rises in value when the stock falls far enough before the option expires; the most you can lose is what you paid for it, and you lose it if the fall is too small or comes too late. If the sell setup is on the whole market, you can buy an inverse fund, a fund built to rise when the market falls; most track that over a single day, so held for weeks they can drift from it. If you already own the stock, a sell setup is your cue to take profits or tighten your stop. And you can simply pass: many beginners trade only buy setups at first, and that is a perfectly good choice.",
             "One thing people often mix up: a covered call is a different trade. It means selling someone the right to buy shares you already own, in exchange for a small payment now. It earns income on stock you hold, and it gives up any gain above the agreed price; it is not a way to profit from a fall, and it doesn't protect you much if the price drops a lot. " +
               NO_GUARANTEE_DISCLAIMER,
+            "Mr. Bull and Mrs. Bear trade both ways. Mr. Bull makes the case for the buy; when the chart turns down, Mrs. Bear makes the case for the sell. The method is the same, only the direction changes.",
+            "Mrs. Bear's warning on her own trade: a short can lose more than you put in, because a price can rise without limit. The stop matters even more here than on a buy.",
           ],
           application:
             "Explain a short sale to a friend in three sentences using your own everyday example (not the concert ticket). Then name one way you could act on a sell setup without shorting at all.",
@@ -364,6 +372,8 @@ const ACADEMY_2: Academy = {
             "A market order guarantees execution, not price — it fills immediately at the best currently available price, which can differ from the last quoted price, especially in fast or thin markets (slippage). A limit order guarantees price (at or better than your limit), not execution — it may not fill at all, or may fill only partially if there isn't enough size at your price (a partial fill).",
             "A stop order becomes a market order once a trigger price is touched — useful for automated risk exits, but it inherits the market order's 'guarantees execution, not price' behavior at the worst possible moment: a sharp move or overnight gap can trigger it well past your intended stop price. A stop-limit order becomes a limit order at the trigger, which caps how much worse your fill can be, but reintroduces the 'may not fill at all' risk if price gaps straight through your limit.",
             "A gap is when price opens materially away from its prior close, with no trades in between — common after overnight news or earnings. No order type eliminates gap risk entirely; understanding it is what lets you size and plan around it instead of being surprised by it.",
+            "Mr. Bull's choice: a stop order to buy above the market lets the market prove the move first. You only get in if price actually goes your way.",
+            "Mrs. Bear's choice: a stop order to sell protects you, but in a gap it fills at the next price, not your price. Plan your size as if the stop might fill worse than where you set it.",
           ],
           application:
             "For a stock you might buy near its current price, decide which order type you would use to enter, and separately which you would use for your stop-loss exit. State one reason for each choice.",
@@ -398,6 +408,8 @@ const ACADEMY_2: Academy = {
             "Four distinct price levels govern a disciplined trade, and confusing them is one of the most common process failures: the entry trigger is the specific, observable condition (a level breaking, a bar confirming) that must actually happen before you act — not a price you expect to happen. Invalidation/stop is the level where the original thesis is proven wrong and risk is capped; it is decided before entry, not adjusted emotionally after. Take-profit-1 is a partial-exit level that locks in progress and often lets you move your stop to breakeven. The master target is the full-thesis level, reached only if the setup plays out completely. Some plans add a second target (TP2) between take-profit-1 and the master target, at the strongest level in between.",
             "Acting before the entry trigger confirms — 'front-running' your own plan because price looks like it's about to do what you expect — removes the very discipline that separates a trade from a guess, and is one of the most common ways a good idea becomes a bad trade.",
             "This lesson maps directly onto GSPS's own entry-confirmation lifecycle: the platform will not treat a setup as confirmed until its trigger condition has actually occurred, for the same reason taught here.",
+            "Mr. Bull names the entry trigger and the targets: the price that proves the idea is working, and the places where he will take profit.",
+            "Mrs. Bear names the invalidation and the stop: the price that proves the idea wrong, and the order that gets you out when it happens. A plan needs both before the order goes in.",
           ],
           application:
             "For a hypothetical setup, write out all four levels (entry trigger, invalidation/stop, take-profit-1, master target) in the correct order relative to each other for a long position.",
@@ -468,6 +480,7 @@ const ACADEMY_2: Academy = {
             "Pullbacks in a trend often retrace a share of the move before it carries on. Dow Theory observed that secondary moves usually take back between a third and two thirds of the move before them, and the halfway point, 50%, is the one many traders watch. A market that holds above the halfway point of its last rise is still healthy. One that falls well below it is losing strength.",
             "Round numbers such as 20, 50, 100 or 200 are where many people place their orders, because people think in round numbers. That crowd of orders often stops a rally just under the round number, or a fall just above it.",
             "Mrs. Bear's warning: don't place your own order right on the round number or the old level, where everyone else's is. Place it a little before it. And a level isn't a wall: it is a place to watch how price behaves, not a promise that it will turn.",
+            "Mr. Bull's use for a level: a pullback that holds at support or near the halfway point, then turns up, is a place to buy with a stop just under the level.",
           ],
           application:
             "On a chart, find the high and low of the last big move and mark the halfway point. Then mark the nearest old high above today's price and the nearest round number. Which is closer?",
@@ -495,6 +508,7 @@ const ACADEMY_2: Academy = {
             "Size the trade from the stop, not the other way round. Many traders risk only 1% or 2% of their account on any one trade: the distance from entry to stop, times the number of shares, should come to no more than that. Then a run of losses is a setback, not a disaster.",
             "Losses are harder to win back than they look. Lose 10% and you need about 11% to get back to even. Lose 50% and you need 100%. That is why the first loss is the cheapest one to take.",
             "Never add to a losing trade to 'average down'. If you add at all, add only to a trade that is already working. And after a run of losing trades, step back. Something has changed, the market or your judgment, and a break to review costs less than trading through it. GSPS pauses new entries for a short time after a run of losses, and never blocks you from closing or protecting a trade.",
+            "Mr. Bull's side of the same rule: small losses are what keep you in the game long enough for the big winners to come. A trader who loses small can afford to be wrong often.",
           ],
           application:
             "Take a $10,000 practice account. If you risk 1% on a trade with the stop $2 below the entry, how many shares is that? Write down your own stop rule and your rule for a losing streak.",
@@ -536,6 +550,7 @@ const ACADEMY_2: Academy = {
             "Mr. Bull's rule: the chart is the record of what people actually did with their money. Highs, lows, the trend and the volume tell you where the market is going more honestly than anyone's opinion about it. If the chart and the news disagree, trust the chart.",
             "Exciting news often arrives near the end of a move, when the last buyers are rushing in, and gloomy news near the end of a fall. Acting on how a story makes you feel is how traders buy near tops and sell near bottoms.",
             "News still has one use: knowing when a scheduled event, such as an earnings report, can make price jump past your stop. That tells you when risk is higher and when to stay out. It does not tell you which way to trade.",
+            "Mrs. Bear's other point: when the chart and the news disagree, believe the chart and keep your stop where the chart says, not where the story makes you feel safe.",
           ],
           application:
             "Find a stock in the headlines today. Before reading the story, write down what its chart says: the trend, the last high and low, and where you would be wrong. Then read the story and ask whether it changes anything the chart told you.",
@@ -589,6 +604,8 @@ const ACADEMY_3: Academy = {
             "No edge, however real, survives an account that runs out of capital. This is arithmetic, not opinion: a 20% loss requires a 25% gain to recover; a 50% loss requires a 100% gain; a 90% loss requires a 900% gain. Losses compound against you asymmetrically, which is why position sizing — not signal quality — is the first skill this academy teaches.",
             "A risk-defined position size means you decide, before entry, the maximum dollar amount you are willing to lose on this specific trade if your stop is hit — and you size the position so that a stop-out costs that amount, not more.",
             "This is a discipline lesson, not a promise. " + NO_GUARANTEE_DISCLAIMER,
+            "Mr. Bull's reason to care: the trader who is still trading next year gets the next big move. Staying in the game is how the opportunities add up.",
+            "Mrs. Bear's rule: decide the most you will lose on a trade before you enter, and size the position to it. A big loss is a hole that takes far more than its size to climb out of.",
           ],
           application:
             "Compute the recovery return required after a 40% drawdown. Show your work.",
@@ -618,6 +635,8 @@ const ACADEMY_3: Academy = {
             "1R is the dollar amount you are risking on a single trade — the distance from entry to stop, multiplied by position size. Expressing every result as a multiple of R (a trade that made twice what it risked is '+2R'; one that hit its stop is '-1R') lets you compare trades of completely different sizes and instruments on one consistent scale.",
             "Expectancy = (win rate × average winning R) − (loss rate × average losing R). A system can be profitable with a win rate under 50% if average wins are large relative to average losses, and can be unprofitable with a win rate over 50% if losses are large relative to wins. Win rate alone tells you almost nothing about whether a system is worth trading.",
             "Journaling every trade's R-multiple, not just its dollar P&L, is what makes expectancy measurable over time instead of a guess.",
+            "Mr. Bull counts his winners in R: a trade that makes three times what it risked is +3R, and a few of those pay for many small losses.",
+            "Mrs. Bear counts the losses in R too: if your losses are bigger than 1R, your stops are slipping or being moved, and that is the first thing to fix.",
           ],
           application:
             "A trade risked $200 and closed at +$500 profit. State its R-multiple.",
@@ -647,6 +666,7 @@ const ACADEMY_3: Academy = {
             "A risk constitution is a small set of limits you write down before you need them, specifically so a losing streak or an exciting setup can't talk you out of them in the moment: maximum risk per trade (as a percent of account), maximum daily loss before you stop trading for the day, maximum number of concurrent open positions, and explicit pause conditions (e.g. 'after a set number of losing trades in a row: stop and review before the next').",
             "This lab is where the Three-Element Method becomes concrete for the first time: Signal (what you observe), Bull Case (the opportunity, if any), Bear Challenge (what would prove it wrong, and what the loss costs against your own constitution), and the Operator's Decision (the actual choice — No Trade / Watchlist / Conditional Entry / Reduced-Risk Entry / Standard-Risk Entry / Exit / Review Required).",
             "A well-reasoned 'No Trade' is scored identically to a well-reasoned entry — this lab never rewards trading activity for its own sake.",
+            "Mr. Bull and Mrs. Bear split this lab: he writes the case for the trade, she writes the limits it must fit inside, and together they decide: trade, wait, or no trade.",
           ],
           application:
             "Complete the risk-constitution form and the Bull/Bear/Operator activity attached to this lesson (in the lesson player, not this text) before continuing.",
@@ -672,6 +692,8 @@ const ACADEMY_3: Academy = {
             "Paper trading lets you rehearse process — order entry, sizing discipline, stop discipline, journaling — with no capital at risk. It is a necessary rehearsal, not a guarantee of live results.",
             "Known limitations: paper fills often assume perfect execution at the quoted price, understating real slippage and partial fills; there is no real emotional pressure from actual capital at risk, which is one of the primary sources of undisciplined live decisions; and paper accounts don't experience real account-level constraints like margin calls or pattern-day-trader rules.",
             "Completing a validated paper-trading period, alongside the rest of Academy 3, is what writes practice_validation_completed_at — a separate, additive input to Pro-eligibility from education_completed_at, not a substitute for it.",
+            "Mr. Bull's reason for paper trading: it lets you practise taking good setups without hesitating, so the habit is there when real money is on.",
+            "Mrs. Bear's reason: it shows you your mistakes while they're free. If you move stops or skip the plan on paper, you'll do it with real money too.",
           ],
           application:
             "Name one behavior you expect to be harder to maintain with real capital than in paper trading, and why.",
@@ -725,6 +747,8 @@ const ACADEMY_4: Academy = {
             "Trending structure makes a series of higher highs and higher lows (uptrend) or lower highs and lower lows (downtrend). Ranging structure oscillates between a defined support and resistance with no persistent directional bias. Transitional structure is the in-between state where the market is testing whether a range will break into a trend, or a trend will stall into a range.",
             "Support and resistance are price levels where supply and demand have historically been dense enough to pause or reverse price; volume and volatility context (is participation rising or falling into a level) helps judge whether a level is likely to hold or fail.",
             "A breakout is a move through a structural boundary; a failed move (or 'fakeout') is a breakout that reverses back inside the boundary shortly after. Multi-timeframe context — checking whether a shorter-timeframe signal agrees or conflicts with the higher-timeframe structure — is what separates a high-conviction read from a coin flip.",
+            "Mr. Bull trades the trend: higher highs and higher lows, and he buys the pullbacks inside it.",
+            "Mrs. Bear watches for the transition: the first lower high or the first lower low is her warning that the trend may be ending, and the time to tighten stops or stand aside.",
           ],
           application:
             "Pick a chart you're familiar with. Classify its current structure as trending, ranging, or transitional, and name the timeframe you used.",
@@ -754,6 +778,8 @@ const ACADEMY_4: Academy = {
             "GSPS's own pattern detector implements six named bar-sequence setups, and this lesson reuses their real, already-shipped explanations rather than inventing new ones: the failed-push reversal, the compressed reversal, the two-sided reversal, the pause continuation, the undecided breakout (direction-neutral until one side fires), and the momentum-exhaustion reversal (after five or more consecutive same-direction bars).",
             "The 2-2 family (2-2, 1-2-2, 3-2-2) all bet on a reversal: the last bar's push failed and the crowd behind it is trapped, so price is expected to break back through the bar's opposite extreme. The 2-1-2 pattern is the opposite job — a continuation, not a reversal — so confusing the two families is the most common misread.",
             "None of these patterns are a guarantee, and neither the setup bar context (compressed vs. two-sided vs. plain) nor GSPS's own score has been shown to raise the odds. Read the shape together with the score and the structural levels, never alone.",
+            "Mr. Bull reads a pattern as a possible entry: the bar it breaks tells him where to get in.",
+            "Mrs. Bear reads the same pattern as a possible trap: the bar's other end tells her where the idea is wrong. Neither reading means much until price actually breaks the bar.",
           ],
           application:
             "Explain in one sentence why mixing up the 2-1-2 pattern with the 2-2 family would produce the opposite trading decision from what's intended.",
@@ -781,6 +807,8 @@ const ACADEMY_4: Academy = {
           instruction: [
             "This lab applies the Three-Element Method to a real or hypothetical chart: identify the Signal (instrument, timeframe, structure, evidence, uncertainty), write the evidence-based Bull Case, write the falsifying Bear Challenge (it must reference something specific from the Bull case or Signal — a generic disclaimer does not pass), and submit an Operator's Decision.",
             "This activity is advisory for Pro/Expert — it is saved and shown in your progress, but it never blocks a purchase or promotion decision.",
+            "Mr. Bull's part of the lab: mark the evidence for the trade on the chart, the trend, the level and the trigger.",
+            "Mrs. Bear's part: mark what would prove it wrong, on the same chart, before you decide. An annotation with only one side marked is half a plan.",
           ],
           application: "Complete the chart-annotation activity in the lesson player.",
           quiz: [
@@ -818,6 +846,7 @@ const ACADEMY_4: Academy = {
             "He doesn't chase it. A common way to enter is the break-and-retest: after the breakout, wait for price to pull back toward the level it broke, and buy as it holds there. The old resistance has become support. The entry is closer to the level, so the stop can be closer too. The catch: a strong breakout sometimes never comes back, and the trade is missed. That is the price of not chasing.",
             "Mrs. Bear's stop goes just beyond the level the idea depends on: a little under the broken high for a buy, a little over the broken low for a short. If price closes back through it, the breakout has failed, and that is a reason to leave rather than to hope. A stop right on a round number or right on the level is where everyone else's is, so it goes a little beyond.",
             "Mrs. Bear's other warning is the false breakout. A market that pushes over a high and closes straight back under it has trapped the late buyers, and the move the other way can be sharp. One reason GSPS waits for a close, and then a pullback, is to let the false ones show themselves first.",
+            "Mr. Bull and Mrs. Bear agree on one thing here: wait for the close. Mr. Bull gets a breakout he can trust, and Mrs. Bear gets a stop with a reason behind it.",
           ],
           application: "On a chart, mark the last swing high and low. If price closed clearly over that high, where would a break-and-retest buy go, and where would the stop go?",
           quiz: [
@@ -837,6 +866,7 @@ const ACADEMY_4: Academy = {
             "Wyckoff named a few events traders still look for. A selling climax is a sharp fall on very heavy volume that ends a decline, often followed by an automatic rally. A spring is a quick dip under the bottom of a range that snaps back inside it, shaking out weak holders before markup. An upthrust is the mirror at the top of a range, a push over its high that fails.",
             "Volume tells you who is in charge. In Wyckoff's terms, effort (volume) should match result (price movement). A breakout on heavy volume has real effort behind it. A rally to a new high on shrinking volume shows less buying, and Mrs. Bear reads that as a warning. At a bottom, selling that dries up, a retest of the low on lighter volume than the first, is Mr. Bull's sign that the sellers are done.",
             "Mr. Bull's caution: these labels are easy to apply after the fact. Inside a range, nobody knows yet whether it is accumulation or distribution. Let the breakout and its volume tell you.",
+            "Mrs. Bear's reading of volume: a new high on shrinking volume, or a heavy-volume day that closes weak after a long rise, is the time to protect profit. That is often when big holders are selling.",
           ],
           application: "Find a stock that has gone sideways for several weeks. Mark the top and bottom of the range. Did it leave the range, which way, and on what volume?",
           quiz: [
@@ -856,6 +886,7 @@ const ACADEMY_4: Academy = {
             "Traders trail stops a few common ways. Under each new higher swing low, so the trend has to break to stop you out. Under a moving average, or a set multiple of the average daily range behind the best price, so the trail adjusts to how much the stock usually moves. And many move the stop to the entry price once the trade is far enough ahead, so it can no longer become a loss.",
             "A fixed profit target caps a winner. Mrs. Bear's point: you can't know in advance how far a move will run, so let the market tell you when it is over, through a broken swing low or a failed level, instead of guessing a price. GSPS plans show a first target as a level to watch, not as an order that sells there, and the trade runs until its stop or the trend says otherwise.",
             "Mr. Bull's caution: a trail set too tight gets stopped out by ordinary pullbacks. Give a trade room for its normal swings, and tighten only as the move gets old or fast.",
+            "Mrs. Bear's rule for the trail: once a trade is in profit, move the stop to at least break-even, and then only ever in the trade's favour, never back.",
           ],
           application: "Take a trade you know that went well. Where would the stop have been after each higher swing low? Where would that trail have taken you out?",
           quiz: [
@@ -900,6 +931,8 @@ const ACADEMY_5: Academy = {
             "Revenue, earnings, margins, and guidance form the core of what markets react to on a quarterly cadence. Valuation (price relative to earnings, growth, or peers) frames whether a move is 're-rating' a business's worth or just noise. Interest rates, inflation, and sector rotation set the macro backdrop every individual name trades within.",
             "A catalyst is a scheduled or anticipated event (earnings, an economic release, a product event) that concentrates uncertainty and often volatility around a specific date. A liquidity/event disqualifier is a reason to skip a trade entirely regardless of setup quality — e.g. a name with abnormally thin volume, or a position you'd be forced to hold through an unpredictable binary event you have no edge in.",
             "Recognizing a disqualifier and choosing 'No Trade' is itself a research skill, not a failure to find a trade.",
+            "Mr. Bull's use for a catalyst: a strong report can start a move, and the chart shows whether buyers believe it.",
+            "Mrs. Bear's use: a scheduled report can jump price straight past your stop. If a report is due before your plan plays out, size down or wait.",
           ],
           application:
             "Name one scheduled catalyst type (e.g. earnings, Fed decision) and explain why it would concentrate risk around a specific date.",
@@ -923,6 +956,8 @@ const ACADEMY_5: Academy = {
             "GSPS's execution score (lib/risk/execution-score.ts, fed by lib/promotion/readiness.ts) currently measures stop discipline and position sizing directly from your recorded paper-trading history. Four other factors it scores — entry discipline, exit-plan adherence, frequency discipline, and correlation discipline, plus journal completion — are currently given full credit by default, not measured, because GSPS does not yet record the underlying data for them.",
             "This is disclosed here, plainly, rather than implied: a score that looks uniform is not uniformly measured. Treat any factor not explicitly labeled Measured in your /school/progress view as not yet independently verified.",
             "This is the metric-provenance rule that applies everywhere in GSPS School — every number is labeled Measured, Learner-reported, or Planned, and a Planned number is never shown as if it were live enforcement.",
+            "Mr. Bull's reason to watch the score: it shows which of your habits are already working.",
+            "Mrs. Bear's reason: it shows which ones are not measured yet. Don't let a number you can't check stand in for one you can.",
           ],
           application:
             "List which execution-score factors are currently Measured versus given default credit, from this lesson's instruction.",
@@ -979,6 +1014,8 @@ const ACADEMY_6: Academy = {
             "A trading rule is a written, specific, testable condition — not a vague feeling. 'Buy strength' is not a rule; 'enter on a confirmed break of the prior swing high with volume above its 20-bar average' is.",
             "Look-ahead bias is using information in a backtest that would not actually have been available at the moment of the simulated decision — the single most common way a backtest overstates an edge that doesn't exist live. Overfitting is tuning a rule's parameters so precisely to historical data that it captures noise specific to that history rather than a persistent, repeatable edge; an overfit system typically performs far worse on data it wasn't tuned on.",
             "GSPS's own backtest/replay tooling is subject to both risks like any other. Treat every backtest result as an upper bound on plausible edge, subject to real slippage, real execution friction, and the live market's tendency to differ from history — never as a promised return.",
+            "Mr. Bull writes the rule so it can be tested: a clear entry, stop and exit anyone could follow.",
+            "Mrs. Bear tests it for cheating: could the test have known anything the trader couldn't have known at the time? If yes, the result is too good to trust.",
           ],
           application: "Rewrite a vague trading idea ('buy the dip') as a specific, testable rule.",
           quiz: [
@@ -1005,6 +1042,7 @@ const ACADEMY_6: Academy = {
           instruction: [
             "A playbook entry documents one repeatable setup completely enough that another disciplined trader could execute it the same way you would, without asking you a clarifying question.",
             "Automation concepts referenced here are plan-scoped only — this lab produces a written playbook entry, not a live automated order. GSPS's real automation surface resolves order construction server-side; nothing built in School touches that path.",
+            "Mr. Bull and Mrs. Bear each write a page of the playbook. His: the setup, the trigger and the targets. Hers: the stop, the size and the conditions that cancel the setup. An entry needs both pages.",
           ],
           application: "Complete the playbook-entry form in the lesson player.",
           quiz: [
@@ -1042,6 +1080,7 @@ const ACADEMY_6: Academy = {
             "After an impulse comes a correction, usually in three waves labelled A, B and C: a move against the trend, a partial recovery, and a final move against it again. Corrections take several shapes. A zigzag is sharp and deep, a flat goes mostly sideways, and a triangle narrows as it goes.",
             "Waves nest. Each of the five waves of an impulse is itself made of smaller waves, and the whole five-wave move is just wave 1 or 3 or 5 of something larger. Elliott named the sizes, from waves lasting minutes up to ones lasting decades. That is why two analysts can look at the same chart and count it differently: they may be counting different sizes.",
             "Mr. Bull's use for it: wave 3 is often the strongest and longest, so a trader who recognises the end of wave 2 is entering where the trend has the most still ahead. Mrs. Bear's caution: a wave count is a map of possibilities, not a forecast. There is almost always more than one valid count, so every count needs a price that would prove it wrong.",
+            "Mrs. Bear's question for every count: where is it wrong? If you can't name the price that breaks the count, you don't have a trade.",
           ],
           application:
             "Pick a stock in a clear uptrend. Try to label the last five waves up and the correction after them. Then write down one other way the same chart could be counted.",
@@ -1095,6 +1134,7 @@ const ACADEMY_6: Academy = {
             "To draw retracements on a rise, measure from the swing low to the swing high. The levels show how far a pullback might go before the trend resumes. A shallow pullback to 38.2% suggests a strong trend; one that goes past 61.8% suggests the trend is weakening. Elliott Wave traders often expect wave 2 to retrace 50% to 61.8% of wave 1, and wave 4 less.",
             "Extensions measure beyond the move. Projected from the end of a pullback, 127.2%, 161.8% and 261.8% of the prior swing are levels where traders watch for a move to slow. Elliott traders often look for wave 3 near 161.8% of wave 1.",
             "Mrs. Bear's caution: with five or six levels on every swing, price is almost always near one of them, so a level on its own proves little. Use them where they line up with something else, an old high or low, a round number or a trading range, and always with a stop beyond the level you are relying on.",
+            "Mr. Bull's use for the ratios: a pullback that stops near 50% or 61.8% at an old level, then turns up, gives an entry with a nearby stop and room to the next extension.",
           ],
           application:
             "On a recent rise, draw the Fibonacci retracements from the low to the high. Where did the last pullback stop? Did that level line up with an old high or low?",
@@ -1125,6 +1165,7 @@ const ACADEMY_6: Academy = {
             "Beyond the rules sit guidelines, which hold often but not always. Alternation: if wave 2 is sharp, wave 4 tends to be sideways, and the other way round. Equality: when wave 3 is the extended one, waves 1 and 5 are often about equal. Volume is usually heaviest in wave 3 and lighter in wave 5, which is one way a tiring trend shows itself.",
             "The rules are what make Elliott Wave tradeable. If you count the end of wave 2 and buy, the start of wave 1 is your invalidation price: below it, the count is wrong by rule. So the stop has a reason, not just a distance. If you count wave 4 and buy for wave 5, the top of wave 1 is the line.",
             "Mrs. Bear's caution: counts get revised all the time, and a trader who keeps re-counting to stay right is no longer trading a method. Decide the count, the invalidation price and the size before the trade, and take the stop if it comes.",
+            "Mr. Bull's use for the rules: they turn a count into an entry with a stop that has a reason, so the risk is known before the trade.",
           ],
           application:
             "Take your count from the impulse lesson. Check it against the three rules. If you were buying the end of wave 2, where is the invalidation price, and how many shares would 1% of a $10,000 account buy with a stop just beyond it?",
@@ -1155,6 +1196,8 @@ const ACADEMY_6: Academy = {
             "Adding to a position, pyramiding, is earned, never hoped for. Add only when the trade already shows a profit and the market confirms the trend again, for example with a new breakout. Adding to a losing trade to improve the average price is the habit this rule exists to prevent.",
             "Keep the pyramid the right way up: each addition smaller than the one before. The largest amount goes on first, when the trend is youngest; later additions get less, because the move is getting older and the risk of a turn is growing.",
             "With every addition, move the stop on the whole position so that a reversal can cost profit but not much capital, and check that a stop-out of everything together still fits your risk limit. GSPS suggests an add on the Portfolio when a position has earned one; you place it yourself through the order ticket.",
+            "Mr. Bull's rule: add only to a trade that is already working, and each time in a smaller amount.",
+            "Mrs. Bear's rule: with every add, move the stop on the whole position up, so the trade can give back profit but never turn into a big loss.",
           ],
           application:
             "Take a trend you know. Mark the first entry, the first new breakout after it and a smaller second lot there. Where would the stop on the whole position go after the second lot?",
@@ -1178,6 +1221,7 @@ const ACADEMY_6: Academy = {
             "The stages tell you what kind of trade belongs where. Buy in stage 2, ideally early, on the breakout from stage 1 or the first pullback after it. Sell or short in stage 4. Stages 1 and 3 are for waiting: a range can last a long time, and nobody knows which way it will leave until it does.",
             "Each stage has a look. A base often forms on quieter volume and narrowing ranges. The advance shows rising volume on up moves. A top is often busy and choppy, with wide swings, heavy volume and failed new highs. The decline shows rallies that fail below old highs.",
             "Mrs. Bear's caution: the stages are clear in hindsight and blurry while you are in them. Use the breakout or breakdown from a range, on volume, to confirm a new stage rather than guessing it early.",
+            "Mr. Bull's stage is stage 2: buy the breakout from the base, or the first pullback after it, while the advance is young.",
           ],
           application:
             "Take a stock you follow. Mark the range it spent most of the last year in, then say which stage it is in now and what would tell you it had moved to the next one.",
@@ -1208,6 +1252,7 @@ const ACADEMY_6: Academy = {
             "The defence is a plan written before the trade, followed every time: the entry, the stop, the size and what would make you leave. Once a trade is on, the decisions have already been made, and your job is to carry them out, not to re-argue them.",
             "Three habits help. Keep a journal, and read it back for repeated mistakes. Know your state: don't trade tired, unwell, angry or after a big loss or win. And prove a method to yourself on paper before you trust it with money. That is why GSPS has paper trading before live money and pauses new entries after a run of losses.",
             "Mr. Bull's reminder: you will be wrong often, even with a good method. The goal isn't to be right on every trade; it is to lose small when wrong and let the winners pay for the losers.",
+            "Mrs. Bear's reminder: fear of losing money is healthy. It is what makes you set the stop, size small and wait for the setup, instead of hoping.",
           ],
           application:
             "Read back your last five trades, real or paper. For each, write whether hope, fear or greed changed what you did, and what your plan said to do instead.",
@@ -1260,6 +1305,7 @@ const ACADEMY_7: Academy = {
           instruction: [
             "Portfolio-level risk depends not just on how large each position is, but on how positions move together. Five positions in the same sector, all reacting to the same macro driver, behave more like one large position than five independent ones — this is a diversification limit, not diversification.",
             "Correlation is not fixed — it tends to rise toward 1 during sharp market-wide selloffs, exactly when diversification benefit is needed most. This is a known, real limitation to plan around, not a reason to abandon diversification.",
+            "Mr. Bull and Mrs. Bear see a full watchlist differently. He likes several good trades at once; she asks whether they are really one trade, because five stocks in the same group can all fall together. Count them as one risk when they move as one.",
           ],
           application: "Name two positions you could hold that would likely be genuinely uncorrelated, and explain why.",
           quiz: [
@@ -1290,6 +1336,8 @@ const ACADEMY_7: Academy = {
             "Options carry defined-risk (long option) and undefined-risk (short/naked option) variants — the distinction matters enormously and is a common source of catastrophic, unplanned loss when misunderstood. Futures and forex trade on margin with leverage that can amplify losses beyond the initial capital committed. Short-selling carries theoretically unlimited loss potential, since a shorted asset's price has no upper bound.",
             "Hedging, conceptually, is taking an offsetting position to reduce (not eliminate) risk on an existing position — a real technique used by professionals, and conceptually useful to understand even where GSPS does not execute the hedge itself.",
             "Reading an options chain. Each row is a strike, the price at which the contract lets you buy (a call) or sell (a put) the stock, for one expiration date. Bid and ask are what buyers and sellers are quoting now, last is the most recent trade, volume is how many contracts traded in the session, and open interest is how many contracts are still open. Implied volatility (IV) is the yearly swing the option's price implies for the stock. The greeks are standard, publicly taught measures of how the price responds: delta is how much the option moves for a $1 move in the stock, gamma is how fast delta itself changes, theta is how much value the option loses each day as time passes, and vega is how much it moves for a 1% change in implied volatility.",
+            "Mr. Bull's view of these markets: the same chart reading works on a fund, a coin or a currency, because they are all priced by buyers and sellers.",
+            "Mrs. Bear's view: each one has its own risks, leverage in futures, expiry in options, round-the-clock trading in crypto. Learn the risk before you learn the trade.",
           ],
           application:
             "In your own words, explain why short-selling's loss potential is structurally different from a long position's loss potential.",
@@ -1352,6 +1400,8 @@ const ACADEMY_8: Academy = {
           instruction: [
             "A professional desk cycle runs, every trading day: pre-market preparation (market-state review, watchlist conditions, known catalysts), research-thesis refinement, trade-plan construction (entry, invalidation, targets, size), execution monitoring against the plan, and end-of-day review (what happened, did you follow the plan, what's the process lesson).",
             "End-of-day review is not optional because it's the only stage that converts a single day's outcome into a durable process improvement — skipping it means every day starts from the same base rate of mistakes as the last.",
+            "Mr. Bull's part of the day: before the open, pick the setups and write the entry, stop and targets.",
+            "Mrs. Bear's part: after the close, review what happened against the plan. Mr. Bull and Mrs. Bear both sign off before tomorrow's plan is set.",
           ],
           application: "List the five stages of the daily desk cycle in order, from this lesson's instruction.",
           quiz: [
@@ -1373,6 +1423,7 @@ const ACADEMY_8: Academy = {
           instruction: [
             "Weekly attribution asks: which decisions drove this week's result — sizing, entry timing, exit discipline, or something outside your control (market regime)? GSPS supports attribution partially: closed-trade P&L, stop adherence, and position-size compliance are measured from recorded history; classifying *why* a given trade deviated from plan is learner-reported, since GSPS does not yet record intent.",
             "Repeated-error-pattern recognition (the same mistake across multiple weeks) is the highest-value output of this cadence — see the Cadence Engine reference on /school/progress for how this maps to your gate consequences.",
+            "Mr. Bull and Mrs. Bear run the weekly review together. He asks what worked and why; she asks what cost money and whether it was the market or a mistake. Both answers go into next week's plan.",
           ],
           application: "Identify one repeated error pattern (real or hypothetical) you would look for across a week of trades.",
           metricsShown: [
@@ -1399,6 +1450,7 @@ const ACADEMY_8: Academy = {
             "This is the terminal assessment for pre-purchase Wall Street readiness. It requires a complete, non-trivial Three-Element Method submission — the Bear case must reference something specific from the Bull case or Signal (a generic disclaimer does not pass), and the Operator's Decision must state a next observable condition, a risk action, and a reversal condition.",
             "Passing this dossier — not Course W2 — is what writes live_trading_restrictions.wall_street_school_completed_at, which the Wall Street checkout route requires server-side before allowing a SYSTEM_MASTERY purchase.",
             "This dossier is simulation/hypothetical-based. " + NO_GUARANTEE_DISCLAIMER,
+            "Mr. Bull and Mrs. Bear sit on your committee. He presents the case for the trade; she presents the case against it, using something specific from his case. Then the decision is yours, and you defend it.",
           ],
           application: "Complete the capstone dossier lab in the lesson player.",
           quiz: [
