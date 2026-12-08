@@ -259,8 +259,10 @@ export async function openSimOptions(
   if (!enabled() || !(await isOwnerUserId(userId))) return out;
   const profile = profileFor();
 
-  const { data: working } = await supabase.from("sim_option_exits").select("plan_id").eq("user_id", userId).eq("status", "working");
+  const { data: working } = await supabase.from("sim_option_exits").select("plan_id, underlying").eq("user_id", userId).eq("status", "working");
   let open = (working ?? []).length;
+  // One contract per underlying: two plans on one stock (a re-buy beside the first) must not double it.
+  const carriedUnderlyings = new Set((working ?? []).map((r) => String((r as { underlying?: string }).underlying ?? "").toUpperCase()).filter(Boolean));
   const { data: everBought } =
     candidates.length > 0
       ? await supabase.from("sim_option_exits").select("plan_id").eq("user_id", userId).in("plan_id", candidates.map((c) => c.plan_id))
@@ -277,11 +279,13 @@ export async function openSimOptions(
       await logOption(supabase, userId, "held", symbol, bought, now);
     } else {
       open += 1;
+      carriedUnderlyings.add(symbol.toUpperCase());
       out.opened.push(bought.symbol);
     }
   };
 
   for (const c of ready) {
+    if (carriedUnderlyings.has(c.instrument.toUpperCase())) continue;
     const hold = entryHold(now, open, profile);
     if (hold) {
       out.held.push(`${c.instrument}: ${hold}`);
