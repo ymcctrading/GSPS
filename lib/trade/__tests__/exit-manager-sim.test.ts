@@ -17,6 +17,7 @@ vi.mock("@/lib/trade/gann-exit-live", () => ({
   readLiveGannExit: (...args: unknown[]) => readLiveGannExit(...args),
   readLiveRebuy: (...args: unknown[]) => readLiveRebuy(...args),
   readLiveBestSinceFill: (...args: unknown[]) => readLiveBestSinceFill(...args),
+  completedDailyBars: vi.fn(async () => ({ bars: [], monthly: [] })),
 }));
 vi.mock("@/lib/automation/stop-out", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/automation/stop-out")>()),
@@ -442,5 +443,95 @@ describe("manageSimulatedExits — the entry order records TP1 and MTP hits (202
     const { client, updates } = stubSupabase(amdPlan({ entry_order_id: "order-1", high_water: 655, scale_out_order_id: "sim_1", scale_out_fill_price: 650 }));
     await manageSimulatedExits(client, "user-1");
     expect(updates.some((u) => "tp1_hit_at" in u)).toBe(false);
+  });
+});
+
+
+describe("manageSimulatedExits — an exit profile reduces in steps (owner, 2026-12-08)", () => {
+  const cautious = {
+    id: "cautious",
+    legs: { scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }], protect: { tp1: 106, mtp: 114 } },
+    steps: [] as unknown[],
+  };
+  const profilePlan = (over: Record<string, unknown> = {}) =>
+    amdPlan({
+      symbol: "ZZZ",
+      qty: 10,
+      entry_price: 100,
+      stop_loss: 96,
+      take_profit_1: 106,
+      master_profit: 114,
+      scale_out_qty: 0,
+      master_qty: 0,
+      runner_qty: 10,
+      high_water: 100,
+      applied_stop: 96,
+      applied_stop_reason: "protocol",
+      exit_profile: cautious,
+      ...over,
+    });
+
+  beforeEach(() => {
+    quotePrice.mockReset();
+    executeFill.mockReset();
+    readLiveRebuy.mockReset().mockResolvedValue(null);
+    readLiveGannExit.mockClear();
+    readLiveBestSinceFill.mockReset().mockResolvedValue(null);
+  });
+
+  it("reduces half at the first zone, keeps the rest in, and locks the entry", async () => {
+    quotePrice.mockResolvedValue(107);
+    const { client, updates } = stubSupabase(profilePlan());
+
+    const run = await manageSimulatedExits(client, "user-1");
+
+    expect(executeFill).toHaveBeenCalledTimes(1);
+    expect(executeFill.mock.calls[0][2]).toMatchObject({ symbol: "ZZZ", side: "sell", qty: 5, price: 106 });
+    const claim = updates.find((u) => u.runner_qty === 5)!;
+    expect(claim).toBeTruthy();
+    expect((claim.exit_profile as { steps: { i: number; qty: number }[] }).steps).toEqual([expect.objectContaining({ i: 0, qty: 5, price: 106 })]);
+    // Entry locked once the first zone is reached: the stop never sits below it.
+    expect(claim.applied_stop as number).toBeGreaterThanOrEqual(100);
+    expect(run.closed).toBe(0);
+    expect(run.notes.some((n) => n.includes("reduced by 5 shares at 106.00"))).toBe(true);
+    expect(JSON.stringify(run.notes)).not.toMatch(/target|take profit/i);
+  });
+
+  it("closes the rest at the MTP and logs the blend of both steps over the whole position", async () => {
+    quotePrice.mockResolvedValue(114.5);
+    const { client, inserts } = stubSupabase(
+      profilePlan({
+        runner_qty: 5,
+        high_water: 108,
+        applied_stop: 100,
+        exit_profile: { ...cautious, steps: [{ i: 0, qty: 5, price: 106, at: "t" }] },
+      }),
+    );
+
+    const run = await manageSimulatedExits(client, "user-1");
+
+    expect(run.closed).toBe(1);
+    expect(executeFill).toHaveBeenCalledTimes(1);
+    expect(executeFill.mock.calls[0][2]).toMatchObject({ qty: 5, price: 114 });
+    const log = inserts.find((i) => i.table === "trade_logs")?.row as Record<string, unknown>;
+    expect(log).toMatchObject({ quantity: 10, exit_condition: "master_target" });
+    expect(log.exit_price as number).toBeCloseTo(110, 6);
+  });
+
+  it("a stop-out after the reduction sells only the shares still held", async () => {
+    quotePrice.mockResolvedValue(99);
+    const { client } = stubSupabase(
+      profilePlan({
+        runner_qty: 5,
+        high_water: 108,
+        applied_stop: 100,
+        exit_profile: { ...cautious, steps: [{ i: 0, qty: 5, price: 106, at: "t" }] },
+      }),
+    );
+
+    await manageSimulatedExits(client, "user-1");
+
+    expect(executeFill).toHaveBeenCalledTimes(1);
+    expect(executeFill.mock.calls[0][2]).toMatchObject({ qty: 5, price: 99 });
   });
 });

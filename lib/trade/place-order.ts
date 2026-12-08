@@ -72,6 +72,7 @@ import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
 import { gateResolvedAction } from "@/lib/risk/cooldown";
 import { liveReserveRefusal } from "@/lib/trade/live-reserve";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { profileColumnsFor } from "@/lib/trade/exit-profile-plan";
 import { paperEquity } from "@/lib/portfolio/paper-equity";
 import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
 import { resolveLevelSource, type LevelSource } from "@/lib/trade/level-source";
@@ -1240,6 +1241,17 @@ async function placeChecked(
             exits_attached_at: new Date().toISOString(),
             applied_stop: bracketLevels.stopLoss,
             applied_stop_reason: "protocol",
+            // The member's exit profile: reductions in steps (paper first).
+            ...(exitPlan.runnerQty > 0 && exitPlan.scaleOutQty === 0
+              ? await profileColumnsFor(supabase, userId, {
+                  symbol: input.symbol,
+                  side: input.side === "buy" ? "long" : "short",
+                  entry: fillPrice!,
+                  stop: bracketLevels.stopLoss,
+                  tp1: bracketLevels.takeProfit,
+                  mtp: input.attachLevels!.masterProfit ?? null,
+                })
+              : {}),
           })
           .select("id")
           .maybeSingle();
