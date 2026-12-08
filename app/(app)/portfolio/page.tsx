@@ -22,6 +22,7 @@ import type { ExitsState, OrderRow, Portfolio, SyncState } from "@/components/po
 import { countOpenLegs, groupByDisposition, sectionOrders } from "@/lib/portfolio/sections";
 import { formatUsd, formatPct, cn } from "@/lib/utils";
 import { lastTradeNote } from "@/lib/portfolio/close-note";
+import { resolvePartial, type PartialMode } from "@/lib/portfolio/partial-amount";
 import { intradayChartPlan } from "@/lib/setups/intraday";
 import { LEVEL_SOURCE_PLACED_ON } from "@/lib/trade/level-source";
 import { intradayPlanForSide, planStopForEdit, swingPlanForSide, type PlanPick } from "@/lib/portfolio/plan-levels";
@@ -459,6 +460,8 @@ function ClosePositionModal({
   // Set when an option leg closed at its last real trade rather than a live
   // quote, so the person sees which price was used before the dialog goes.
   const [closedNote, setClosedNote] = useState<string | null>(null);
+  const [mode, setMode] = useState<"all" | PartialMode>("all");
+  const [amount, setAmount] = useState("");
 
   // Retain the last target (rather than clearing to null with `position`) so
   // the confirmation stays legible while the modal plays its exit transition,
@@ -472,8 +475,26 @@ function ClosePositionModal({
       setActive(position);
       setErr(null);
       setClosedNote(null);
+      setMode("all");
+      setAmount("");
     }
   }
+
+  // How much to close: everything, or a part said as shares, a percentage of
+  // the shares, a percentage of the dollar value, or a dollar amount.
+  const heldQty = active ? Math.abs(active.qty) : 0;
+  const unitValue = active && heldQty > 0 ? Math.abs(active.marketValue) / heldQty : 0;
+  const partial =
+    mode === "all" || !active
+      ? null
+      : resolvePartial({
+          mode,
+          amount: Number(amount),
+          held: heldQty,
+          price: unitValue,
+          fractional: active.symbol.includes("/"),
+        });
+  const blocked = mode !== "all" && (partial == null || partial.error != null);
 
   async function confirm() {
     if (!active) return;
@@ -483,7 +504,7 @@ function ClosePositionModal({
       const res = await fetch("/api/positions/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbol: active.symbol }),
+        body: JSON.stringify({ symbol: active.symbol, ...(partial && !partial.all && partial.qty ? { qty: partial.qty } : {}) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
@@ -503,7 +524,11 @@ function ClosePositionModal({
       open={Boolean(position)}
       onClose={onClose}
       title={active ? `Close ${active.symbol}` : ""}
-      description="Liquidates the whole position at market and cancels any resting orders on the symbol."
+      description={
+        mode === "all"
+          ? "Liquidates the whole position at market and cancels any resting orders on the symbol."
+          : "Sells part of the position at market. Its exit plan keeps working on the shares you still hold."
+      }
       footer={
         <div className="flex flex-col gap-2">
           {closedNote ? (
@@ -518,8 +543,8 @@ function ClosePositionModal({
               <Button variant="outline" className="flex-1" onClick={onClose} disabled={submitting}>
                 Cancel
               </Button>
-              <Button variant="bear" className="flex-1" onClick={confirm} disabled={submitting}>
-                {submitting ? "Closing…" : "Close position"}
+              <Button variant="bear" className="flex-1" onClick={confirm} disabled={submitting || blocked}>
+                {submitting ? "Closing…" : mode === "all" || partial?.all ? "Close position" : "Close part"}
               </Button>
             </div>
           )}
@@ -527,6 +552,42 @@ function ClosePositionModal({
         </div>
       }
     >
+      {active && (
+        <div className="mb-3 flex flex-col gap-2 text-sm">
+          <div className="flex gap-2">
+            <select
+              aria-label="How much to close"
+              value={mode}
+              onChange={(e) => setMode(e.target.value as "all" | PartialMode)}
+              className="h-10 flex-1 rounded-lg border border-border bg-surface px-2 text-sm"
+            >
+              <option value="all">All of it</option>
+              <option value="shares">Number of shares</option>
+              <option value="pct_shares">Percent of shares</option>
+              <option value="pct_value">Percent of dollar value</option>
+              <option value="dollars">Dollar amount</option>
+            </select>
+            {mode !== "all" && (
+              <Input
+                aria-label="Amount to close"
+                inputMode="decimal"
+                placeholder={mode === "shares" ? "Shares" : mode === "dollars" ? "$" : "%"}
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="flex-1"
+              />
+            )}
+          </div>
+          {partial && amount !== "" && (
+            <p className={partial.error ? "text-bear" : "text-muted"}>
+              {partial.error ??
+                `${partial.all ? "All " : ""}${partial.qty} of ${heldQty} shares${partial.value != null ? `, about ${formatUsd(partial.value)}` : ""}${
+                  partial.all ? "" : `. ${formatPct(((partial.qty ?? 0) / heldQty) * 100)} of the position.`
+                }`}
+            </p>
+          )}
+        </div>
+      )}
       {active && (
         <dl className="flex flex-col gap-2 text-sm">
           <Line label="Quantity" value={`${active.qty} ${active.side}`} />

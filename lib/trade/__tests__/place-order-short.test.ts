@@ -237,14 +237,27 @@ describe("placeSimulatedOrder — shorts and sales of shares held", () => {
     expect(ordersInsert.mock.calls[0][0]).toMatchObject({ order_type: "market", stop_price: null });
   });
 
-  it("refuses a sale of part of a managed position", async () => {
+  it("sells part of a managed position through Close position, which keeps its plan on the rest", async () => {
     getOpenPosition.mockResolvedValue({ side: "long", qty: 10, symbol: "AMD" });
     hasWorkingPlan.mockResolvedValue(true);
+    closePaperPosition.mockResolvedValue({
+      ok: true,
+      order: { symbol: "AMD", side: "sell", qty: 3, filled_avg_price: 459.4, status: "filled" },
+      fullClose: false,
+    });
     const { supabase, ordersInsert } = stubSupabase();
     const result = await placeSimulatedOrder(supabase, "u1", short);
-    expect(result.status).toBe(409);
-    expect(result.body).toMatchObject({ code: "managed_partial_close" });
+    expect(result.status).toBe(200);
+    expect(closePaperPosition).toHaveBeenCalledWith(supabase, "u1", "AMD", short.qty);
     expect(ordersInsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses a limit sale of part of a managed position", async () => {
+    getOpenPosition.mockResolvedValue({ side: "long", qty: 10, symbol: "AMD" });
+    hasWorkingPlan.mockResolvedValue(true);
+    const { supabase } = stubSupabase();
+    const result = await placeSimulatedOrder(supabase, "u1", { ...short, entryMode: "advised", limitPrice: 470 });
+    expect(result.body).toMatchObject({ code: "managed_partial_close" });
     expect(closePaperPosition).not.toHaveBeenCalled();
   });
 
@@ -260,7 +273,7 @@ describe("placeSimulatedOrder — shorts and sales of shares held", () => {
     const { supabase, ordersInsert } = stubSupabase();
     const result = await placeSimulatedOrder(supabase, "u1", short);
     expect(result.status).toBe(200);
-    expect(closePaperPosition).toHaveBeenCalledWith(supabase, "u1", "AMD");
+    expect(closePaperPosition).toHaveBeenCalledWith(supabase, "u1", "AMD", undefined);
     expect(result.body).toMatchObject({ closedPosition: true, order: { status: "filled" } });
     expect(ordersInsert).not.toHaveBeenCalled();
   });
@@ -273,14 +286,6 @@ describe("placeSimulatedOrder — shorts and sales of shares held", () => {
     expect(result.status).toBe(409);
     expect(result.body).toMatchObject({ code: "managed_limit_close" });
     expect(closePaperPosition).not.toHaveBeenCalled();
-  });
-
-  it("treats an unread plan as managed, so a part is refused", async () => {
-    getOpenPosition.mockResolvedValue({ side: "long", qty: 10, symbol: "AMD" });
-    hasWorkingPlan.mockResolvedValue(null);
-    const { supabase } = stubSupabase();
-    const result = await placeSimulatedOrder(supabase, "u1", short);
-    expect(result.body).toMatchObject({ code: "managed_partial_close" });
   });
 
   it("never turns an automated plan's order into a close of the position it would net", async () => {

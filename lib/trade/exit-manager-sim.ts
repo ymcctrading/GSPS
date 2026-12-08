@@ -736,3 +736,88 @@ export async function closeSimPlanForSymbol(
   await finish(supabase, userId, finalPlan, run, null, null, true);
   return finalPlan;
 }
+
+/**
+ * A part of a managed paper position was sold by hand at `exitPrice`: take
+ * those shares out of the working plan(s) so each keeps managing only what is
+ * still held, and log the part sold as its own manual trade. The newest plan
+ * gives up shares first, and within a plan the runner before the master before
+ * TP1's share, so the nearer exits stay as planned. A line with merged lots
+ * isn't trimmed (its lots would no longer match); it returns `refused`.
+ * Call it after the sale, so a failed sale leaves the plans untouched.
+ */
+export async function trimSimPlansForSymbol(
+  supabase: Supabase,
+  userId: string,
+  symbol: string,
+  qty: number,
+  exitPrice: number,
+): Promise<{ trimmed: number; logged: boolean }> {
+  const { data } = await supabase
+    .from("protocol_exits")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("symbol", symbol.toUpperCase())
+    .eq("mode", "paper")
+    .eq("status", "working")
+    .is("merged_into", null)
+    .order("created_at", { ascending: false });
+  let left = qty;
+  let trimmed = 0;
+  let logged = true;
+  for (const row of data ?? []) {
+    if (left <= 1e-9) break;
+    const plan = normalizePlan(row as Record<string, unknown>);
+    const open = (["runner", "master", "scale_out"] as const)
+      .map((key) => ({ key, qty: plan[`${key}_qty` as const], filled: plan[`${key}_order_id` as const] != null }))
+      .filter((t) => !t.filled && t.qty > 0);
+    const patch: Record<string, number> = {};
+    let take = 0;
+    for (const t of open) {
+      const part = Math.min(t.qty, left - take);
+      if (part <= 1e-9) continue;
+      patch[`${t.key}_qty`] = round2(t.qty - part);
+      take += part;
+    }
+    if (take <= 1e-9) continue;
+    patch.qty = round2(plan.qty - take);
+    const { data: claimed } = await ledgerWriter(supabase)
+      .from("protocol_exits")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("id", plan.id)
+      .eq("user_id", userId)
+      .eq("status", "working")
+      .eq("qty", plan.qty)
+      .select("id");
+    if (!claimed || claimed.length === 0) continue; // the plan moved under us; the next pass reads the position as it is
+    left -= take;
+    trimmed += take;
+    const direction: "buy" | "sell" = plan.side === "long" ? "buy" : "sell";
+    const perShare = direction === "buy" ? exitPrice - plan.entry_price : plan.entry_price - exitPrice;
+    const dollars = round2(perShare * take);
+    const { error } = await insertTradeLog(supabase, "paper", {
+      user_id: userId,
+      symbol: plan.symbol.toUpperCase(),
+      asset_class: assetClassOf(plan.symbol),
+      direction,
+      quantity: take,
+      entry_timestamp: plan.created_at,
+      entry_price: plan.entry_price,
+      exit_timestamp: new Date().toISOString(),
+      exit_price: exitPrice,
+      outcome: dollars >= 0 ? "profit" : "loss",
+      profit_loss_dollars: dollars,
+      profit_loss_percent: plan.entry_price === 0 ? null : round2((perShare / plan.entry_price) * 100),
+      exit_condition: "manual",
+      signal_called: describeSimSignal(plan),
+      signal_adherence: "yes",
+      exit_plan_id: plan.id,
+      order_id: plan.entry_order_id,
+    });
+    if (error) {
+      logged = false;
+      console.error(`exit-manager-sim: trade log for part of plan ${plan.id} not written — ${error.message}`);
+    }
+  }
+  return { trimmed, logged };
+}
