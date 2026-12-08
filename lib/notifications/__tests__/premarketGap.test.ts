@@ -12,6 +12,7 @@ import {
   readPremarketGaps,
 } from "@/lib/notifications/premarketGap";
 import { availableBars } from "@/lib/data/timeliness";
+import { isNoticeTitle } from "@/lib/notifications/intradayBell";
 import type { DailyPlanLevels } from "@/lib/scanner/intraday";
 import type { Bar } from "@/lib/types";
 
@@ -147,6 +148,9 @@ describe("delivery", () => {
     expect(row.body).toContain("As of 7:45 AM ET");
     expect(row.body).toContain("Not a buy yet.");
     expect(row.body).not.toMatch(/\bnow\b/i);
+    // A notice, like the pre-open line: it takes none of a Pro member's daily bound.
+    expect(isNoticeTitle(row.title)).toBe(true);
+    expect(isNoticeTitle(premarketGapBellRow({ ...gap, kind: "stop" }).title)).toBe(true);
   });
 
   it("names every gap in one push, deduplicated a day per symbol, side and kind", () => {
