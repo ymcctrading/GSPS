@@ -498,14 +498,24 @@ export async function walkShadowRows(
           fill_price: result.fillPrice,
           evaluated_at: now.toISOString(),
           checked_at: now.toISOString(),
-          // The exit profiles over the same fill (migration 0159), shadow only.
-          profile_outcomes: walkShadowProfiles(walkInput),
           ...callWrite,
         })
         .eq("id", row.id);
       if (writeError) {
         console.error(`shadow: outcome write failed for ${row.symbol} — ${writeError.message}`);
         return null;
+      }
+      // The exit profiles over the same fill (migration 0159), shadow only.
+      // A write of its own, so a database without the column yet loses only
+      // this record, never the outcome above.
+      // Only a filled trade has profile outcomes; an expired or retired plan has none.
+      const profiles = result.outcome === "win" || result.outcome === "loss" || result.outcome === "timeout" ? walkShadowProfiles(walkInput) : {};
+      if (Object.keys(profiles).length > 0) {
+        const { error: profileError } = await supabase
+          .from("shadow_signals")
+          .update({ profile_outcomes: profiles })
+          .eq("id", row.id);
+        if (profileError) console.error(`shadow: profile outcomes write failed for ${row.symbol} — ${profileError.message}`);
       }
       return result;
     } catch (err) {

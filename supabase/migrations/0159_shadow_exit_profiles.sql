@@ -10,8 +10,9 @@
 --   "rMultiple": number}, "goldilocks": {...}, "aggressive": {...}}; a profile
 --   still open or never filled is absent. Null on rows decided before this.
 --
--- Additive and nullable. DEPLOY ORDER: apply before the code that writes it
--- is deployed (the evaluator's outcome write names the column).
+-- Additive and nullable. The evaluator writes it in an update of its own, so
+-- code deployed before this migration loses only the profile record (logged),
+-- never a trade's outcome. Apply it first all the same.
 
 alter table public.shadow_signals
   add column if not exists profile_outcomes jsonb;
