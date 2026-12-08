@@ -69,6 +69,7 @@ import { paperTradingUnit } from "@/lib/trade/resting-entry-guard";
 import { closeOutNotice, readGannRulePrefs, withAwayNotice } from "@/lib/trade/away-notice";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
 import { gateResolvedAction } from "@/lib/risk/cooldown";
+import { liveReserveRefusal } from "@/lib/trade/live-reserve";
 import { ledgerWriter } from "@/lib/supabase/ledger";
 import { paperEquity } from "@/lib/portfolio/paper-equity";
 import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
@@ -1620,6 +1621,19 @@ async function placeLiveChecked(
     const ceiling = await readProfitCeiling(supabase, userId, "live", Math.max(equity, 0));
     const tenth = tenthRefusal(unit, input.symbol, referencePrice, input, ceiling);
     if (tenth) return tenth;
+    // The live account's cash floor: a new long may not take the cash under
+    // $18 (owner, 2026-12-07). A short or a cover is not a spend.
+    if (input.side === "buy" && existing?.side !== "short") {
+      const cash = account ? Number(account.cash) : null;
+      const reserve = liveReserveRefusal({
+        cash: cash != null && Number.isFinite(cash) ? cash : null,
+        workingBuyUsd: working.filter((w) => w.side === "buy").reduce((sum, w) => sum + w.qty * w.price, 0),
+        referencePrice,
+        qty: input.qty,
+        atMarket: !input.limitPrice,
+      });
+      if (reserve) return { status: 409, body: { error: reserve, code: "live_reserve_floor" } };
+    }
   }
 
   if (input.entryMode === "advised" && !input.limitPrice) {
