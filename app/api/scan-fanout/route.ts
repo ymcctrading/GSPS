@@ -4,11 +4,14 @@
  * Serves the scans' queued member fan-out (`lib/entitlements/fanout-queue.ts`):
  * visible results, monitors, alerts and the trade plans they create, for every
  * member, with this request's own budget instead of what a scan left over.
- * Called every 5 minutes from the database (every minute until migration 0143,
- * 2026-11-04; pg_cron `gsps-scan-fanout`, migration 0116, and `gsps-scan-fanout-evening` from 00:00 to 02:59 UTC for the
- * evening Vercel cron scan, 0117 and 0118) with the same bearer secret as
- * every scheduled route. A call with nothing pending reads one query and
- * returns.
+ * Called when there is work (migration 0158): the database requests this
+ * route when a scan queues a job, and again at once when a call releases a
+ * job with members still to serve (at most 6 times a job). A safety-net tick
+ * (`gsps-scan-fanout-safety-net`, :10 :25 :40 :55 in scan hours) calls it
+ * only when a live job is open and unclaimed, so a failed request is made up
+ * within 15 minutes. Before 0158 it ran every 5 minutes (0143), and every
+ * minute before that (0116-0118). Same bearer secret as every scheduled
+ * route. A call with nothing pending reads one query and returns.
  */
 
 import { NextRequest, NextResponse } from "next/server";

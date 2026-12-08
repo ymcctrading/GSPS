@@ -9,8 +9,10 @@
  * alerts and the trade plans they create were mostly not happening.
  *
  * Now a scan stores what the fan-out needs (`enqueueFanOut`, table
- * `scan_fanout_jobs`, migration 0116) and returns. `/api/scan-fanout`, called
- * every 5 minutes from the database (every minute until migration 0143), works through the newest job of each source
+ * `scan_fanout_jobs`, migration 0116) and returns. `/api/scan-fanout`, requested
+ * by the database when a job is inserted and again when a call releases one
+ * unfinished (migration 0158; a 15-minute safety-net tick in scan hours catches a
+ * failed request), works through the newest job of each source
  * (`runFanOutQueue`) and records each member served, so a call that runs out
  * of time leaves the rest to the next. Only the newest job is served, of
  * whatever source: an older one is superseded, since the newer scan read the
