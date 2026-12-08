@@ -168,6 +168,14 @@ export interface PlanStockLine {
   score: number | null;
   /** The setup's entry level (the level price must clear), when known. */
   entry?: number | null;
+  /** True for a setup read from the owner's monitors rather than a held trade: bought only once price has cleared its entry level. */
+  requireCleared?: boolean;
+}
+
+/** A setup that has cleared its entry level (long above it, short below it); false when either is unknown. */
+export function enteredLevel(side: "long" | "short", entry: number | null | undefined, price: number | undefined): boolean {
+  if (entry == null || !(entry > 0) || price == null || !(price > 0)) return false;
+  return side === "long" ? price > entry : price < entry;
 }
 
 export type PlanExitReason = "trade_closed" | "stock_stop" | "cut" | "break_even" | "tp1" | "close_out";
@@ -573,6 +581,16 @@ export async function optionPlanPass(
         return result;
       }
       picks = moving;
+    }
+    // A monitor's setup (not a held trade) is bought only once price is through its entry level.
+    const notCleared = picks.filter((l) => l.requireCleared && !enteredLevel(l.side, l.entry, prices.get(l.symbol.toUpperCase())?.price));
+    if (notCleared.length > 0) {
+      picks = picks.filter((l) => !notCleared.includes(l));
+      reasons.push(`not through the entry level yet: ${notCleared.map((l) => l.symbol).join(", ")}.`);
+      if (picks.length === 0) {
+        result.held.push(`plan: ${reasons.join(" | ")}`.slice(0, 400));
+        return result;
+      }
     }
     picks = picks.slice(0, OPTION_PLAN.chainsPerRun);
     for (const l of picks) {
