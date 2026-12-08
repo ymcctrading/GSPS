@@ -46,6 +46,7 @@ import { priceAlertPushMessage, sendPushToProfile } from "@/lib/notifications/we
 import { isCronAuthorized } from "@/lib/cron-auth";
 import { inQuietHours } from "@/lib/entitlements/delivery";
 import { resolveFeedPolicy } from "@/lib/data/timeliness";
+import { schedulePositionLevelCheck } from "@/lib/notifications/positionLevelsRun";
 
 export const maxDuration = 60;
 
@@ -97,6 +98,8 @@ export async function GET(req: NextRequest) {
   const service = createServiceClient();
 
   const now = new Date();
+  // Open trades near or at their stop, TP1, TP2 or MTP, after the response.
+  schedulePositionLevelCheck("price-alerts-sweep", now);
   // A "day" alert lasts until the close it was set for.
   const { error: expireError } = await service
     .from("custom_price_alerts")

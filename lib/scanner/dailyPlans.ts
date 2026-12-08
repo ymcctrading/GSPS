@@ -7,6 +7,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { DailyPlanLevels } from "@/lib/scanner/intraday";
+import { readAllRows } from "@/lib/supabase/readAllRows";
 
 /**
  * The daily plan standing on each symbol: the freshest Execute or Watch plan
@@ -47,15 +48,36 @@ export async function loadDailyPlans(
   if (symbols.length === 0) return new Map();
   const since = new Date(Date.now() - 4 * 86_400_000);
 
-  let monitors = supabase
-    .from("active_monitors")
-    .select("symbol, direction, entry, stop_loss, take_profit_1, master_profit, output_state, last_evaluated_at, entry_awaits_crossing")
-    .in("symbol", symbols)
-    .in("state", ["WATCH", "EXECUTE"])
-    .gte("last_evaluated_at", since.toISOString())
-    .not("entry", "is", null)
-    .not("stop_loss", "is", null);
-  if (userId) monitors = monitors.eq("profile_id", userId);
+  // Every open monitor, page by page: across members a symbol can hold many
+  // (4,361 on 266 symbols on 2026-12-08), past the API's 1,000-row answer.
+  const monitorPage = (from: number, to: number) => {
+    let q = supabase
+      .from("active_monitors")
+      .select("id, symbol, direction, entry, stop_loss, take_profit_1, master_profit, output_state, last_evaluated_at, entry_awaits_crossing")
+      .in("symbol", symbols)
+      .in("state", ["WATCH", "EXECUTE"])
+      .gte("last_evaluated_at", since.toISOString())
+      .not("entry", "is", null)
+      .not("stop_loss", "is", null);
+    if (userId) q = q.eq("profile_id", userId);
+    return q.order("id").range(from, to);
+  };
+  type MonitorRow = {
+    symbol: string;
+    direction: string | null;
+    entry: number | string | null;
+    stop_loss: number | string | null;
+    take_profit_1: number | string | null;
+    master_profit: number | string | null;
+    output_state: string | null;
+    last_evaluated_at: string | null;
+    entry_awaits_crossing: boolean | null;
+  };
+  // A failed page reads as no monitors, as the single read's error did before.
+  const monitors = readAllRows<MonitorRow>(monitorPage).then(
+    (data) => ({ data }),
+    () => ({ data: [] as MonitorRow[] }),
+  );
 
   const latestScan = async () => {
     const { data: latest } = await supabase

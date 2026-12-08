@@ -6,6 +6,10 @@
 > disagree, `ROADMAP.md` wins. The "Priority N" headings here indicate rough
 > appetite, not scheduling.
 
+## Flagged: deferred until the front-facing work (owner, 2026-12-07)
+
+- [ ] **Member-facing MCP server** (members ask Claude for today's Execute setups, entry, stop and MTP). **Do not build before the front-facing phase or before accepting active daily users.** Before it is built it needs: (1) a sign-in design (MCP clients use OAuth, GSPS uses Supabase sessions), (2) rate limits and tier gating read server-side, (3) it may serve `PublicScanResult` fields only, never a row's `breakdown`, a score rollup beyond the card's, or any hindsight data (`lib/auth/owner.ts`), (4) the confidential-sources gate (`scripts/check-banned-terms.mjs`) and a cold review. Source: the autonomous-trader synthesis doc, item 7. Why deferred: as of 2026-12-07 only the owner's two accounts and test accounts are in use (see the thread for the count).
+
 ## Priority 1: Critical Features (Production Ready)
 
 ### High-Probability Signal Alerts
