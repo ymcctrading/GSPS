@@ -62,6 +62,8 @@ export const LIVE_TRADING_RECERTIFICATION_LESSONS: readonly SchoolLesson[] = [
       "Until October 16, 2026, a live position that reached a 50% loss of the funds allocated to it was closed automatically and the account was restricted from opening new live trades. That rule has been retired. What protects every live trade now is the stop it must carry from the moment it opens: no new position is accepted without one.",
       "A restriction recorded under the old rule still stands until this program is completed. It is live-only. Nothing about it touches paper trading, because paper trading exists so mistakes cost nothing.",
       "Completing this program is how a restricted account demonstrates it understands why the restriction fired, and resumes live trading with that understanding refreshed — not as a formality.",
+      "Mr. Bull's view: a restriction is a pause, not an ending. Traders who come back with the rules refreshed get to keep trading the moves worth having.",
+      "Mrs. Bear's view: the restriction is a record of a loss that grew too large. This program is where you look at how it grew, so it doesn't grow that way again.",
     ],
     application:
       "Before continuing, locate the position that triggered your restriction in your trade history and note its allocated risk and exit price.",
@@ -91,6 +93,8 @@ export const LIVE_TRADING_RECERTIFICATION_LESSONS: readonly SchoolLesson[] = [
       "Every live position is monitored against the same allocated-funds loss percentage. At 6%, 9%, and 15%, GSPS sends one notification per threshold, per trade — never repeated once you've been notified for that threshold on that trade.",
       "At 30%, the same notification fires but is treated as a hard warning rather than a routine one, regardless of your membership tier.",
       "None of these thresholds pause or close anything. The trade's stop is what ends a loss; the notifications exist so a loss is never a surprise.",
+      "Mr. Bull's use for the notices: a quiet trade is one you can leave alone to work.",
+      "Mrs. Bear's use: each notice is a moment to check the stop is still where the plan put it. A notice never closes a trade; the stop does.",
     ],
     application:
       "If a live trade were losing money, name the first dollar-percentage point at which you would expect to hear from GSPS about it.",
@@ -125,6 +129,8 @@ export const LIVE_TRADING_RECERTIFICATION_LESSONS: readonly SchoolLesson[] = [
       "Once a live trade is open, its stop-loss only moves in the trade's favour: up for a long, down for a short, and only once the trade is showing a profit. It is never moved further away and never removed. There is no setting or override that does either.",
       "A stop moved further away, or taken off, is one of the most common ways a manageable loss becomes an unmanageable one. The decision to widen a stop is almost always made while the position is already moving against you, which is the worst moment to make it.",
       "If the market reaches your stop, the trade was wrong at that level. Take the small loss, and wait for the next setup with its own stop.",
+      "Mr. Bull's side of the stop rule: moving the stop up as the trade works locks in what the market has already paid you.",
+      "Mrs. Bear's side: a stop moved further away turns a planned loss into an unplanned one. She never moves it back, and neither should you.",
     ],
     application: "Recall a time you wanted to move a stop further away while a trade was losing. What did the trade do next?",
     quiz: [
@@ -156,6 +162,7 @@ export const LIVE_TRADING_RECERTIFICATION_LESSONS: readonly SchoolLesson[] = [
     instruction: [
       "Completing every lesson and quiz in this program lifts the live-trading restriction on your account. It does not change the rules above: the same 6/9/15/30% notifications and the same stop rule apply to your next live trade.",
       "Every new live position needs its stop before it is placed, and the stop only moves in the trade's favour.",
+      "Mr. Bull and Mrs. Bear both come back with you: his case for each trade, her stop before the order goes in. Neither one trades alone.",
     ],
     application: "Before resuming, decide one concrete change to your position sizing or stop placement that would keep a future loss small.",
     quiz: [

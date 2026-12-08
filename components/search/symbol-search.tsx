@@ -5,9 +5,16 @@ import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { tickerHref } from "@/lib/routes";
 import type { SymbolSearchResult } from "@/app/api/symbols/search/route";
+import type { SiteSearchHit } from "@/lib/search/siteSearch";
+
+/** One row of the dropdown: a stock, a glossary term or a School lesson. */
+type Row = { kind: "symbol"; symbol: string; name: string } | SiteSearchHit;
+
+const KIND_LABEL: Record<Row["kind"], string> = { symbol: "Stocks and funds", term: "Glossary", lesson: "School" };
 
 /**
- * Header search: ticker or company name.
+ * Header search: ticker or company name, and since 2026-12-08 the glossary's
+ * terms and the School's lessons (`/api/search`, `lib/search/siteSearch.ts`).
  * -----------------------------------------------------------------------------
  * A novice searching "eli lilly" should land on LLY without ever needing to
  * know the ticker. Typing 3+ letters debounces a lookup against
@@ -23,7 +30,7 @@ const DEBOUNCE_MS = 200;
 export function SymbolSearch() {
   const router = useRouter();
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SymbolSearchResult[]>([]);
+  const [results, setResults] = useState<Row[]>([]);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -50,14 +57,24 @@ export function SymbolSearch() {
     }
 
     debounceRef.current = setTimeout(() => {
-      fetch(`/api/symbols/search?q=${encodeURIComponent(trimmed)}`)
+      const q = encodeURIComponent(trimmed);
+      // Each half fails quiet on its own: a ticker lookup that hiccups still
+      // shows the glossary and lessons, and the other way round.
+      const symbols = fetch(`/api/symbols/search?q=${q}`)
         .then((res) => res.json())
-        .then((data: { results?: SymbolSearchResult[] }) => {
-          setResults(data.results ?? []);
-          setOpen(true);
-          setActiveIndex(-1);
-        })
-        .catch(() => setResults([]));
+        .then((data: { results?: SymbolSearchResult[] }) =>
+          (data.results ?? []).map<Row>((r) => ({ kind: "symbol", symbol: r.symbol, name: r.name })),
+        )
+        .catch(() => [] as Row[]);
+      const site = fetch(`/api/search?q=${q}`)
+        .then((res) => res.json())
+        .then((data: { results?: SiteSearchHit[] }) => (data.results ?? []) as Row[])
+        .catch(() => [] as Row[]);
+      Promise.all([symbols, site]).then(([a, b]) => {
+        setResults([...a, ...b]);
+        setOpen(true);
+        setActiveIndex(-1);
+      });
     }, DEBOUNCE_MS);
   }
 
@@ -72,10 +89,19 @@ export function SymbolSearch() {
   }, []);
 
   function go(symbol: string) {
+    open_(tickerHref(symbol));
+  }
+
+  function open_(href: string) {
     setOpen(false);
     setQuery("");
     setResults([]);
-    router.push(tickerHref(symbol));
+    router.push(href);
+  }
+
+  function pick(row: Row) {
+    if (row.kind === "symbol") go(row.symbol);
+    else open_(row.href);
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -96,7 +122,11 @@ export function SymbolSearch() {
     if (e.key === "Enter") {
       e.preventDefault();
       const picked = activeIndex >= 0 ? results[activeIndex] : null;
-      const symbol = picked?.symbol ?? query.trim().toUpperCase();
+      if (picked) {
+        pick(picked);
+        return;
+      }
+      const symbol = query.trim().toUpperCase();
       if (symbol) go(symbol);
     }
   }
@@ -111,8 +141,8 @@ export function SymbolSearch() {
           onChange={(e) => onQueryChange(e.target.value)}
           onFocus={() => results.length > 0 && setOpen(true)}
           onKeyDown={onKeyDown}
-          placeholder="Search ticker or company"
-          aria-label="Search ticker or company name"
+          placeholder="Search stocks, terms, lessons"
+          aria-label="Search tickers, company names, glossary terms and lessons"
           role="combobox"
           aria-expanded={open}
           aria-autocomplete="list"
@@ -127,21 +157,38 @@ export function SymbolSearch() {
           role="listbox"
           className="absolute left-0 right-0 top-full z-50 mt-1 max-h-80 overflow-y-auto rounded-lg border border-border bg-surface py-1 shadow-lg"
         >
-          {results.map((r, i) => (
-            <li key={r.symbol} role="option" aria-selected={i === activeIndex}>
-              <button
-                type="button"
-                onClick={() => go(r.symbol)}
-                onMouseEnter={() => setActiveIndex(i)}
-                className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
-                  i === activeIndex ? "bg-accent-soft text-accent" : "hover:bg-accent-soft"
-                }`}
-              >
-                <span className="shrink-0 font-mono font-semibold">{r.symbol}</span>
-                <span className="min-w-0 truncate text-xs text-muted">{r.name}</span>
-              </button>
-            </li>
-          ))}
+          {results.map((r, i) => {
+            const heading = i === 0 || results[i - 1].kind !== r.kind ? KIND_LABEL[r.kind] : null;
+            return (
+              <li key={r.kind === "symbol" ? `s:${r.symbol}` : `${r.kind}:${r.href}`} role="option" aria-selected={i === activeIndex}>
+                {heading && (
+                  <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted" aria-hidden="true">
+                    {heading}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => pick(r)}
+                  onMouseEnter={() => setActiveIndex(i)}
+                  className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
+                    i === activeIndex ? "bg-accent-soft text-accent" : "hover:bg-accent-soft"
+                  }`}
+                >
+                  {r.kind === "symbol" ? (
+                    <>
+                      <span className="shrink-0 font-mono font-semibold">{r.symbol}</span>
+                      <span className="min-w-0 truncate text-xs text-muted">{r.name}</span>
+                    </>
+                  ) : (
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate font-medium">{r.title}</span>
+                      <span className="truncate text-xs text-muted">{r.detail}</span>
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

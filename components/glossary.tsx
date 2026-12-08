@@ -56,6 +56,11 @@ const GROUPS: { heading: string; terms: Term[] }[] = [
           "Your first profit goal: the next price level ahead where a move often slows down, chosen for this setup so it pays more than the trade risks. It is a signpost, not an automatic sale. GSPS's own trade management doesn't sell there; it keeps the whole position and moves the stop along behind it as the trade gains. You can still choose to take some profit there yourself.",
       },
       {
+        term: "TP2 - Take Profit 2 (green line)",
+        plain:
+          "A second profit goal between TP1 and the MTP, shown when the plan has a key price level there. Like TP1 it is a signpost: GSPS tells you when price is near it or reaches it, and you can take some profit there yourself.",
+      },
+      {
         term: "MTP - Master Take Profit (green line)",
         plain:
           "The bigger profit goal, further out than TP1: the next key price level beyond it, where the whole move is measured to. Like TP1, nothing sells there automatically; the whole position stays in, with the stop moved along behind it, until the stop is hit or the trend turns.",
@@ -221,6 +226,136 @@ const GROUPS: { heading: string; terms: Term[] }[] = [
     ],
   },
   {
+    heading: "Order words",
+    terms: [
+      {
+        term: "Buy stop and sell stop",
+        plain:
+          "An order to buy only once price rises to a level above today's price (a buy stop), or to sell only once it falls to a level below (a sell stop). It lets the market prove the move first. A plan's entry is often one of these; the School's order-types lesson shows it first as \"Entry (buy stop)\".",
+      },
+      {
+        term: "Buy limit",
+        plain:
+          "An order to buy at a set price or lower. It waits below the market for price to come down to it, so it may never fill if price runs away.",
+      },
+      {
+        term: "Buy at the open",
+        plain:
+          "A market order placed to fill when the market opens. It gets you in, but at whatever price the open brings, which can be well away from yesterday's close.",
+      },
+      {
+        term: "Slippage",
+        plain:
+          "The difference between the price you expected and the price you got. It is largest in fast markets, thin stocks and gaps, and it is why a stop can fill worse than its line.",
+      },
+    ],
+  },
+  {
+    heading: "Managing a trade",
+    terms: [
+      {
+        term: "Trailing stop",
+        plain:
+          "A stop that moves only in the trade's favour as the trade works: up under a buy, down over a short. It lets a winner run while locking in more of the gain, and it is never moved back.",
+      },
+      {
+        term: "Break-even stop",
+        plain:
+          "A stop moved to the price you got in at, once the trade is in profit. If the trade then turns back, you get out at about what you paid instead of taking a loss.",
+      },
+      {
+        term: "Swing high and swing low",
+        plain:
+          "A swing high is a peak with lower highs on either side of it; a swing low is a dip with higher lows on either side. Joined up, they show the trend's steps, and they are where traders put entries and stops.",
+      },
+      {
+        term: "Breakout and pullback",
+        plain:
+          "A breakout is price closing past a level it couldn't get through before, such as an old high. A pullback is the small move back toward that level afterwards. Many traders buy the pullback that holds, with a stop just beyond the level.",
+      },
+      {
+        term: "Gap",
+        plain:
+          "When a market opens well away from where it closed, with no trading in between, usually after overnight news. A gap can jump straight past an entry or a stop, which is why GSPS checks prices before the open.",
+      },
+      {
+        term: "Premarket",
+        plain:
+          "Trading before the regular 9:30 AM ET open. Prices there are thinner and can move a lot, but they show where the open is likely to be. GSPS tells you before the open when the premarket price is already through a plan's entry or stop.",
+      },
+      {
+        term: "Adding to a winner",
+        plain:
+          "Buying more of a trade that is already in profit, each time in a smaller amount than the last, with the stop on the whole position moved up. Adding to a losing trade (averaging down) is the opposite, and GSPS refuses it.",
+      },
+    ],
+  },
+  {
+    heading: "Results and records",
+    terms: [
+      {
+        term: "R (R-multiple)",
+        plain:
+          "A result measured in units of what the trade risked. If you risk $100 (entry to stop, times shares) and make $300, that is +3R; if the stop is hit, about -1R. It lets you compare trades of different sizes.",
+      },
+      {
+        term: "Win rate",
+        plain:
+          "The share of trades that made money. On its own it says little: a method that wins 35% of the time can make money if its winners are much bigger than its losers.",
+      },
+      {
+        term: "Drawdown",
+        plain:
+          "How far an account falls from its highest point before it recovers. A 20% drawdown needs a 25% gain to get back, which is why small losses matter.",
+      },
+    ],
+  },
+  {
+    heading: "Options words",
+    terms: [
+      {
+        term: "Delta",
+        plain: "About how much an option's price moves for each $1 the stock moves. A delta of 0.50 means about 50 cents.",
+      },
+      {
+        term: "Gamma",
+        plain: "How fast delta itself changes as the stock moves. It is highest near the strike and near expiry.",
+      },
+      {
+        term: "Theta",
+        plain: "How much value an option loses each day as expiry gets closer, if nothing else changes. Time works against the buyer.",
+      },
+      {
+        term: "Vega",
+        plain: "How much an option's price moves for each 1% change in implied volatility.",
+      },
+      {
+        term: "Implied volatility (IV)",
+        plain:
+          "How much movement the options market is pricing in. High IV makes options expensive; it often rises before earnings and falls right after.",
+      },
+      {
+        term: "Open interest",
+        plain: "How many contracts at a strike are open right now. Higher open interest usually means it is easier to trade at a fair price.",
+      },
+    ],
+  },
+  {
+    heading: "Other markets",
+    terms: [
+      {
+        term: "Commodity and currency funds",
+        plain:
+          "Funds that trade like a stock but hold gold, oil, grain or currency futures. GSPS scans them as a way into those markets on stock prices. A fund is not the futures contract: it pays a small cost each time its futures roll over, so over time it can drift away from the commodity's price.",
+      },
+      {
+        term: "Crypto pair",
+        plain:
+          "A coin priced in dollars, such as BTC/USD. Crypto trades around the clock, every day, so a move can happen while you sleep; plan the stop for that.",
+      },
+    ],
+  },
+  {
     // BACKLOG.md's "Pattern education" item, the remaining piece of it:
     // the five STRAT reversal/continuation patterns already have their own
     // glossary entries above ("Failed-push reversal" through "Momentum
@@ -239,6 +374,9 @@ const GROUPS: { heading: string; terms: Term[] }[] = [
     })),
   },
 ];
+
+/** Every glossary entry, term and plain-word meaning, for the header search. */
+export const GLOSSARY_ENTRIES: readonly Term[] = GROUPS.flatMap((g) => g.terms);
 
 /** Every term the glossary defines, for callers that want to validate a link. */
 export const GLOSSARY_TERMS: ReadonlySet<string> = new Set(
