@@ -62,6 +62,7 @@
  * are not figures the method gives.
  */
 
+import { DAY_TRADE_LIMIT_ACTIVE } from "@/lib/brokers/day-trade-rule";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -770,7 +771,7 @@ export function nyDay(ms: number): string {
  * An unreadable count fails closed.
  */
 export function dayTradeBlocked(dayTradeCount: number, equity: number): boolean {
-  if (equity >= PDT_EQUITY) return false;
+  if (!DAY_TRADE_LIMIT_ACTIVE || equity >= PDT_EQUITY) return false;
   return !(dayTradeCount < PDT_MAX_DAY_TRADES);
 }
 
@@ -1136,7 +1137,7 @@ async function mirrorPass(
     // them, so no line is opened that the broker won't let us close today.
     const today = nyDay(Date.now());
     const openToday = mirror.filter((m) => m.status === "open" && !isCryptoPair(m.symbol) && m.openedAt && nyDay(Date.parse(m.openedAt)) === today).length;
-    const pdtHold = equity < PDT_EQUITY && !(dayTrades + openToday < PDT_MAX_DAY_TRADES);
+    const pdtHold = DAY_TRADE_LIMIT_ACTIVE && equity < PDT_EQUITY && !(dayTrades + openToday < PDT_MAX_DAY_TRADES);
     const belowFloor = !(equity >= LIVE_EQUITY_FLOOR);
     const downOnDay = !(lastEquity > 0) || (equity - lastEquity) / lastEquity <= -LIVE_DAY_LOSS_HOLD_PCT;
     gate = {

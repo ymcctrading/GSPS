@@ -40,6 +40,7 @@
  * bought is still managed to its exit and nothing new is bought.
  */
 
+import { DAY_TRADE_LIMIT_ACTIVE } from "@/lib/brokers/day-trade-rule";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -332,7 +333,7 @@ export async function momentumPass(
   // Day trades: each contract bought today that will be sold today spends
   // one. Those with a sell already resting are counted first; the rest are
   // given a same-day sell only while one is free.
-  let free = equity >= PDT_EQUITY ? Infinity : Number.isFinite(dayTrades) ? Math.max(0, PDT_MAX - dayTrades) : 0;
+  let free = !DAY_TRADE_LIMIT_ACTIVE || equity >= PDT_EQUITY ? Infinity : Number.isFinite(dayTrades) ? Math.max(0, PDT_MAX - dayTrades) : 0;
   const sameDay = held.filter((p) => boughtTodaySyms.has(p.symbol));
   const mayDayTrade = new Set<string>();
   for (const p of [...sameDay].sort((a, b) => Number(restingSells(b.symbol).length > 0) - Number(restingSells(a.symbol).length > 0))) {

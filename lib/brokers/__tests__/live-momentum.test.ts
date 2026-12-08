@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// The retired day-trade count is dormant behind one switch; these tests cover the rule while it is on.
+vi.mock("@/lib/brokers/day-trade-rule", () => ({ DAY_TRADE_LIMIT_ACTIVE: true }));
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 const alpaca = vi.hoisted(() => ({

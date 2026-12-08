@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+// The retired day-trade count is dormant behind one switch; these tests cover the rule while it is on.
+vi.mock("@/lib/brokers/day-trade-rule", () => ({ DAY_TRADE_LIMIT_ACTIVE: true }));
 import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
 import {
   dayLossHold,
