@@ -709,6 +709,13 @@ export function summaryMarkdown(meta, summary) {
       `window ${meta.window.from ?? "—"} → ${meta.window.to ?? "—"} · generated ${meta.generatedAt}`,
   );
   lines.push("");
+  // Stock shorts are for study only on the platform (owner, 2026-12-08;
+  // lib/trade/short-study.ts): the replay still measures them, and says so.
+  lines.push(
+    "Shorts are for study only on the platform since 2026-12-08: no alerts or automated trades. " +
+      "Short trades here are measured for study; the long side is what the platform trades.",
+  );
+  lines.push("");
   if (meta.barCache) {
     lines.push(`Frozen bars: ${meta.barCache.files} cached series, manifest hash \`${meta.barCache.hash}\`${meta.history ? ` · history ${meta.history.from} → ${meta.history.to}` : ""}.`);
     lines.push("");

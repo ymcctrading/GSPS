@@ -6,6 +6,7 @@
  * Type-only imports: this module must stay a leaf.
  */
 
+import { isStudyOnlyShort, SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
 import type { AssetKind, MoveBasis, SignalType } from "@/lib/scanner/intraday";
 
 export const ASSET_KIND_LABELS: Record<AssetKind, string> = {
@@ -150,11 +151,15 @@ export const STOP_INSIDE_NOISE =
  * tradeable on these grounds: a signal the replay measured losing, one that
  * runs against the weekly trend, comes after the weekly trend's pullback over-balanced, a sale before the main trend has turned down, or one whose stop sits
  * inside one intraday point of its price (the replay's `risk_under_point`), or a
- * daily-scale signal (`DAILY_SCALE_SIGNALS`). The panel, the setup
+ * daily-scale signal (`DAILY_SCALE_SIGNALS`), or, when none of those, a short
+ * while stock shorts are for study only (owner, 2026-12-08), whose card still
+ * shows its levels for study (`buildIntradaySynopsis`). The panel, the setup
  * card, the bell and push all read this one function.
  */
 export function tradeHold(alert: {
   type: SignalType;
+  /** A sale ("down") is a short: held for study while stock shorts are (`lib/trade/short-study.ts`). */
+  direction?: string | null;
   againstDailyTrend?: boolean | null;
   reactionOverbalanced?: boolean | null;
   againstMainTrend?: boolean | null;
@@ -171,7 +176,9 @@ export function tradeHold(alert: {
           ? AGAINST_MAIN_TREND
           : alert.riskUnderPoint
             ? STOP_INSIDE_NOISE
-            : null)
+            : null) ??
+    // A reversal-risk warning protects a held position: it is never held.
+    (alert.type !== "reversal_risk" && isStudyOnlyShort(alert.direction) ? SHORT_STUDY_HOLD : null)
   );
 }
 

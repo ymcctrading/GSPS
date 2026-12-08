@@ -1,5 +1,6 @@
 "use client";
 
+import { STOCK_SHORTS_STUDY_ONLY } from "@/lib/trade/short-study";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
@@ -65,6 +66,7 @@ export function SellSetupHelp({ novice, className }: { novice?: boolean; classNa
         <ChevronDown className="h-4 w-4 shrink-0 text-muted transition-transform group-open:rotate-180" />
       </summary>
       <div className="flex flex-col gap-2 border-t border-border px-3 py-3 text-sm text-foreground">
+        {STOCK_SHORTS_STUDY_ONLY && <p className="font-medium">{h.studyOnly}</p>}
         <p>{h.analogy}</p>
         <p>{h.shortSale}</p>
         <ul className="list-disc pl-5">

@@ -79,14 +79,14 @@ describe("readPremarketGap", () => {
     expect(readPremarketGap("AAA", long, { price: 99.99, at }, 98)).toBeNull();
   });
 
-  it("mirrors it for a short", () => {
-    expect(readPremarketGap("BBB", short, { price: 49, at }, 51)).toMatchObject({ kind: "entry", direction: "down", past: 1 });
+  it("says nothing for a short plan: shorts are for study only (lib/trade/short-study.ts)", () => {
+    expect(readPremarketGap("BBB", short, { price: 49, at }, 51)).toBeNull();
     expect(readPremarketGap("BBB", short, { price: 50.5, at }, 51)).toBeNull();
   });
 
   it("reads a stop gapped through as protective, before the entry", () => {
     expect(readPremarketGap("AAA", long, { price: 94, at }, 97)).toMatchObject({ kind: "stop", past: 1 });
-    expect(readPremarketGap("BBB", short, { price: 54, at }, 52)).toMatchObject({ kind: "stop", past: 1 });
+    expect(readPremarketGap("BBB", short, { price: 54, at }, 52)).toBeNull();
   });
 
   it("says nothing when the prior close had already crossed the level", () => {
@@ -103,7 +103,7 @@ describe("readPremarketGap", () => {
 });
 
 describe("readPremarketGaps", () => {
-  it("puts stops first, then the farthest past, and leaves out skipped plans", () => {
+  it("puts stops first, then the farthest past, and leaves out skipped plans and shorts", () => {
     const at = "2026-12-08T12:45:00.000Z";
     const plans = new Map<string, DailyPlanLevels>([
       ["AAA", long],
@@ -118,7 +118,7 @@ describe("readPremarketGaps", () => {
       ["DDD", { price: 120, at }],
     ]);
     const gaps = readPremarketGaps(plans, prices, new Map(), new Set(["DDD"]));
-    expect(gaps.map((g) => `${g.symbol}:${g.kind}`)).toEqual(["BBB:stop", "CCC:entry", "AAA:entry"]);
+    expect(gaps.map((g) => `${g.symbol}:${g.kind}`)).toEqual(["CCC:entry", "AAA:entry"]);
   });
 });
 

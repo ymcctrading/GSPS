@@ -4,6 +4,7 @@
  * puts a real order behind a one-tap confirmation.
  */
 
+import { SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
 import { describe, expect, it } from "vitest";
 import type { ScanResult, TradeLevels } from "@/lib/types";
 import { assessEligibility, sizeIsTradeable, stillMatches } from "@/lib/guided/eligibility";
@@ -88,9 +89,9 @@ describe("assessEligibility", () => {
     expect(verdict.reasons[0]).toContain("Watch");
   });
 
-  it("accepts a borrowable short", () => {
+  it("refuses even a borrowable short: shorts are for study only (lib/trade/short-study.ts)", () => {
     const verdict = assessEligibility(scan({ direction: "bearish" }), true);
-    expect(verdict).toEqual({ eligible: true, reasons: [] });
+    expect(verdict).toEqual({ eligible: false, reasons: [SHORT_STUDY_HOLD] });
   });
 
   it("refuses a short the broker will not lend", () => {
@@ -211,10 +212,12 @@ describe("stillMatches", () => {
     expect(result.reason).toContain("flipped direction");
   });
 
-  it("re-checks the borrow on a short at submission, not only at render", () => {
+  it("refuses a short at submission too, and re-checks its borrow", () => {
     const shortAgreed = { ...agreed, direction: "bearish" as const };
     const shortScan = scan({ direction: "bearish" });
-    expect(stillMatches(shortScan, shortAgreed, true).ok).toBe(true);
+    // Shorts are for study only (lib/trade/short-study.ts), so even a
+    // borrowable short is refused at submission.
+    expect(stillMatches(shortScan, shortAgreed, true)).toEqual({ ok: false, reason: SHORT_STUDY_HOLD });
     // Borrow withdrawn between the card and the tap.
     expect(stillMatches(shortScan, shortAgreed, false).ok).toBe(false);
   });

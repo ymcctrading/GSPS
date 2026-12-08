@@ -39,6 +39,7 @@
  * morning's attention; the plan alone was TXN's, and nobody was watching it.
  */
 
+import { isStudyOnlyShort } from "@/lib/trade/short-study";
 import { pricePoint, threePoints } from "@/lib/gann/pointScale";
 import { isTradingDay } from "@/lib/market/calendar";
 import { isCryptoSymbol } from "@/lib/market/cryptoSymbol";
@@ -95,6 +96,8 @@ export function readPreOpenLine(
 ): PreOpenLine | null {
   if (isCryptoSymbol(symbol)) return null;
   if (prevClose == null || !(prevClose > 0)) return null;
+  // A short plan is for study only (lib/trade/short-study.ts): no pre-open line notice.
+  if (isStudyOnlyShort(plan.direction)) return null;
   const up = plan.direction === "up";
   // A close through the stop retired the plan; there is no line to reach.
   if (up ? prevClose <= plan.stop : prevClose >= plan.stop) return null;

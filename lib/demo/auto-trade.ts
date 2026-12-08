@@ -190,6 +190,7 @@ export async function placeRecommendation(
     supabase,
     userId,
     guidedOrder({ symbol: rec.symbol, side: rec.action, qty: rec.qty, referencePrice: rec.currentPrice, levels: rec.why }),
+    { automated: true },
   );
   if (placed.status >= 400) {
     console.error(`demo auto-trade: ${rec.symbol} order refused — ${JSON.stringify(placed.body)}`);

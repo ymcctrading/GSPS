@@ -227,6 +227,7 @@ export async function POST(req: NextRequest) {
       referencePrice: fresh.currentPrice,
       levels: { ...agreed, entryKind: fresh.levels?.entryKind },
     }),
+    { automated: true },
   );
 
   if (placed.status >= 400) {

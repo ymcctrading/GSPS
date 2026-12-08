@@ -25,12 +25,16 @@
  * choose how, or whether, to act on it.
  */
 
+import { SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
+
 export const SELL_SETUP_LESSON_ID = "academy-1/orientation/selling-without-owning";
 
 export const SELL_SETUP_LESSON_HREF = `/school/lesson/${SELL_SETUP_LESSON_ID}`;
 
 export const SELL_SETUP_HELP = {
   title: "How do I trade a sell setup?",
+  /** Shorts are for study only (owner, 2026-12-08; lib/trade/short-study.ts). */
+  studyOnly: SHORT_STUDY_HOLD,
   analogy:
     "Think of a concert ticket. A friend lends you theirs while tickets sell for $100, and you sell it. When the price drops to $70, you buy one back, give it to your friend, and keep the $30. If the price jumps to $150 instead, you still have to buy one back, and you lose $50.",
   shortSale:

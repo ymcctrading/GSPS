@@ -345,7 +345,7 @@ async function addToLine(
     run.errors.push(`${symbol}: the add couldn't be expressed as an order (${parsed.error.message}).`);
     return;
   }
-  const placed = await placeSimulatedOrder(supabase, line.user_id, parsed.data);
+  const placed = await placeSimulatedOrder(supabase, line.user_id, parsed.data, { automated: true });
   if (placed.status !== 200 || !placed.orderId) {
     await release();
     const reason = typeof placed.body.error === "string" ? placed.body.error : `status ${placed.status}`;

@@ -15,6 +15,7 @@
  * 0051_gsps_automation_profiles.sql's header for why both exist.
  */
 
+import { isStudyOnlyShort, SHORT_STUDY_HOLD } from "@/lib/trade/short-study";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getTradePlan } from "@/lib/lifecycle/store";
@@ -261,7 +262,11 @@ export async function authorizeAutomatedOrder(
 
   const order = deriveOrderInputFromPlan(plan, profile, cap);
   if (!order.ok) {
-    await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: order.error });
+    // A short held for study (lib/trade/short-study.ts) is logged once, not on
+    // every later pass of a resting plan.
+    if (!(options.retry === true && order.error === SHORT_STUDY_HOLD)) {
+      await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: order.error });
+    }
     return { authorized: false, reason: order.error };
   }
 
@@ -271,7 +276,7 @@ export async function authorizeAutomatedOrder(
   const quiet = options.retry === true;
   if (!quiet) await recordAutomationEvent(supabase, userId, profileId, "order_authorized", { symbol: plan.instrument });
 
-  const result = await placeSimulatedOrder(supabase, userId, order.input);
+  const result = await placeSimulatedOrder(supabase, userId, order.input, { automated: true });
   const succeeded = result.status >= 200 && result.status < 300;
   if (!succeeded) {
     const reason = typeof result.body.error === "string" ? result.body.error : `Order rejected (HTTP ${result.status}).`;
@@ -307,6 +312,8 @@ export function deriveOrderInputFromPlan(
   profile: Pick<AutomationProfileRow, "configuration" | "execution_mode">,
   cap: number | null = null,
 ): { ok: true; input: OrderInput } | { ok: false; error: string } {
+  // Stock shorts are for study only (owner, 2026-12-08; lib/trade/short-study.ts).
+  if (isStudyOnlyShort(plan.direction)) return { ok: false, error: SHORT_STUDY_HOLD };
   const riskPerShare = Math.abs(plan.coordinates.entryTrigger - plan.coordinates.invalidation);
   if (riskPerShare <= 0) return { ok: false, error: "Plan has no positive per-share risk to size against." };
 

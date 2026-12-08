@@ -51,11 +51,9 @@ describe("readPreOpenLine", () => {
     expect(readPreOpenLine("TXN", plan(), null, SESSION)).toBeNull();
   });
 
-  it("mirrors a sell: the line under the close", () => {
+  it("says nothing for a sell: shorts are for study only (lib/trade/short-study.ts)", () => {
     const sell = plan({ direction: "down", entry: 100, stop: 106 });
-    const line = readPreOpenLine("XYZ", sell, 100 + threePoints(100) / 3, SESSION);
-    expect(line).toMatchObject({ direction: "down", line: 100, atEntry: true });
-    expect(line!.nearness).toBeCloseTo(1 / 3, 2);
+    expect(readPreOpenLine("XYZ", sell, 100 + threePoints(100) / 3, SESSION)).toBeNull();
   });
 });
 

@@ -86,6 +86,6 @@ describe("the demo account", () => {
   it("places the card's own order, kind of buying point included", async () => {
     const rec = { symbol: "AAPL", action: "buy", qty: 10, currentPrice: 41, why: levels } as unknown as Recommendation;
     await placeRecommendation({} as never, "demo-user", rec);
-    expect(placeSimulatedOrder).toHaveBeenCalledWith({}, "demo-user", guidedOrder({ symbol: "AAPL", side: "buy", qty: 10, referencePrice: 41, levels }));
+    expect(placeSimulatedOrder).toHaveBeenCalledWith({}, "demo-user", guidedOrder({ symbol: "AAPL", side: "buy", qty: 10, referencePrice: 41, levels }), { automated: true });
   });
 });

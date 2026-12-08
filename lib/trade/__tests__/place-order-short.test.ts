@@ -169,6 +169,33 @@ describe("placeSimulatedOrder — shorts and sales of shares held", () => {
     expect(result.status).toBe(200);
   });
 
+  it("places a member's own short with the study-only warning (lib/trade/short-study.ts)", async () => {
+    const { supabase, ordersInsert } = stubSupabase();
+    const result = await placeSimulatedOrder(supabase, "u1", short);
+    expect(result.status).toBe(200);
+    expect(ordersInsert).toHaveBeenCalledTimes(1);
+    expect(String(result.body.warning)).toMatch(/for study only/);
+  });
+
+  it("refuses an automated short, from a plan or flagged automated, and places nothing", async () => {
+    const { supabase, ordersInsert } = stubSupabase();
+    const fromPlan = await placeSimulatedOrder(supabase, "u1", { ...short, sourcePlanId: "11111111-1111-4111-8111-111111111111" });
+    expect(fromPlan.status).toBe(409);
+    expect(fromPlan.body).toMatchObject({ code: "short_study_only" });
+    const flagged = await placeSimulatedOrder(supabase, "u1", short, { automated: true });
+    expect(flagged.body).toMatchObject({ code: "short_study_only" });
+    expect(ordersInsert).not.toHaveBeenCalled();
+    expect(executeFill).not.toHaveBeenCalled();
+    expect(getTradePlan).not.toHaveBeenCalled();
+  });
+
+  it("lets an automated sale of shares held through: it closes, it opens no short", async () => {
+    getOpenPosition.mockResolvedValue({ side: "long", qty: 3, symbol: "AMD" });
+    const { supabase } = stubSupabase();
+    const result = await placeSimulatedOrder(supabase, "u1", short, { automated: true });
+    expect(result.body).not.toMatchObject({ code: "short_study_only" });
+  });
+
   it("still refuses a short with no stop", async () => {
     const { supabase } = stubSupabase();
     const result = await placeSimulatedOrder(supabase, "u1", { ...short, attachLevels: undefined });
