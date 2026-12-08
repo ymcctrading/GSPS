@@ -366,6 +366,14 @@ export interface ReplayOptions {
    */
   exitRule?: "bracket" | "structure" | "structure-runner";
   /**
+   * Study only (owner, 2026-12-08): how the nine points are read. "current"
+   * (the default) is the live score. "early" reads three points at their early
+   * buying point (`lib/scoring/earlyPoints.ts`), the other six and every hold
+   * unchanged, so the same trades can be compared on lateness and accuracy.
+   * The live scan never reads it.
+   */
+  scoreRule?: "current" | "early";
+  /**
    * Measurement only: switch named Gann exit rules off inside the replay's
    * walk, to ask what the same trades would have done without them (the
    * 2026-10-21 15-minute exit diagnosis). A stop trail named here
@@ -1204,6 +1212,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     roundNumberHold = false,
     entryRule = "reaction",
     exitRule = LIVE_EXIT_RULE,
+    scoreRule = "current",
     reverseWhenCaught = true,
     rebuyAfterStop = true,
     reclaimPoints = RECLAIM_POINTS,
@@ -1218,6 +1227,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
   if (exitProfile !== undefined && !profile) throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)}`);
   if (profile && protectProfits) throw new Error("exitProfile and protectProfits both set the exit legs; pick one");
   if (profile && exitRule !== "structure") throw new Error(`exitProfile needs exitRule "structure" (got "${exitRule}")`);
+  if (scoreRule !== "current" && scoreRule !== "early") throw new Error(`Unknown scoreRule ${JSON.stringify(scoreRule)} (expected "current" or "early")`);
+  const early = scoreRule === "early";
   // The highest high before a fill (the owner's all-time-high rule): the
   // completed daily sessions and the months closed before the fill's month,
   // over the longest monthly history the run holds.
@@ -1400,7 +1411,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     const member = !inUniverse || inUniverse(date);
     if (!member && !sessionPlans) continue;
     const arm = sessionArm(date);
-    if (sessionPlans && !sessionPlans.has(date)) sessionPlans.set(date, arm ? sessionDailyPlan(arm, history, armPrice, assetClass, weights) : null);
+    if (sessionPlans && !sessionPlans.has(date)) sessionPlans.set(date, arm ? sessionDailyPlan(arm, history, armPrice, assetClass, weights, early) : null);
     if (plansOnly || !arm || !member) continue;
 
     for (const { setupKind, trigger, breakaway, monthlyWarning, inDoubt, breakawayVolume, pivotAt } of arm.triggers) {
@@ -1659,6 +1670,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         monthlyWarning,
         inDoubt,
         weights,
+        early,
       });
       const decision = scored.decision;
 
@@ -2478,7 +2490,7 @@ function priceTradeLevels(input: {
  * delayed feed carry `applyDataLagHold` (Execute held to Watch), so the
  * Execute/Watch split read here is the verdict without that hold.
  */
-function sessionDailyPlan(arm: SessionArm, history: Bar[], armPrice: number, assetClass: AssetClass, weights?: CriterionWeights): SessionDailyPlan | null {
+function sessionDailyPlan(arm: SessionArm, history: Bar[], armPrice: number, assetClass: AssetClass, weights?: CriterionWeights, early = false): SessionDailyPlan | null {
   const chosen = preferWithTrend(arm.triggers);
   if (!chosen || history.length === 0) return null;
   const executionAtr = atr(history.slice(-30), 14);
@@ -2495,6 +2507,7 @@ function sessionDailyPlan(arm: SessionArm, history: Bar[], armPrice: number, ass
     monthlyWarning: chosen.monthlyWarning,
     inDoubt: chosen.inDoubt,
     weights,
+    early,
   });
   if (!levels || isStopBreached(chosen.trigger.direction, levels.stopLoss, armPrice)) return null;
   // An expired plan is Reject live, so the intraday route never serves it.
@@ -2566,8 +2579,10 @@ function scoreSetup(input: {
   weights?: CriterionWeights;
   /** Also read each hold on its own (`holdsFired`), for the rule ladder. */
   readHolds?: boolean;
+  /** Read three points at their early buying point (`ReplayOptions.scoreRule` "early"). */
+  early?: boolean;
 }): { decision: ScanDecision; levels: TradeLevels | null; holdsFired?: ReplayHoldKey[] } {
-  const { context, pattern, gannTrigger, history, executionAtr, assetClass, largeCap, setupKind, breakaway, monthlyWarning, inDoubt, weights, readHolds = false } = input;
+  const { context, pattern, gannTrigger, history, executionAtr, assetClass, largeCap, setupKind, breakaway, monthlyWarning, inDoubt, weights, readHolds = false, early = false } = input;
 
   // The last 400 candles is ~15 sessions of hourly context, which is more than
   // readTrend looks back over and keeps the roll-up cheap.
@@ -2575,6 +2590,12 @@ function scoreSetup(input: {
   const hourlyTrend = readTrend(hourlyBars, "1Hour");
 
   const levels = priceTradeLevels({ context, gannTrigger, history, executionAtr, assetClass, largeCap });
+  // Read at the plan's entry, where the trade will be taken; with no plan, at
+  // the last closed price.
+  const earlyAt = early ? (levels?.entry ?? history[history.length - 1]?.c) : undefined;
+  const earlyFactors = earlyAt !== undefined && Number.isFinite(earlyAt)
+    ? contextFactorsFor(context.disclosedRules, gannTrigger.direction, earlyAt, levels?.takeProfit1)
+    : early ? {} : null;
 
   const decision = withDecisionState(applyReadyNowHold(applyFigureCrossingHold(applyMainTrendHold(applyCampaignSectionHold(applyWeakStockHold(applyRuleFollowingHold(applyTimeWindowHold(applyFailedTopHold(applyDistributionBreakdownHold(applyMonthlyBreakHold(applyTwoSidedDoubtHold(applyBreakawayHold(
     computeScore({
@@ -2602,6 +2623,15 @@ function scoreSetup(input: {
       atrPct: context.atrPct,
       pillarFacts: context.pillarFacts,
       ...(weights ? { weights } : {}),
+      ...(earlyFactors
+        ? {
+            earlyPoints: {
+              withWeeklyTrend: earlyFactors.withWeeklyTrend,
+              leanedOnLevelTestedThreePlus: earlyFactors.leanedOnLevelTestedThreePlus,
+              onPatternAngle: earlyFactors.onPatternAngle,
+            },
+          }
+        : {}),
     }), breakaway), inDoubt, breakaway), monthlyWarning, gannTrigger.direction), context.disclosedRules.distributionStanding ?? null, gannTrigger.direction),
     context.disclosedRules.multipleTops, gannTrigger.direction, levels), setupKind, () => context.windowTurn(gannTrigger.direction)), context.disclosedRules.ruleFollowing),
     // A-SELECTION-04: a buy in a weak stock holds to Watch, as on the live scan.
