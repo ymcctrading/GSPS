@@ -48,6 +48,7 @@ import {
   readPreOpenLines,
   type PreOpenLine,
 } from "@/lib/notifications/preOpenLines";
+import { schedulePremarketGapCheck } from "@/lib/notifications/premarketGapRun";
 import type { Bar } from "@/lib/types";
 
 export const maxDuration = 60;
@@ -66,6 +67,9 @@ export async function GET(req: NextRequest) {
   const now = new Date();
   const params = req.nextUrl.searchParams;
   const dry = params.get("dry") === "1";
+  // The premarket gap notice rides this run too (7:30 to 9:30 AM, its own
+  // window), after the response; never on an operator's dry run.
+  if (!dry) schedulePremarketGapCheck("pre-open-lines", now);
   if (params.get("force") !== "1" && !inPreOpenWindow(now)) {
     return NextResponse.json({ skipped: "outside the pre-open window (8:30-9:30 ET on a trading day)" });
   }

@@ -28,7 +28,11 @@ function fakeDb(tables: Record<string, Row[]>) {
       gte: (col: string, val: string) => (filters.push((r) => String(r[col]) >= val), chain),
       not: (col: string, op: string, val: unknown) =>
         (filters.push((r) => (op === "is" && val === null ? r[col] != null : r[col] !== val)), chain),
-      order: (col: string, opts: { ascending: boolean }) => ((order = { col, asc: opts.ascending }), chain),
+      order: (col: string, opts?: { ascending: boolean }) => ((order = { col, asc: opts?.ascending ?? true }), chain),
+      range: async (from: number, to: number) => {
+        const r = result();
+        return { ...r, data: r.data?.slice(from, to + 1) ?? null };
+      },
       limit: (n: number) => ((limit = n), chain),
       maybeSingle: async () => ({ data: result().data?.[0] ?? null, error: null }),
       then: (resolve: (v: ReturnType<typeof result>) => void) => resolve(result()),
@@ -52,6 +56,25 @@ const plan = (scan_date: string, symbol: string, entry: number) => ({
 });
 
 describe("loadDailyPlans", () => {
+  it("reads every open monitor past the API's 1,000-row page", async () => {
+    const monitors = Array.from({ length: 1_500 }, (_, i) => ({
+      id: String(i).padStart(5, "0"),
+      profile_id: `p${i}`,
+      symbol: i === 1_499 ? "LATE" : "BUSY",
+      direction: "bullish",
+      entry: 100,
+      stop_loss: 90,
+      take_profit_1: 120,
+      master_profit: null,
+      output_state: "Watch",
+      state: "WATCH",
+      last_evaluated_at: today,
+      entry_awaits_crossing: null,
+    }));
+    const plans = await loadDailyPlans(fakeDb({ daily_scans: [], active_monitors: monitors }), ["BUSY", "LATE"], null);
+    expect(plans.get("LATE")).toMatchObject({ entry: 100, stop: 90, verdict: "Watch" });
+  });
+
   it("reads the lists from their latest scan date only: a plan the latest scan dropped is not the symbol's plan", async () => {
     const db = fakeDb({
       daily_scans: [plan("2026-10-19", "AMD", 480), plan("2026-10-21", "SPY", 670)],
