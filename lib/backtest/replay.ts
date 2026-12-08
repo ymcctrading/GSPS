@@ -270,9 +270,9 @@ export interface ReplayOptions {
   /**
    * An exit profile (`lib/trade/exit-profiles.ts`, project owner 2026-12-08):
    * cautious, goldilocks or aggressive, measured as the walk would apply it
-   * under `exitRule` "structure". The profile's one partial before the MTP
-   * leaves as `scaleOut` (its fraction of what is held at the touch, so of
-   * the original unless `pyramid` added), its entry lock and MTP act as
+   * under `exitRule` "structure". The profile's reductions before the MTP
+   * leave as `scaleOuts` (each a fraction of the original position, never
+   * more than is held), its entry lock and MTP act as
    * `protectProfits` does, and the structure stop stays underneath, so a
    * profile only tightens. Reversals and re-buys a walk opens carry the same
    * profile on their own one-risk target (they have no MTP). Throws with
@@ -1802,7 +1802,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           disabled,
           style: tradeStyle,
           ...(protectProfits ? { protect: { tp1: target, mtp: planLevels?.masterProfit ?? null } } : {}),
-          ...(profile ? profileWalkLegs(profile, { long, entry, stop, tp1: target, mtp: planLevels?.masterProfit ?? null, allTimeHigh: allTimeHighAt(fillBar.t) }) : {}),
+          ...(profile ? profileWalkLegs(profile, { long, entry, stop, tp1: target, tp2: planLevels?.takeProfit2 ?? null, mtp: planLevels?.masterProfit ?? null, allTimeHigh: allTimeHighAt(fillBar.t) }) : {}),
         });
         trades.push({
           symbol, openedAt: fillBar.t, pattern: pattern?.name ?? null, setupKind, entryKind: trigger.kind, holdBasis: trigger.holdBasis, direction: trigger.direction,
@@ -2265,14 +2265,16 @@ export function walkGannExit(input: {
   crossedLevel: number | null;
   /** The stored share count as of a session (D2), or null. */
   sharesOn?: (date: string) => number | null;
+  /** `"structure-runner"`: this fraction leaves at `price`; the rest runs. */
+  scaleOut?: { price: number; fraction: number };
   /**
-   * `"structure-runner"`: this fraction leaves at `price`; the rest runs.
-   * With `skipWhenConfirmed` (an exit profile's skip rule,
-   * `lib/trade/exit-profiles.ts`), a touch on a session whose completed
-   * daily bars confirm volume and volatility (`firstPartialConfirmed`) sells
-   * nothing; the stop moves to `price` on the whole position instead.
+   * An exit profile's partial reductions, nearest first (`profileWalkLegs`):
+   * each leaves `fraction` of the ORIGINAL position (never more than is
+   * held) the first time a candle trades to `price`. A leg with
+   * `skipWhenConfirmed` whose session confirms sells nothing: the stop moves
+   * to its price and its share rolls to the next leg (or stays on for the MTP).
    */
-  scaleOut?: { price: number; fraction: number; skipWhenConfirmed?: boolean };
+  scaleOuts?: readonly { price: number; fraction: number; skipWhenConfirmed?: boolean }[];
   /** Add to the winner on Gann's pyramiding rules (`lib/gann/pyramid.ts`). */
   pyramid?: boolean;
   /** A stock, so rule 21 reads its capital stock for an add; false for crypto. */
@@ -2303,7 +2305,9 @@ export function walkGannExit(input: {
   lots: number;
   best: number | null;
 } {
-  const { bars, from, maxBarsHeld, long, entry, dailyBars, crossedLevel, sharesOn, scaleOut, pyramid, isStock = false, coverAt, disabled } = input;
+  const { bars, from, maxBarsHeld, long, entry, dailyBars, crossedLevel, sharesOn, scaleOut, scaleOuts = [], pyramid, isStock = false, coverAt, disabled } = input;
+  let legIndex = 0;
+  let carried = 0;
   const dir = long ? 1 : -1;
   // Position accounting in units of the first lot (1.0). The result is
   // reported as the single exit price that gives the same P&L per unit, so the
@@ -2388,22 +2392,33 @@ export function walkGannExit(input: {
       pendingAdd = null;
     }
     if (scaleOut && !scaled && (long ? b.h >= scaleOut.price : b.l <= scaleOut.price)) {
-      // The owner's skip rule, read from the sessions completed before this
-      // candle's own (no bar of the session in progress is read).
-      if (scaleOut.skipWhenConfirmed && firstPartialConfirmed(dailyBars.filter((d) => d.t.slice(0, 10) < date))) {
-        if (long ? scaleOut.price > stop : scaleOut.price < stop) {
-          stop = scaleOut.price;
+      // Scale out the fraction of what is held now, at the target.
+      const sold = openQty * scaleOut.fraction;
+      const avg = cost / openQty;
+      realized += dir * sold * (scaleOut.price - avg);
+      cost -= sold * avg;
+      openQty -= sold;
+      scaled = true;
+    }
+    // A profile's reductions, in order; a candle can reach more than one.
+    while (legIndex < scaleOuts.length && (long ? b.h >= scaleOuts[legIndex].price : b.l <= scaleOuts[legIndex].price)) {
+      const leg = scaleOuts[legIndex++];
+      if (leg.skipWhenConfirmed && firstPartialConfirmed(dailyBars.filter((d) => d.t.slice(0, 10) < date))) {
+        if (long ? leg.price > stop : leg.price < stop) {
+          stop = leg.price;
           stopReason = "break_even";
         }
-      } else {
-        // Scale out the fraction of what is held now, at the target.
-        const sold = openQty * scaleOut.fraction;
-        const avg = cost / openQty;
-        realized += dir * sold * (scaleOut.price - avg);
-        cost -= sold * avg;
-        openQty -= sold;
+        carried += leg.fraction;
+        continue;
       }
-      scaled = true;
+      const sold = Math.min(openQty, leg.fraction + carried);
+      carried = 0;
+      if (!(sold > 0)) continue;
+      const avg = cost / openQty;
+      realized += dir * sold * (leg.price - avg);
+      cost -= sold * avg;
+      openQty -= sold;
+      if (openQty <= 1e-12) return done(leg.price, j - from + 1, "master_target");
     }
     best = best === null ? (long ? b.h : b.l) : long ? Math.max(best, b.h) : Math.min(best, b.l);
     // Protect profits: TP1 reached locks the entry from the next candle on

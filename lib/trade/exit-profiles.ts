@@ -71,6 +71,7 @@ export const EXIT_PROFILE_IDS: readonly ExitProfileId[] = ["cautious", "goldiloc
 /** A price a profile acts at: the plan's TP1 or MTP, or a multiple of the trade's risk past the entry. */
 export type ProfileLevel =
   | { kind: "plan_tp1" }
+  | { kind: "plan_tp2" }
   | { kind: "plan_mtp" }
   | { kind: "risk_multiple"; r: number };
 
@@ -110,10 +111,14 @@ export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
   cautious: {
     id: "cautious",
     label: "Cautious",
-    summary: "Reduces the position by half at the first reaction zone (TP1), where price most often turns back, and locks the entry there; the rest is reduced at the master zone (MTP).",
+    summary: "Reduces the position by half at the first reaction zone (TP1), where price most often turns back, and locks the entry there; a quarter more at TP2, and the rest at the master zone (MTP).",
+    // The owner's steps (2026-12-08): reduce at TP1 and TP2, the rest at the
+    // MTP. Where TP2 is not its own level (the plan's TP2 is still the MTP),
+    // its quarter stays on, and this is exactly EXP-006's half-and-half.
     partials: [
       { at: { kind: "plan_tp1" }, fraction: 0.5 },
-      { at: { kind: "plan_mtp" }, fraction: 0.5 },
+      { at: { kind: "plan_tp2" }, fraction: 0.25 },
+      { at: { kind: "plan_mtp" }, fraction: 0.25 },
     ],
     breakEvenAt: { kind: "plan_tp1" },
     skipFirstPartialWhenConfirmed: true,
@@ -160,6 +165,8 @@ export interface ProfileTradeContext {
   tp1: number;
   /** The plan's MTP, or null when the plan publishes none. */
   mtp: number | null;
+  /** The plan's TP2 when it is its own level; null or absent otherwise (its share then stays on for the MTP). */
+  tp2?: number | null;
   /**
    * The highest high before the fill (`allTimeHighBefore`), or null when
    * unknown. Read for longs only.
@@ -191,6 +198,9 @@ export function resolveProfileLevel(level: ProfileLevel, ctx: ProfileTradeContex
   switch (level.kind) {
     case "plan_tp1":
       price = ctx.tp1;
+      break;
+    case "plan_tp2":
+      price = ctx.tp2 ?? null;
       break;
     case "plan_mtp":
       price = ctx.mtp;
@@ -257,14 +267,13 @@ export function firstPartialConfirmed(completed: readonly DailyBarLike[]): boole
 }
 
 /**
- * The profile as the replay's walker carries it: at most one partial before
- * the master zone, the master zone closing the rest, and the entry lock.
- * Every profile in `EXIT_PROFILES` fits; a shape that doesn't throws, so a
- * new profile cannot be measured as something it isn't.
+ * The profile as the replay's walker and the shadow evaluator carry it: the
+ * reductions before the master zone, nearest first, the master zone closing
+ * the rest, and the entry lock.
  */
 export interface ProfileWalkLegs {
-  /** One partial: `fraction` of what is held leaves at `price` (or is skipped when confirmed). */
-  scaleOut?: { price: number; fraction: number; skipWhenConfirmed: boolean };
+  /** The reductions before the MTP, nearest first; each a fraction of the original position. */
+  scaleOuts?: { price: number; fraction: number; skipWhenConfirmed: boolean }[];
   /** Lock the entry once the best price reaches `tp1`; close the rest at `mtp`. */
   protect?: { tp1: number; mtp: number | null };
 }
@@ -275,17 +284,21 @@ export function profileWalkLegs(profile: ExitProfile, ctx: ProfileTradeContext):
   if (ath != null && ctx.entry >= ath) return {};
   // A level above the prior all-time high is in that ground too: dropped.
   const below = (price: number | null) => (price != null && (ath == null || price <= ath) ? price : null);
-  const partials = profile.partials.filter((p) => p.at.kind !== "plan_mtp");
+  const nearer = (a: number, b: number) => (ctx.long ? a < b : a > b);
   const atMtp = profile.partials.find((p) => p.at.kind === "plan_mtp");
-  if (partials.length > 1) throw new Error(`exit profile "${profile.id}": the replay walks at most one partial before the MTP`);
+  const mtp = atMtp ? below(resolveProfileLevel(atMtp.at, ctx)) : null;
+  // Each reduction before the MTP, priced; one that cannot be priced, or sits
+  // at or past the MTP, is dropped and its share stays on.
+  const priced = profile.partials
+    .filter((p) => p.at.kind !== "plan_mtp")
+    .map((p, k) => ({ price: below(resolveProfileLevel(p.at, ctx)), fraction: p.fraction, first: k === 0 }))
+    .filter((p): p is { price: number; fraction: number; first: boolean } => p.price != null && (mtp == null || nearer(p.price, mtp)))
+    .sort((a, b) => (nearer(a.price, b.price) ? -1 : nearer(b.price, a.price) ? 1 : 0));
   const legs: ProfileWalkLegs = {};
-  const first = partials[0];
-  if (first) {
-    const price = below(resolveProfileLevel(first.at, ctx));
-    if (price != null) legs.scaleOut = { price, fraction: first.fraction, skipWhenConfirmed: profile.skipFirstPartialWhenConfirmed };
+  if (priced.length > 0) {
+    legs.scaleOuts = priced.map((p) => ({ price: p.price, fraction: p.fraction, skipWhenConfirmed: p.first && profile.skipFirstPartialWhenConfirmed }));
   }
   const lock = profile.breakEvenAt ? below(resolveProfileLevel(profile.breakEvenAt, ctx)) : null;
-  const mtp = atMtp ? below(resolveProfileLevel(atMtp.at, ctx)) : null;
   if (lock != null || mtp != null) {
     // With no lock level the MTP alone acts: a lock at the MTP itself is never
     // reached before the MTP closes the trade.

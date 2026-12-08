@@ -60,15 +60,23 @@ describe("resolveProfileLevel", () => {
 
 describe("profileWalkLegs", () => {
   const ctx = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 };
-  it("cautious: half at TP1 with the skip rule, entry locked at TP1, the rest at the MTP", () => {
+  it("cautious: half at TP1 with the skip rule, entry locked at TP1, the rest at the MTP while TP2 is not its own level", () => {
     expect(profileWalkLegs(EXIT_PROFILES.cautious, ctx)).toEqual({
-      scaleOut: { price: 106, fraction: 0.5, skipWhenConfirmed: true },
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: true }],
       protect: { tp1: 106, mtp: 115 },
     });
+    // The plan's TP2 equal to the MTP (as today) is no step of its own.
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 115 }).scaleOuts).toHaveLength(1);
+  });
+  it("cautious steps: a quarter more at TP2 when it is its own level", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 110 }).scaleOuts).toEqual([
+      { price: 106, fraction: 0.5, skipWhenConfirmed: true },
+      { price: 110, fraction: 0.25, skipWhenConfirmed: false },
+    ]);
   });
   it("goldilocks: entry locked at 1R, half at 1.5R, no MTP", () => {
     expect(profileWalkLegs(EXIT_PROFILES.goldilocks, ctx)).toEqual({
-      scaleOut: { price: 106, fraction: 0.5, skipWhenConfirmed: false },
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
       protect: { tp1: 104, mtp: null },
     });
   });
@@ -121,6 +129,21 @@ describe("walkGannExit with profile legs", () => {
   });
 });
 
+describe("walkGannExit steps", () => {
+  it("reduces at TP1 and TP2 in one candle's reach, then closes the rest at the MTP", () => {
+    const bars = [
+      bar("2026-10-19T14:30:00Z", 100, 101, 99.5, 100.5),
+      bar("2026-10-19T14:45:00Z", 101, 111, 100.5, 110),
+      bar("2026-10-19T15:00:00Z", 110, 116, 109, 115),
+    ];
+    const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, tp2: 110, mtp: 115 });
+    const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: [], crossedLevel: null, ...legs });
+    expect(walked.reason).toBe("master_target");
+    // 0.5 x 6 + 0.25 x 10 + 0.25 x 15 = 9.25 a unit.
+    expect(walked.exit).toBeCloseTo(109.25, 9);
+  });
+});
+
 describe("replay exitProfile option", () => {
   const bars = Array.from({ length: 60 }, (_, i) => bar(`2026-01-${String((i % 28) + 1).padStart(2, "0")}T15:00:00Z`, 100, 101, 99, 100));
   it("refuses to combine with Protect profits, or to run under another exit rule", () => {
@@ -157,14 +180,14 @@ describe("all-time highs (owner, 2026-12-08): the live exit decides", () => {
   });
   it("drops only the levels above the prior high", () => {
     expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: 110 })).toEqual({
-      scaleOut: { price: 106, fraction: 0.5, skipWhenConfirmed: true },
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: true }],
       protect: { tp1: 106, mtp: null },
     });
     expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 105 })).toEqual({ protect: { tp1: 104, mtp: null } });
   });
   it("leaves shorts and an unknown high unchanged", () => {
     const short = { long: false, entry: 100, stop: 104, tp1: 94, mtp: 85, allTimeHigh: 90 };
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, short).scaleOut?.price).toBe(94);
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, short).scaleOuts?.[0].price).toBe(94);
     expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: null }).protect).toEqual({ tp1: 106, mtp: 115 });
   });
   it("reads the highest finite high across the series it is given", () => {
