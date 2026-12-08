@@ -72,6 +72,8 @@ import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
 import { gateResolvedAction } from "@/lib/risk/cooldown";
 import { liveReserveRefusal } from "@/lib/trade/live-reserve";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
+import { profileColumnsFor } from "@/lib/trade/exit-profile-plan";
 import { paperEquity } from "@/lib/portfolio/paper-equity";
 import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
 import { resolveLevelSource, type LevelSource } from "@/lib/trade/level-source";
@@ -603,9 +605,11 @@ export async function placeSimulatedOrder(
   // managed exit, or Close position, is the way out of a managed position.
   if (isProtective && input.mode !== "live" && input.assetClass !== "option" && existingPosition) {
     if ((await hasWorkingPlan(supabase, userId, input.symbol)) !== false) {
-      if (input.qty < existingPosition.qty - 1e-9) return managedPartialRefusal(input.symbol);
-      if (input.entryMode === "advised" || input.limitPrice != null) return managedLimitRefusal(input.symbol);
-      return closeManagedPaperPosition(supabase, userId, input.symbol);
+      if (input.entryMode === "advised" || input.limitPrice != null) {
+        return input.qty < existingPosition.qty - 1e-9 ? managedPartialRefusal(input.symbol) : managedLimitRefusal(input.symbol);
+      }
+      const part = input.qty < existingPosition.qty - 1e-9;
+      return closeManagedPaperPosition(supabase, userId, input.symbol, part ? input.qty : undefined);
     }
   }
 
@@ -677,8 +681,8 @@ function managedPartialRefusal(symbol: string): PlacedOrder {
 }
 
 /** A sale of a whole managed paper position: closed at market, its plan retired. */
-async function closeManagedPaperPosition(supabase: SupabaseClient, userId: string, symbol: string): Promise<PlacedOrder> {
-  const closed = await closePaperPosition(supabase, userId, symbol);
+async function closeManagedPaperPosition(supabase: SupabaseClient, userId: string, symbol: string, qty?: number): Promise<PlacedOrder> {
+  const closed = await closePaperPosition(supabase, userId, symbol, qty);
   if (!closed.ok) return { status: 409, body: { error: closed.error, code: closed.code } };
   if (closed.alreadyFlat) {
     return { status: 409, body: { error: `No ${symbol.toUpperCase()} position is open any more, so nothing was sold.`, code: "already_flat" } };
@@ -688,7 +692,10 @@ async function closeManagedPaperPosition(supabase: SupabaseClient, userId: strin
     body: {
       order: closed.order ?? null,
       closedPosition: true,
-      warning: "This sold the whole position at market and retired its managed exit, as Close position does.",
+      warning:
+        qty != null
+          ? "This sold part of the position at market. Its managed exit keeps working on the shares you still hold."
+          : "This sold the whole position at market and retired its managed exit, as Close position does.",
     },
   };
 }
@@ -863,6 +870,7 @@ async function placeChecked(
     // an option contract is not a share.
     if (input.assetClass === "equity") {
       const refusal = capitalRuleRefusal({
+        ownerTest: await isOwnerUserId(userId),
         capital: equity > 0 ? equity : 0,
         symbol: candidateSymbol,
         price: referencePrice,
@@ -1240,6 +1248,17 @@ async function placeChecked(
             exits_attached_at: new Date().toISOString(),
             applied_stop: bracketLevels.stopLoss,
             applied_stop_reason: "protocol",
+            // The member's exit profile: reductions in steps (paper first).
+            ...(exitPlan.runnerQty > 0 && exitPlan.scaleOutQty === 0
+              ? await profileColumnsFor(supabase, userId, {
+                  symbol: input.symbol,
+                  side: input.side === "buy" ? "long" : "short",
+                  entry: fillPrice!,
+                  stop: bracketLevels.stopLoss,
+                  tp1: bracketLevels.takeProfit,
+                  mtp: input.attachLevels!.masterProfit ?? null,
+                })
+              : {}),
           })
           .select("id")
           .maybeSingle();
@@ -1598,6 +1617,7 @@ async function placeLiveChecked(
     }
     // Gann's capital rules (Q4, Q6), the same check as the paper path.
     const refusal = capitalRuleRefusal({
+      ownerTest: await isOwnerUserId(userId),
       capital: equity > 0 ? equity : 0,
       symbol: input.symbol,
       price: referencePrice,

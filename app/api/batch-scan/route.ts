@@ -17,6 +17,8 @@
  * maxDashboardSetupsPerScan before any of it leaves the server.
  */
 
+import { decisionRecordFields } from "@/lib/scan/decisionRecord";
+import { getActiveWeightSet } from "@/lib/scoring/active-weights";
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { scanTicker } from "@/lib/scanTicker";
@@ -287,9 +289,15 @@ async function persistScanHistory(
     results: ScanResult[];
   },
 ): Promise<void> {
+  // The live model the scan scored with, for the decision record (migration
+  // 0161); a failed read records null rather than holding up history.
+  const modelVersion = await getActiveWeightSet()
+    .then((w) => w.version)
+    .catch(() => null);
   const rows = args.results
     .filter((r) => !r.error)
     .map((r) => ({
+      ...decisionRecordFields(r, modelVersion),
       user_id: args.profileId,
       scan_execution_id: args.scanExecutionId,
       symbol: r.symbol,

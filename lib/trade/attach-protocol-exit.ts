@@ -23,6 +23,7 @@ import { bracketMinGap, checkBracket } from "@/lib/trade/bracket";
 import { planProtocolExit } from "@/lib/trade/protocol-exit";
 import { validateLimitPrice, type RoundingMode } from "@/lib/trade/tick-size";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { buildStoredProfile, profileColumnsFor, readStoredProfile } from "@/lib/trade/exit-profile-plan";
 
 export interface AttachProtocolExitInput {
   symbol: string;
@@ -125,6 +126,17 @@ export async function attachProtocolExit(
       exits_attached_at: new Date().toISOString(),
       applied_stop: stop.price,
       applied_stop_reason: "protocol",
+      // The member's exit profile: reductions in steps (paper first).
+      ...(exitPlan.runnerQty > 0 && exitPlan.scaleOutQty === 0
+        ? await profileColumnsFor(supabase, userId, {
+            symbol,
+            side: position.side,
+            entry: position.avg_entry_price,
+            stop: stop.price,
+            tp1: target.price,
+            mtp: input.masterProfit ?? null,
+          })
+        : {}),
     })
     .select("id")
     .single();
@@ -199,7 +211,7 @@ export async function updateProtocolExit(
 
   const { data: existing } = await supabase
     .from("protocol_exits")
-    .select("id, stop_loss, applied_stop, take_profit_1, master_profit, qty, high_water, scale_out_qty, master_qty, runner_qty, scale_out_order_id, master_order_id, runner_order_id")
+    .select("id, stop_loss, applied_stop, take_profit_1, master_profit, qty, high_water, scale_out_qty, master_qty, runner_qty, scale_out_order_id, master_order_id, runner_order_id, exit_profile, entry_price")
     .eq("user_id", userId)
     .eq("symbol", symbol)
     .eq("mode", "paper")
@@ -336,7 +348,25 @@ export async function updateProtocolExit(
   // the shares already sold back to a tranche still working, and the exit
   // manager would then sell more than the position holds.
   const anyFilled = Boolean(existing.scale_out_order_id || existing.master_order_id || existing.runner_order_id);
-  const split = anyFilled
+  // A plan on an exit profile keeps its shares as they are (steps may have
+  // sold part of the runner); its legs follow the new levels until a step
+  // has been taken, after which they stay as taken.
+  const profileNow = readStoredProfile(existing.exit_profile);
+  const profilePatch = profileNow
+    ? profileNow.steps.length > 0
+      ? {}
+      : {
+          exit_profile: buildStoredProfile(profileNow.id, {
+            long: isLong,
+            entry: Number(existing.entry_price) || position.avg_entry_price,
+            stop: newStop ?? Number(existing.stop_loss),
+            tp1: newTarget,
+            mtp: newMaster,
+            tp2: null,
+          }),
+        }
+    : {};
+  const split = anyFilled || profileNow
     ? {}
     : { scale_out_qty: exitPlan.scaleOutQty, master_qty: exitPlan.masterQty, runner_qty: exitPlan.runnerQty };
 
@@ -347,6 +377,7 @@ export async function updateProtocolExit(
       take_profit_1: newTarget,
       master_profit: newMaster,
       ...split,
+      ...profilePatch,
       // Only a new stop moves the stop in force; editing a target alone
       // leaves the trailed stop where the rules put it (R-008).
       ...(input.stopLoss != null ? { applied_stop: newStop, applied_stop_reason: "manual" } : {}),

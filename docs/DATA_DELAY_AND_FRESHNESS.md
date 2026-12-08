@@ -125,7 +125,16 @@ Historical replays keep the contract's delay (`replayFeedDelayMs`) whatever the
 environment, so old runs stay comparable. Real stale-data protection
 (`staleUnderRealtime`, more than a bar old) stays after the transition.
 
-Nothing in this change sets either variable.
+**Declared and verified (owner, 2026-12-08).** At 10:15 AM ET the free IEX feed's
+latest SPY trade was 0.2 s old and its latest quote under 1 s, a finished
+one-minute bar appeared about 3 s after its minute closed, and indicative
+option quotes were 0 to 1.5 s old. The owner said to lift the delay, so
+`.github/workflows/deploy-render.yml` writes `MARKET_DATA_REALTIME=true` and
+`MARKET_DATA_REALTIME_VERIFIED_AT=2026-12-08T15:15:03Z` into the service's
+environment. Caveats: IEX shows only its own share of the market's volume (read
+volume against the symbol's own recent IEX volume), indicative option quotes
+are modelled prices (sell against the bid), and the official options feed
+(OPRA) is not available on this account. To go back, remove the two lines.
 
 ## Safeguards kept
 

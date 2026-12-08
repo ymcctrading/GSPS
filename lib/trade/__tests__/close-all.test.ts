@@ -11,13 +11,24 @@ vi.mock("@/lib/brokers/simulator", () => ({
   closePositionSim: (...a: unknown[]) => closePositionSim(...a),
   hasWorkingPlan: (...a: unknown[]) => hasWorkingPlan(...a),
 }));
-vi.mock("@/lib/trade/exit-manager-sim", () => ({ closeSimPlanForSymbol: vi.fn(async () => ({ id: "plan" })) }));
+const trimSimPlansForSymbol = vi.fn();
+vi.mock("@/lib/trade/exit-manager-sim", () => ({
+  closeSimPlanForSymbol: vi.fn(async () => ({ id: "plan" })),
+  trimSimPlansForSymbol: (...a: unknown[]) => trimSimPlansForSymbol(...a),
+}));
 vi.mock("@/lib/learning/record", () => ({ recordOrderExecution: vi.fn(), brokerStatusFrom: () => "filled" }));
 vi.mock("@/lib/portfolio/trade-log-insert", () => ({ insertTradeLog: vi.fn(async () => ({ error: null })) }));
 
 import { closeAllPaperPositions, closePaperPosition } from "@/lib/trade/close-position";
 
-const supabase = {} as SupabaseClient;
+/** A client whose working-plan read returns `rows` (the lots of each plan). */
+function clientWithPlans(rows: { lots: unknown }[] | null): SupabaseClient {
+  const chain: Record<string, unknown> = {};
+  for (const m of ["select", "eq"]) chain[m] = () => chain;
+  chain.is = async () => (rows ? { data: rows, error: null } : { data: null, error: { message: "x" } });
+  return { from: () => chain } as unknown as SupabaseClient;
+}
+const supabase = clientWithPlans([{ lots: null }]);
 
 beforeEach(() => {
   hasWorkingPlan.mockReset().mockResolvedValue(false);
@@ -39,12 +50,24 @@ describe("closing out every paper position", () => {
   });
 });
 
-// A managed exit runs the whole position (Q14), so a part is never sold on its own.
+// A part of a managed position is sold and taken out of its plan(s).
 describe("closing part of a paper position", () => {
-  it("refuses part of a managed position and sells nothing", async () => {
+  beforeEach(() => trimSimPlansForSymbol.mockReset().mockResolvedValue({ trimmed: 4, logged: true }));
+
+  it("sells part of a managed position and trims its plans to what is left", async () => {
     hasWorkingPlan.mockResolvedValue(true);
+    closePositionSim.mockResolvedValue({ price: 101, qty: 4 });
     const r = await closePaperPosition(supabase, "u1", "AAPL", 4);
-    expect(r).toMatchObject({ ok: false, code: "managed_partial_close" });
+    expect(r).toMatchObject({ ok: true, fullClose: false, tradeLogged: true, planRetired: false });
+    expect(trimSimPlansForSymbol).toHaveBeenCalledWith(supabase, "u1", "AAPL", 4, 101);
+  });
+
+  it("refuses part of a pyramided line, or an unreadable plan, and sells nothing", async () => {
+    hasWorkingPlan.mockResolvedValue(true);
+    for (const client of [clientWithPlans([{ lots: [{ price: 1, qty: 2 }] }]), clientWithPlans(null)]) {
+      const r = await closePaperPosition(client, "u1", "AAPL", 4);
+      expect(r).toMatchObject({ ok: false, code: "managed_partial_close" });
+    }
     expect(closePositionSim).not.toHaveBeenCalled();
   });
 
@@ -53,5 +76,6 @@ describe("closing part of a paper position", () => {
     hasWorkingPlan.mockResolvedValue(true);
     expect((await closePaperPosition(supabase, "u1", "AAPL")).ok).toBe(true);
     expect(closePositionSim).toHaveBeenCalledTimes(2);
+    expect(trimSimPlansForSymbol).not.toHaveBeenCalled();
   });
 });

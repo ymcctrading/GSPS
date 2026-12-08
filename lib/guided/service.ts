@@ -27,7 +27,8 @@ import { readProfitCeiling } from "@/lib/risk/profitPeak";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { assessEligibility } from "@/lib/guided/eligibility";
 import { sizeGuidedTrade, type SizedTrade } from "@/lib/guided/sizing";
-import { capitalPerShare, MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
+import { capitalPerShare, maxOpenStocksFor } from "@/lib/risk/gannCapital";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { exitSentence, reasonLine, riskRewardSentence, trendSummary } from "@/lib/guided/copy";
 import { pickNearestMiss, type NearMiss } from "@/lib/guided/near-miss";
 import { LIVE_EXIT_RULE, planProtocolExit } from "@/lib/trade/protocol-exit";
@@ -52,6 +53,8 @@ export interface GuidedAccount {
   riskCapital: number;
   /** A tenth of the profits after large profits (A-RISK-07, `profitRiskCeiling`); null below them. */
   profitCeiling: number | null;
+  /** One of the owner's accounts: the stock count is his test allowance. */
+  ownerTest?: boolean;
 }
 
 /**
@@ -98,6 +101,7 @@ export async function readGuidedAccount(
     // No margin is modelled — a simulated cash account can only buy what it holds.
     buyingPower: account.cash,
     openSymbols,
+    ownerTest: await isOwnerUserId(userId),
   };
 }
 
@@ -399,8 +403,8 @@ function collectBatch(params: {
       continue;
     }
 
-    if (!markets.has(result.symbol.toUpperCase()) && markets.size >= MAX_OPEN_STOCKS) {
-      skipped.push({ symbol: result.symbol, reasons: [`GSPS trades at most ${MAX_OPEN_STOCKS} stocks at once.`] });
+    if (!markets.has(result.symbol.toUpperCase()) && markets.size >= maxOpenStocksFor(account.ownerTest === true)) {
+      skipped.push({ symbol: result.symbol, reasons: [`GSPS trades at most ${maxOpenStocksFor(account.ownerTest === true)} stocks at once.`] });
       continue;
     }
 

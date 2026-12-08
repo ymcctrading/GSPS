@@ -33,7 +33,9 @@ import {
 } from "@/lib/trade/protocol-exit";
 import { handleAutomatedStopOut, reversalOffer } from "@/lib/automation/stop-out";
 import type { ReversalCause } from "@/lib/gann/reverse";
-import { readLiveBadNews, readLiveBestSinceFill, readLiveGannExit, readLiveRebuy } from "@/lib/trade/gann-exit-live";
+import { completedDailyBars, readLiveBadNews, readLiveBestSinceFill, readLiveGannExit, readLiveRebuy } from "@/lib/trade/gann-exit-live";
+import { planProfileSteps, readStoredProfile, stepTotals, withSteps, type StoredProfile } from "@/lib/trade/exit-profile-plan";
+import { firstPartialConfirmed } from "@/lib/trade/exit-profiles";
 import { badNewsOffer } from "@/lib/gann/badNews";
 import { laterOf, positionExitStyle, traderExitPrefs } from "@/lib/trade/exit-style";
 import type { TradeStyleChange } from "@/lib/gann/traderPrefs";
@@ -79,6 +81,12 @@ export interface SimPlanRow {
    * replay's `walkGannExit` does (`firstEntry`).
    */
   lots: PyramidLot[] | null;
+  /**
+   * The member's exit profile with its priced legs and the steps taken so far
+   * (`lib/trade/exit-profile-plan.ts`, migration 0160). Null: the structure
+   * exit alone. Shares sold by a step come out of `runner_qty`.
+   */
+  exit_profile: StoredProfile | null;
 }
 
 /** The first lot's entry: what Gann's exit rules measure from, as the replay does. */
@@ -203,6 +211,7 @@ function normalizePlan(row: Record<string, unknown>): SimPlanRow {
     status: row.status === "closed" ? "closed" : "working",
     created_at: String(row.created_at),
     lots: readStoredLots(row.lots),
+    exit_profile: readStoredProfile(row.exit_profile),
   };
 }
 
@@ -253,6 +262,38 @@ async function advance(
   const highWater = extendHighWater(plan.side, extendHighWater(plan.side, plan.high_water, price), sessionBest);
   const generatedId = () => `sim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+  // ---- The member's exit profile: reductions in steps (owner, 2026-12-08). --
+  // Each step the best price has reached is sold at its level, out of the
+  // runner's shares; the stop moves to the entry once the lock level is
+  // reached and the MTP closes the rest (below, through `protectProfits`).
+  // A step skipped on confirmation moves the stop to its level instead.
+  const profile = plan.exit_profile;
+  const runnerBefore = plan.runner_qty;
+  let steps: Awaited<ReturnType<typeof planProfileSteps>> = [];
+  let profileAfter: StoredProfile | null = null;
+  if (profile) {
+    steps = await planProfileSteps({
+      profile,
+      side: plan.side,
+      best: highWater,
+      origQty: plan.qty,
+      runnerQty: plan.runner_qty,
+      // Closed daily sessions only: no bar of the session being traded.
+      confirmed: async () => {
+        try {
+          return firstPartialConfirmed((await completedDailyBars(plan.symbol, new Date())).bars);
+        } catch {
+          return false; // unreadable: the partial is taken, the conservative choice
+        }
+      },
+    });
+    if (steps.length > 0) profileAfter = withSteps(profile, steps, new Date().toISOString());
+  }
+  const reducedQty = steps.reduce((n, a) => n + (a.kind === "reduce" ? a.qty : 0), 0);
+  // The plan as it stands after this pass's reductions: the runner is what is left.
+  plan = reducedQty > 0 ? { ...plan, runner_qty: plan.runner_qty - reducedQty } : plan;
+  const skipLevel = steps.find((a) => a.kind === "skip")?.price ?? null;
+
   const list = tranches(plan);
   const scaleOut = list.find((t) => t.key === "scale_out");
   const master = list.find((t) => t.key === "master");
@@ -300,16 +341,21 @@ async function advance(
           ? highWater
           : extendHighWater(plan.side, price, await readLiveBestSinceFill({ symbol: plan.symbol, side: plan.side, openedAt: from }));
     }
+    // A profile's lock level and MTP replace the member's Protect profits
+    // switch: the entry is locked at the lock level, the MTP closes the rest.
+    const protect = profile?.legs.protect ?? null;
     stopAction = planStopAdjustment({
       side: plan.side,
       entryPrice: plan.entry_price,
-      levels: { stopLoss: plan.stop_loss, takeProfit1: plan.take_profit_1, masterProfit: plan.master_profit },
+      levels: protect
+        ? { stopLoss: plan.stop_loss, takeProfit1: protect.tp1, masterProfit: protect.mtp }
+        : { stopLoss: plan.stop_loss, takeProfit1: plan.take_profit_1, masterProfit: plan.master_profit },
       highWater,
       lastPrice: price,
       appliedStop: plan.applied_stop,
       gann,
-      protectProfits: protectProfits && protectBest !== undefined,
-      protectBest,
+      protectProfits: protect ? true : protectProfits && protectBest !== undefined,
+      protectBest: protect ? highWater : protectBest,
       // Nothing rests on paper: a touch since the switch fills at the MTP, as
       // the master tranche fills at its level.
       mtpFillsOnTouch: true,
@@ -397,6 +443,20 @@ async function advance(
     patch.applied_stop = stopAction.stop;
     patch.applied_stop_reason = stopAction.reason;
   }
+  // A first reduction skipped on confirmation: the stop moves to that level on
+  // the whole position (only ever tighter than the stop in force).
+  if (skipLevel != null && (!stopAction || stopAction.kind === "none")) {
+    const inForce = plan.applied_stop ?? plan.stop_loss;
+    if (plan.side === "long" ? skipLevel > inForce : skipLevel < inForce) {
+      patch.applied_stop = skipLevel;
+      patch.applied_stop_reason = "trailing";
+      run.notes.push(`${plan.symbol}: volume and volatility confirm, so the first reduction is skipped and the stop locks at ${skipLevel.toFixed(2)}.`);
+    }
+  }
+  if (profileAfter) {
+    patch.exit_profile = profileAfter;
+    if (reducedQty > 0) patch.runner_qty = runnerBefore - reducedQty;
+  }
   if (highWater !== plan.high_water) patch.high_water = highWater;
 
   if (Object.keys(patch).length === 0) return; // nothing to do this pass
@@ -411,12 +471,18 @@ async function advance(
     // (lib/automation/pyramid-adds.ts): the quantity and stop read here are
     // stale, so this pass loses and the next reassesses the whole line.
     .eq("qty", plan.qty);
+  // A reduction is claimed against the shares the pass read, so two passes
+  // can't sell the same step twice.
+  if (profileAfter) query = query.eq("runner_qty", runnerBefore);
   for (const f of toFill) query = query.is(`${f.key}_order_id`, null);
 
   const { data: claimed } = await query.select("id").maybeSingle();
   if (!claimed) return; // lost the race, or the plan finished under us — next pass reassesses
 
   // ---- Only the claim's winner executes the actual fills. ---------------
+  for (const a of steps) {
+    if (a.kind === "reduce") await executeTrancheFill(supabase, userId, plan, a.qty, a.price);
+  }
   for (const f of toFill) {
     await executeTrancheFill(supabase, userId, plan, f.qty, f.price);
   }
@@ -430,7 +496,12 @@ async function advance(
   if (hits.tp1 || hits.mp || stopHit) {
     await recordTargetHits(supabase, userId, { column: "id", value: plan.entry_order_id }, { ...hits, sl: stopHit });
   }
-  if (toFill.length > 0) run.filled++;
+  if (toFill.length > 0 || reducedQty > 0) run.filled++;
+  for (const a of steps) {
+    if (a.kind === "reduce") {
+      run.notes.push(`${plan.symbol}: reduced by ${a.qty} shares at ${a.price.toFixed(2)}, a reaction zone, and the rest stays in.`);
+    }
+  }
   for (const f of toFill) {
     const label =
       f.key === "scale_out"
@@ -482,8 +553,10 @@ async function executeTrancheFill(
 /** Blended exit price across whichever tranches actually filled. */
 function blendedExit(plan: SimPlanRow): { price: number; qty: number } {
   const filled = tranches(plan).filter((t) => t.fillPrice != null);
-  const qty = filled.reduce((n, t) => n + t.qty, 0);
-  const notional = filled.reduce((n, t) => n + t.qty * (t.fillPrice as number), 0);
+  // Shares a profile's steps already sold at their levels count in the blend.
+  const taken = stepTotals(plan.exit_profile);
+  const qty = filled.reduce((n, t) => n + t.qty, taken.qty);
+  const notional = filled.reduce((n, t) => n + t.qty * (t.fillPrice as number), taken.notional);
   return { price: qty > 0 ? notional / qty : plan.entry_price, qty };
 }
 
@@ -662,4 +735,89 @@ export async function closeSimPlanForSymbol(
   const run = idle();
   await finish(supabase, userId, finalPlan, run, null, null, true);
   return finalPlan;
+}
+
+/**
+ * A part of a managed paper position was sold by hand at `exitPrice`: take
+ * those shares out of the working plan(s) so each keeps managing only what is
+ * still held, and log the part sold as its own manual trade. The newest plan
+ * gives up shares first, and within a plan the runner before the master before
+ * TP1's share, so the nearer exits stay as planned. A line with merged lots
+ * isn't trimmed (its lots would no longer match); it returns `refused`.
+ * Call it after the sale, so a failed sale leaves the plans untouched.
+ */
+export async function trimSimPlansForSymbol(
+  supabase: Supabase,
+  userId: string,
+  symbol: string,
+  qty: number,
+  exitPrice: number,
+): Promise<{ trimmed: number; logged: boolean }> {
+  const { data } = await supabase
+    .from("protocol_exits")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("symbol", symbol.toUpperCase())
+    .eq("mode", "paper")
+    .eq("status", "working")
+    .is("merged_into", null)
+    .order("created_at", { ascending: false });
+  let left = qty;
+  let trimmed = 0;
+  let logged = true;
+  for (const row of data ?? []) {
+    if (left <= 1e-9) break;
+    const plan = normalizePlan(row as Record<string, unknown>);
+    const open = (["runner", "master", "scale_out"] as const)
+      .map((key) => ({ key, qty: plan[`${key}_qty` as const], filled: plan[`${key}_order_id` as const] != null }))
+      .filter((t) => !t.filled && t.qty > 0);
+    const patch: Record<string, number> = {};
+    let take = 0;
+    for (const t of open) {
+      const part = Math.min(t.qty, left - take);
+      if (part <= 1e-9) continue;
+      patch[`${t.key}_qty`] = round2(t.qty - part);
+      take += part;
+    }
+    if (take <= 1e-9) continue;
+    patch.qty = round2(plan.qty - take);
+    const { data: claimed } = await ledgerWriter(supabase)
+      .from("protocol_exits")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("id", plan.id)
+      .eq("user_id", userId)
+      .eq("status", "working")
+      .eq("qty", plan.qty)
+      .select("id");
+    if (!claimed || claimed.length === 0) continue; // the plan moved under us; the next pass reads the position as it is
+    left -= take;
+    trimmed += take;
+    const direction: "buy" | "sell" = plan.side === "long" ? "buy" : "sell";
+    const perShare = direction === "buy" ? exitPrice - plan.entry_price : plan.entry_price - exitPrice;
+    const dollars = round2(perShare * take);
+    const { error } = await insertTradeLog(supabase, "paper", {
+      user_id: userId,
+      symbol: plan.symbol.toUpperCase(),
+      asset_class: assetClassOf(plan.symbol),
+      direction,
+      quantity: take,
+      entry_timestamp: plan.created_at,
+      entry_price: plan.entry_price,
+      exit_timestamp: new Date().toISOString(),
+      exit_price: exitPrice,
+      outcome: dollars >= 0 ? "profit" : "loss",
+      profit_loss_dollars: dollars,
+      profit_loss_percent: plan.entry_price === 0 ? null : round2((perShare / plan.entry_price) * 100),
+      exit_condition: "manual",
+      signal_called: describeSimSignal(plan),
+      signal_adherence: "yes",
+      exit_plan_id: plan.id,
+      order_id: plan.entry_order_id,
+    });
+    if (error) {
+      logged = false;
+      console.error(`exit-manager-sim: trade log for part of plan ${plan.id} not written — ${error.message}`);
+    }
+  }
+  return { trimmed, logged };
 }

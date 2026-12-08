@@ -14,7 +14,7 @@ vi.mock("@/lib/data/instrumentReference", () => ({
   getInstrumentReference: () => Promise.resolve(null),
 }));
 
-import { SHADOW_EVALUATIONS_PER_PASS, walkShadowTrade, evaluatePendingShadowSignals } from "@/lib/shadow/evaluate";
+import { SHADOW_EVALUATIONS_PER_PASS, walkShadowTrade, walkShadowProfiles, evaluatePendingShadowSignals } from "@/lib/shadow/evaluate";
 import { resetGannExitCache } from "@/lib/trade/gann-exit-live";
 
 /** Quiet daily history before the signal, so Gann's exit rules have sessions to read. */
@@ -65,6 +65,26 @@ describe("walkShadowTrade (R-032: production's reaction entry and the method's e
     expect(r.outcome).toBe("loss");
     expect(r.rMultiple).toBeCloseTo((96 - 100.4) / 4, 6);
     expect(r.barsHeld).toBe(1);
+  });
+
+  it("walks each exit profile over the same fill: cautious banks TP1 and the MTP while the live exit still runs", () => {
+    const sessionBars = session("2026-08-25", [[101, 101.5, 99.8, 100.2], [100.3, 100.5, 100.0, 100.3], [100.4, 101, 100.2, 100.8]]);
+    const after = Array.from({ length: 3 }, (_, i) => {
+      const p = 104 + i * 4;
+      return bar(new Date(Date.UTC(2026, 7, 26 + i, 5)).toISOString(), p, p + 1, p - 0.5, p + 0.5);
+    });
+    // An older high of 120 keeps the fill out of all-time-high ground.
+    const past = [bar("2026-05-01T05:00:00.000Z", 118, 120, 117, 118), ...history("2026-08-25")];
+    const input = { ...base, sessionBars, sessionComplete: true, dailyBars: [...past, ...after], maxHoldDays: 5, tp1: 102, mtp: 108 };
+    expect(walkShadowTrade(input).outcome).toBe("pending");
+    const profiles = walkShadowProfiles(input);
+    // Half at TP1 102 (fill 100.4) and the rest at the MTP 108, on the plan's 4-point risk.
+    expect(profiles.cautious?.outcome).toBe("win");
+    expect(profiles.cautious?.rMultiple).toBeCloseTo((0.5 * (102 - 100.4) + 0.5 * (108 - 100.4)) / 4, 6);
+    expect(profiles.aggressive).toBeUndefined();
+    // Filled above every earlier high: the live exit decides, so cautious is still open too.
+    const athInput = { ...input, dailyBars: [...history("2026-08-25"), ...after] };
+    expect(walkShadowProfiles(athInput).cautious).toBeUndefined();
   });
 
   it("holds with no fixed target: a run far past any target is still open, then marked out at the limit", () => {

@@ -17,13 +17,14 @@ vi.mock("@/lib/trade/gann-exit-live", () => ({
   readLiveGannExit: (...args: unknown[]) => readLiveGannExit(...args),
   readLiveRebuy: (...args: unknown[]) => readLiveRebuy(...args),
   readLiveBestSinceFill: (...args: unknown[]) => readLiveBestSinceFill(...args),
+  completedDailyBars: vi.fn(async () => ({ bars: [], monthly: [] })),
 }));
 vi.mock("@/lib/automation/stop-out", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/automation/stop-out")>()),
   handleAutomatedStopOut: vi.fn(async () => undefined),
 }));
 
-import { closeSimPlanForSymbol, manageSimulatedExits } from "@/lib/trade/exit-manager-sim";
+import { closeSimPlanForSymbol, manageSimulatedExits, trimSimPlansForSymbol } from "@/lib/trade/exit-manager-sim";
 import { handleAutomatedStopOut } from "@/lib/automation/stop-out";
 
 /** The AMD position from the report: long 3 at 476.08, stop moved up by hand to 618. */
@@ -442,5 +443,145 @@ describe("manageSimulatedExits — the entry order records TP1 and MTP hits (202
     const { client, updates } = stubSupabase(amdPlan({ entry_order_id: "order-1", high_water: 655, scale_out_order_id: "sim_1", scale_out_fill_price: 650 }));
     await manageSimulatedExits(client, "user-1");
     expect(updates.some((u) => "tp1_hit_at" in u)).toBe(false);
+  });
+});
+
+
+describe("manageSimulatedExits — an exit profile reduces in steps (owner, 2026-12-08)", () => {
+  const cautious = {
+    id: "cautious",
+    legs: { scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }], protect: { tp1: 106, mtp: 114 } },
+    steps: [] as unknown[],
+  };
+  const profilePlan = (over: Record<string, unknown> = {}) =>
+    amdPlan({
+      symbol: "ZZZ",
+      qty: 10,
+      entry_price: 100,
+      stop_loss: 96,
+      take_profit_1: 106,
+      master_profit: 114,
+      scale_out_qty: 0,
+      master_qty: 0,
+      runner_qty: 10,
+      high_water: 100,
+      applied_stop: 96,
+      applied_stop_reason: "protocol",
+      exit_profile: cautious,
+      ...over,
+    });
+
+  beforeEach(() => {
+    quotePrice.mockReset();
+    executeFill.mockReset();
+    readLiveRebuy.mockReset().mockResolvedValue(null);
+    readLiveGannExit.mockClear();
+    readLiveBestSinceFill.mockReset().mockResolvedValue(null);
+  });
+
+  it("reduces half at the first zone, keeps the rest in, and locks the entry", async () => {
+    quotePrice.mockResolvedValue(107);
+    const { client, updates } = stubSupabase(profilePlan());
+
+    const run = await manageSimulatedExits(client, "user-1");
+
+    expect(executeFill).toHaveBeenCalledTimes(1);
+    expect(executeFill.mock.calls[0][2]).toMatchObject({ symbol: "ZZZ", side: "sell", qty: 5, price: 106 });
+    const claim = updates.find((u) => u.runner_qty === 5)!;
+    expect(claim).toBeTruthy();
+    expect((claim.exit_profile as { steps: { i: number; qty: number }[] }).steps).toEqual([expect.objectContaining({ i: 0, qty: 5, price: 106 })]);
+    // Entry locked once the first zone is reached: the stop never sits below it.
+    expect(claim.applied_stop as number).toBeGreaterThanOrEqual(100);
+    expect(run.closed).toBe(0);
+    expect(run.notes.some((n) => n.includes("reduced by 5 shares at 106.00"))).toBe(true);
+    expect(JSON.stringify(run.notes)).not.toMatch(/target|take profit/i);
+  });
+
+  it("closes the rest at the MTP and logs the blend of both steps over the whole position", async () => {
+    quotePrice.mockResolvedValue(114.5);
+    const { client, inserts } = stubSupabase(
+      profilePlan({
+        runner_qty: 5,
+        high_water: 108,
+        applied_stop: 100,
+        exit_profile: { ...cautious, steps: [{ i: 0, qty: 5, price: 106, at: "t" }] },
+      }),
+    );
+
+    const run = await manageSimulatedExits(client, "user-1");
+
+    expect(run.closed).toBe(1);
+    expect(executeFill).toHaveBeenCalledTimes(1);
+    expect(executeFill.mock.calls[0][2]).toMatchObject({ qty: 5, price: 114 });
+    const log = inserts.find((i) => i.table === "trade_logs")?.row as Record<string, unknown>;
+    expect(log).toMatchObject({ quantity: 10, exit_condition: "master_target" });
+    expect(log.exit_price as number).toBeCloseTo(110, 6);
+  });
+
+  it("a stop-out after the reduction sells only the shares still held", async () => {
+    quotePrice.mockResolvedValue(99);
+    const { client } = stubSupabase(
+      profilePlan({
+        runner_qty: 5,
+        high_water: 108,
+        applied_stop: 100,
+        exit_profile: { ...cautious, steps: [{ i: 0, qty: 5, price: 106, at: "t" }] },
+      }),
+    );
+
+    await manageSimulatedExits(client, "user-1");
+
+    expect(executeFill).toHaveBeenCalledTimes(1);
+    expect(executeFill.mock.calls[0][2]).toMatchObject({ qty: 5, price: 99 });
+  });
+});
+
+describe("trimSimPlansForSymbol — part of a managed position sold by hand", () => {
+  function trimStub(plans: Record<string, unknown>[]) {
+    const updates: Record<string, unknown>[] = [];
+    const inserts: Record<string, unknown>[] = [];
+    const from = (table: string) => {
+      let mode: "select" | "update" = "select";
+      const q: Record<string, unknown> = {};
+      const self = () => q;
+      Object.assign(q, {
+        select: (cols?: string) => (cols === "id" ? Promise.resolve({ data: [{ id: "x" }], error: null }) : q),
+        eq: self,
+        is: self,
+        order: () => Promise.resolve({ data: plans, error: null }),
+        update: (patch: Record<string, unknown>) => {
+          mode = "update";
+          if (table === "protocol_exits") updates.push(patch);
+          return q;
+        },
+        insert: (row: Record<string, unknown>) => {
+          inserts.push(row);
+          return Promise.resolve({ error: null });
+        },
+      });
+      void mode;
+      return q;
+    };
+    return { client: { from } as never, updates, inserts };
+  }
+
+  it("takes the shares from the runner first, then the master, and logs the part as a manual trade", async () => {
+    const { client, updates, inserts } = trimStub([amdPlan({ qty: 10, scale_out_qty: 4, master_qty: 3, runner_qty: 3 })]);
+    const r = await trimSimPlansForSymbol(client, "u1", "AMD", 5, 500);
+    expect(r).toEqual({ trimmed: 5, logged: true });
+    expect(updates[0]).toMatchObject({ runner_qty: 0, master_qty: 1, qty: 5 });
+    expect(updates[0]).not.toHaveProperty("scale_out_qty");
+    expect(inserts[0]).toMatchObject({ quantity: 5, exit_price: 500, exit_condition: "manual", profit_loss_dollars: 119.6 });
+  });
+
+  it("spreads a part across two lots, newest plan first", async () => {
+    const { client, updates } = trimStub([
+      amdPlan({ id: "new", qty: 2, scale_out_qty: 1, master_qty: 1, runner_qty: 0 }),
+      amdPlan({ id: "old", qty: 8, scale_out_qty: 4, master_qty: 2, runner_qty: 2 }),
+    ]);
+    const r = await trimSimPlansForSymbol(client, "u1", "AMD", 3, 500);
+    expect(r.trimmed).toBe(3);
+    expect(updates[0]).toMatchObject({ master_qty: 0, scale_out_qty: 0, qty: 0 });
+    expect(updates[1]).toMatchObject({ runner_qty: 1, qty: 7 });
   });
 });

@@ -26,6 +26,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getUserTier, type PlatformTier } from "@/lib/tiers";
+import type { ExitProfileId } from "@/lib/trade/exit-profiles";
 import type { StrategyModeId } from "@/lib/strategies/types";
 import { MAX_CORRELATED_RISK_GROUPS } from "@/lib/risk/config";
 
@@ -148,6 +149,17 @@ export type EntitlementPolicy = {
    */
   optionsPlanMode: "strict" | "same_day_paper" | "same_day_live";
   /**
+   * The exit profiles this tier may use (`lib/trade/exit-profiles.ts`) and
+   * the one it starts on (owner, 2026-12-08): cautious and risk-averse
+   * members, and Novice and Pro, start on cautious; Expert and Wall Street on
+   * aggressive; small accounts and anyone after the "goldilocks zone" may
+   * pick goldilocks ("Balanced") on any tier, and the stepped exit (TP1, TP2,
+   * MTP) is an option on every tier (owner, 2026-12-08 12:29 PM ET, restoring
+   * the night's settings as the defaults). Shadow only while
+   * `EXIT_PROFILES_LIVE` is false: nothing manages a position by it yet.
+   */
+  exitProfiles: { default: ExitProfileId; allowed: readonly ExitProfileId[] };
+  /**
    * Distinct correlated risk groups an account may hold open at once
    * (`lib/risk/position-limits.ts`), or `"unlimited"` for no cap. The spec
    * pack's one-group rule is stated for a Novice account at low equity ("at
@@ -210,6 +222,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     allowedStrategyModes: [],
     customScriptAuthoringEnabled: false,
     optionsPlanMode: "strict",
+    exitProfiles: { default: "cautious", allowed: ["cautious", "goldilocks", "stepped"] },
     maxCorrelatedRiskGroups: MAX_CORRELATED_RISK_GROUPS,
     percentRiskCeilings: true,
     maxActiveWatchMonitors: 15,
@@ -239,6 +252,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     allowedStrategyModes: ["macdMomentum", "rsiReversal", "maCrossover", "vwap"],
     customScriptAuthoringEnabled: false,
     optionsPlanMode: "same_day_paper",
+    exitProfiles: { default: "cautious", allowed: ["cautious", "goldilocks", "stepped"] },
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
     maxActiveWatchMonitors: 50,
@@ -268,6 +282,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     allowedStrategyModes: "all",
     customScriptAuthoringEnabled: false,
     optionsPlanMode: "same_day_live",
+    exitProfiles: { default: "aggressive", allowed: ["cautious", "goldilocks", "aggressive", "stepped"] },
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
     maxActiveWatchMonitors: 150,
@@ -297,6 +312,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     allowedStrategyModes: "all",
     customScriptAuthoringEnabled: true,
     optionsPlanMode: "same_day_live",
+    exitProfiles: { default: "aggressive", allowed: ["cautious", "goldilocks", "aggressive", "stepped"] },
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
     maxActiveWatchMonitors: "unlimited",
@@ -327,4 +343,14 @@ export async function getUserEntitlementPolicy(
 ): Promise<EntitlementPolicy> {
   const tier = await getUserTier(supabase, userId);
   return getEntitlementPolicy(tier);
+}
+
+/**
+ * The exit profile a member's trades are measured under: their own pick when
+ * the tier allows it, else the tier's default. Server-only, like the rest of
+ * this module; the tier is resolved, never client-supplied.
+ */
+export function exitProfileFor(tier: PlatformTier, chosen?: string | null): ExitProfileId {
+  const { default: fallback, allowed } = getEntitlementPolicy(tier).exitProfiles;
+  return chosen && (allowed as readonly string[]).includes(chosen) ? (chosen as ExitProfileId) : fallback;
 }

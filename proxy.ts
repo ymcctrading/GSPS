@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { checkRateLimit, checkSharedRateLimit } from "@/lib/rate-limit";
 import { RATE_LIMITS, SHARED_BUCKETS, rateLimitBucket } from "@/lib/rate-limit-policy";
+import { bearerToken } from "@/lib/api/tokenFormat";
 import { isCronAuthorized } from "@/lib/cron-auth";
 import { isPrefetchRequest, PRACTICE_WRITE_REFUSAL, practiceTierOfUser, practiceWriteRefused } from "@/lib/demo/practice";
 
@@ -82,7 +83,15 @@ export async function proxy(request: NextRequest) {
     // skipped for a missing session.
     // A practice account is shared, so each visitor on it draws their own
     // budget rather than one budget for everyone viewing that tier.
-    const who = practice ? `${user!.id}:ip:${clientIp(request)}` : (user?.id ?? `ip:${clientIp(request)}`);
+    // A read-only API call (/api/v1) has no session: its budget is its token's
+    // public id, so each token draws its own and one caller can't spend
+    // another's by sharing an address.
+    const apiToken = path.startsWith("/api/v1/") ? bearerToken(request.headers.get("authorization")) : null;
+    const who = apiToken
+      ? `token:${apiToken.tokenId}`
+      : practice
+        ? `${user!.id}:ip:${clientIp(request)}`
+        : (user?.id ?? `ip:${clientIp(request)}`);
     const key = `${bucket}:${who}`;
     const result = SHARED_BUCKETS.has(bucket)
       ? await checkSharedRateLimit(key, limit, API_WINDOW_MS)
