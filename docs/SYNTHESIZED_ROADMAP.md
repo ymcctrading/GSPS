@@ -390,15 +390,15 @@ Cloud Run workflows stay in place as fallbacks.
 
 | # | Item | Status 2026-12-08 | Next |
 |---|---|---|---|
-| 1 | Prove the edge | Walk-forward, stress windows, regime splits and Monte Carlo are built (`lib/backtest/robustness.ts`, `monteCarlo.ts`). No six-year run exists on the current `STRATEGY_VERSION` (2026-11-11-two-sided-doubt); the last is 2026-10-29's. That run started 2026-12-08 in the "Finish the free roadmap work" thread (local, no Actions minutes). The bar-shuffle permutation test is PR #698 (queued); the indicator-combination test runs in the "Synthesize autonomous Claude trader posts" thread | Report to the owner, without a verdict (Part 0, item 5), framed by item 7: how early, how much of the move, exits against heavy selling, profit by day, week and month; then cutoffs by score band, Monte Carlo, walk-forward and regime splits |
-| 2 | Markets beyond US equities | Crypto (12 pairs) and the commodity and currency funds are built (#454); one instrument spec (`lib/instruments/spec.ts`). A forex practice-account client exists (`lib/data/oanda.ts`) but is not wired, and needs a free practice account the owner opens. Futures data and a futures broker cost money (Part 6) | Free design and wiring only, after item 1 (rule 15) |
+| 1 | Prove the edge | Walk-forward, stress windows, regime splits and Monte Carlo are built (`lib/backtest/robustness.ts`, `monteCarlo.ts`). No six-year run exists on the current `STRATEGY_VERSION` (2026-11-11-two-sided-doubt); the last is 2026-10-29's. That run started 2026-12-08 in the "Finish the free roadmap work" thread (local, no Actions minutes). The bar-shuffle permutation test is PR #698 (open, in review); the indicator-combination test runs in the "Synthesize autonomous Claude trader posts" thread | Report to the owner, without a verdict (Part 0, item 5), framed by item 7: how early, how much of the move, exits against heavy selling, profit by day, week and month; then cutoffs by score band, Monte Carlo, walk-forward and regime splits |
+| 2 | Markets beyond US equities | Crypto (12 pairs) and the commodity and currency funds are built (#454); one instrument spec (`lib/instruments/spec.ts`). A forex practice-account client exists (`lib/data/oanda.ts`), reachable only through `/api/forex`; it is not wired to the instrument spec or the scan, and needs a free practice account the owner opens. Futures data and a futures broker cost money (Part 6) | Free design and wiring only, after item 1 (rule 15) |
 | 3 | Advanced orders | Done 2026-10-22 | Live pyramid adds wait for the proving period |
 | 4 | Risk dashboard | Done 2026-10-21 | |
 | 5 | Performance replay UI | Done 2026-10-22 | |
 | 6 | Expanded indicator library | Done 2026-10-23 | |
 | 7 | Scale safely | Done 2026-10-29; the scan fan-out now runs on demand (migration 0158, PR #703, in review) | |
 | 8 | Track M | Time-window mechanism and the dated-forecast record built; review rows in the 342-rule map still open | Finish the open rows (this thread, after item 1) |
-| 9 | Premarket gap notice (new, owner 2026-12-07) | Built on a branch: before the open, a push and bell notice when the premarket price is already through a watched plan's entry or stop, on the 7:30, 8:06 and 8:50 AM runs, through the freshness check | Code review, then the release train |
+| 9 | Premarket gap notice (new, owner 2026-12-07) | PR #706: before the open, a push and bell notice when the premarket price is already through a watched plan's entry or stop, on the 7:30, 8:06 and 8:50 AM runs, through the freshness check | Code review, then the release train |
 
 Built out of phase since 2026-10-30 and recorded here so nothing is counted
 twice: trade cards scored on held-out records and the setup brief (#644 to
@@ -430,6 +430,14 @@ trail (#668, Q4).
 | API and webhooks | Not started |
 | Performance work | Not started beyond Q2 item 7 |
 
+**Open-trade alerts (owner, 2026-12-07):** a member is told when an open
+trade nears its stop, TP1, TP2 or the MTP. Not built on 2026-12-08: the entry
+order records the first touch of TP1, the MTP and the stop
+(`lib/trade/target-hits.ts`), and nothing is sent. Scale-out exits at TP1, TP2
+and the MTP with a trailing stop (the owner's choice, 2026-12-07) are built by
+the "Unlock autonomous live trading on Alpaca" thread; this thread builds the
+alerts and the replay comparison of the old and new exit rules.
+
 **Backlog items the owner named (2026-12-07):** search and filtering, the
 expanded glossary, short-side Guided Mode, and developer and user docs.
 
@@ -439,8 +447,9 @@ or a small set, reviewed and shipped on the release train.
 
 1. **Prove the edge on the current version** (Q2 item 1): results to the owner,
    no verdict.
-2. **Premarket gap notice** (Q2 item 9): serves the goal directly, a member
-   learns before the open that a plan's trigger is already behind the price.
+2. **Premarket gap notice** (Q2 item 9) and **open-trade alerts** near the
+   stop, TP1, TP2 and the MTP: both serve the goal directly, the member is
+   told when to act on the plan's levels.
 3. **Track M: the open review rows** (Q2 item 8): the method one for one.
 4. **Track M: the forecasting model** (Part 0, item 3): one model joining the
    cycle literature and the method's planetary, time-cycle, anniversary and
