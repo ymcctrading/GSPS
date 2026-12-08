@@ -41,4 +41,19 @@ describe("rateLimitBucket", () => {
     expect(rateLimitBucket("/api/scan-criteria", "GET")).toBe("api");
     expect(rateLimitBucket("/api/scan-history", "GET")).toBe("api");
   });
+
+  it("puts token writes on the credential budget, webhook writes on the outbound one, and API reads on api", () => {
+    expect(rateLimitBucket("/api/settings/api-tokens", "POST")).toBe("credential");
+    expect(rateLimitBucket("/api/settings/api-tokens/abc", "DELETE")).toBe("credential");
+    expect(rateLimitBucket("/api/settings/api-tokens", "GET")).toBe("api");
+    expect(rateLimitBucket("/api/settings/webhooks", "POST")).toBe("outbound");
+    expect(rateLimitBucket("/api/settings/webhooks/abc/test", "POST")).toBe("outbound");
+    expect(rateLimitBucket("/api/settings/webhooks", "GET")).toBe("api");
+    expect(rateLimitBucket("/api/v1/plans", "GET")).toBe("api");
+  });
+
+  it("puts team invite redemption on the credential budget", () => {
+    expect(rateLimitBucket("/api/teams/join", "POST")).toBe("credential");
+    expect(rateLimitBucket("/api/teams", "GET")).toBe("api");
+  });
 });

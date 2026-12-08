@@ -20,6 +20,7 @@ import {
 import { GuidedCapsForm } from "@/components/guided/guided-caps-form";
 import { AccountSettings } from "@/components/settings/account-settings";
 import { NotificationSettings } from "@/components/settings/notification-settings";
+import { ApiAccessSettings } from "@/components/settings/api-access-settings";
 import { BillingSettings } from "@/components/settings/billing-settings";
 import { ReferralSettings } from "@/components/settings/referral-settings";
 import { PromotionSettings } from "@/components/settings/promotion-settings";
@@ -33,7 +34,7 @@ import { ThemeSettings } from "@/components/settings/theme-settings";
 import { DashboardSectionsSettings } from "@/components/settings/dashboard-sections-settings";
 import { StartTourButton } from "@/components/onboarding/tour-provider";
 import Link from "next/link";
-import { Link2, Landmark, Compass, BookOpen } from "lucide-react";
+import { Link2, Landmark, Compass, BookOpen, Users } from "lucide-react";
 
 interface SnapAccounts {
   enabled: boolean;
@@ -189,6 +190,22 @@ export default function SettingsPage() {
       </Card>
 
       <NotificationSettings />
+
+      <ApiAccessSettings />
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-accent" /> Teams
+          </CardTitle>
+          <CardDescription>Share a watchlist and trade plans with people you trade alongside.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Link href="/settings/team" className="text-sm font-medium text-accent hover:underline">
+            Open teams
+          </Link>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
