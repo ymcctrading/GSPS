@@ -33,7 +33,7 @@ import { ThemeSettings } from "@/components/settings/theme-settings";
 import { DashboardSectionsSettings } from "@/components/settings/dashboard-sections-settings";
 import { StartTourButton } from "@/components/onboarding/tour-provider";
 import Link from "next/link";
-import { Link2, Landmark, Compass, BookOpen } from "lucide-react";
+import { Link2, Landmark, Compass, BookOpen, Users } from "lucide-react";
 
 interface SnapAccounts {
   enabled: boolean;
@@ -189,6 +189,20 @@ export default function SettingsPage() {
       </Card>
 
       <NotificationSettings />
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-accent" /> Teams
+          </CardTitle>
+          <CardDescription>Share a watchlist and trade plans with people you trade alongside.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Link href="/settings/team" className="text-sm font-medium text-accent hover:underline">
+            Open teams
+          </Link>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

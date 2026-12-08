@@ -424,7 +424,7 @@ trail (#668, Q4).
 
 | Item | Status 2026-12-08 |
 |---|---|
-| Teams and roles | Not started |
+| Teams and roles | First part built 2026-12-08 (migration 0163, `docs/TEAMS.md`): teams with viewer, trader and admin roles, invite codes, a shared watchlist and shared plans. No one trades another member's account; that needs a human sign-off |
 | Compliance ledger | Order audit trail CSV built (#668). The canonical decision record is designed (`docs/CANONICAL_DECISION_RECORD_DESIGN.md`), not built. Tax reporting not started |
 | Automated trading live | A human sign-off after the proving period; never a session's decision |
 | API and webhooks | Not started |

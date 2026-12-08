@@ -41,4 +41,8 @@ describe("rateLimitBucket", () => {
     expect(rateLimitBucket("/api/scan-criteria", "GET")).toBe("api");
     expect(rateLimitBucket("/api/scan-history", "GET")).toBe("api");
   });
+  it("puts team invite redemption on the credential budget", () => {
+    expect(rateLimitBucket("/api/teams/join", "POST")).toBe("credential");
+    expect(rateLimitBucket("/api/teams", "GET")).toBe("api");
+  });
 });

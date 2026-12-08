@@ -56,6 +56,8 @@ const CREDENTIAL_PREFIXES = [
   "/api/auth/account-status",
   // Signs a browser into a practice account (lib/demo/practice.ts).
   "/api/demo/open",
+  // Redeeming a team invite code: guessing codes is credential abuse.
+  "/api/teams/join",
 ];
 
 const SCAN_PREFIXES = [
