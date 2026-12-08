@@ -240,6 +240,9 @@ const GROUPS: { heading: string; terms: Term[] }[] = [
   },
 ];
 
+/** Every glossary entry, term and plain-word meaning, for the header search. */
+export const GLOSSARY_ENTRIES: readonly Term[] = GROUPS.flatMap((g) => g.terms);
+
 /** Every term the glossary defines, for callers that want to validate a link. */
 export const GLOSSARY_TERMS: ReadonlySet<string> = new Set(
   GROUPS.flatMap((g) => g.terms.map((t) => t.term)),
