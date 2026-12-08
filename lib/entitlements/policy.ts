@@ -134,6 +134,20 @@ export type EntitlementPolicy = {
    */
   customScriptAuthoringEnabled: boolean;
   /**
+   * How the options plan trades for this tier (owner, 2026-12-08). It reads
+   * the book's own rules for when to buy and for how long a contract runs
+   * (`lib/brokers/option-plan.ts`):
+   * - `strict`: Novice. Only a near-the-money contract of about 30 days that
+   *   fits the cash; no same-day contract.
+   * - `same_day_paper`: Pro. The same rules, and a same-day contract only on
+   *   paper, as practice.
+   * - `same_day_live`: Expert and Wall Street. A same-day contract may be
+   *   placed live where a live options account is connected.
+   * The owner's own accounts run the cheap-contract plan during the growth
+   * test (`lib/auth/owner.ts`), which this field does not change.
+   */
+  optionsPlanMode: "strict" | "same_day_paper" | "same_day_live";
+  /**
    * Distinct correlated risk groups an account may hold open at once
    * (`lib/risk/position-limits.ts`), or `"unlimited"` for no cap. The spec
    * pack's one-group rule is stated for a Novice account at low equity ("at
@@ -195,6 +209,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exactScoreDisplayEnabled: false,
     allowedStrategyModes: [],
     customScriptAuthoringEnabled: false,
+    optionsPlanMode: "strict",
     maxCorrelatedRiskGroups: MAX_CORRELATED_RISK_GROUPS,
     percentRiskCeilings: true,
     maxActiveWatchMonitors: 15,
@@ -223,6 +238,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exactScoreDisplayEnabled: false,
     allowedStrategyModes: ["macdMomentum", "rsiReversal", "maCrossover", "vwap"],
     customScriptAuthoringEnabled: false,
+    optionsPlanMode: "same_day_paper",
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
     maxActiveWatchMonitors: 50,
@@ -251,6 +267,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exactScoreDisplayEnabled: true,
     allowedStrategyModes: "all",
     customScriptAuthoringEnabled: false,
+    optionsPlanMode: "same_day_live",
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
     maxActiveWatchMonitors: 150,
@@ -279,6 +296,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exactScoreDisplayEnabled: true,
     allowedStrategyModes: "all",
     customScriptAuthoringEnabled: true,
+    optionsPlanMode: "same_day_live",
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
     maxActiveWatchMonitors: "unlimited",
