@@ -1,0 +1,221 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+const isOwnerUserId = vi.fn();
+const quotePrice = vi.fn();
+const quoteOptionPrice = vi.fn();
+const getOpenPosition = vi.fn();
+const confirmEntry = vi.fn();
+const placeSimulatedOrder = vi.fn();
+const closePaperPosition = vi.fn();
+const pickOptionContract = vi.fn();
+const getTradePlan = vi.fn();
+
+vi.mock("@/lib/auth/owner-id", () => ({ isOwnerUserId: (...a: unknown[]) => isOwnerUserId(...a) }));
+vi.mock("@/lib/brokers/simulator", () => ({
+  quotePrice: (...a: unknown[]) => quotePrice(...a),
+  quoteOptionPrice: (...a: unknown[]) => quoteOptionPrice(...a),
+  getOpenPosition: (...a: unknown[]) => getOpenPosition(...a),
+}));
+vi.mock("@/lib/trade/place-order", () => ({
+  confirmEntry: (...a: unknown[]) => confirmEntry(...a),
+  placeSimulatedOrder: (...a: unknown[]) => placeSimulatedOrder(...a),
+}));
+vi.mock("@/lib/trade/close-position", () => ({ closePaperPosition: (...a: unknown[]) => closePaperPosition(...a) }));
+vi.mock("@/lib/trade/option-pick", () => ({ pickOptionContract: (...a: unknown[]) => pickOptionContract(...a) }));
+vi.mock("@/lib/lifecycle/store", () => ({ getTradePlan: (...a: unknown[]) => getTradePlan(...a) }));
+vi.mock("@/lib/trade/kill-switch", () => ({ tradingDisabled: () => false }));
+vi.mock("@/lib/supabase/ledger", () => ({ ledgerWriter: (c: unknown) => c }));
+
+import { openSimOptions, watchSimOptions } from "@/lib/trade/sim-option-trader";
+
+/** A recording stand-in for the query builder: `rows` answer selects by table; updates and inserts are kept. */
+function stub(tables: Record<string, Record<string, unknown>[]>) {
+  const updates: { table: string; patch: Record<string, unknown> }[] = [];
+  const inserts: { table: string; row: Record<string, unknown> }[] = [];
+  const from = (table: string) => {
+    let mode: "select" | "update" = "select";
+    const q: Record<string, unknown> = {};
+    const self = () => q;
+    Object.assign(q, {
+      select: self,
+      eq: self,
+      in: self,
+      update: (patch: Record<string, unknown>) => {
+        mode = "update";
+        updates.push({ table, patch });
+        return q;
+      },
+      insert: (row: Record<string, unknown>) => {
+        inserts.push({ table, row });
+        return Promise.resolve({ error: null });
+      },
+      then: (resolve: (v: unknown) => unknown) => resolve({ data: mode === "select" ? (tables[table] ?? []) : null, error: null }),
+    });
+    return q;
+  };
+  return { client: { from } as unknown as SupabaseClient, updates, inserts };
+}
+
+// Tuesday 2026-12-08, 11:00 AM New York (16:00 UTC): market open, a Monday-to-Thursday entry day.
+const TUE_11AM = Date.parse("2026-12-08T16:00:00Z");
+// Friday 2026-12-11, 3:30 PM New York (20:30 UTC): inside the last 55 minutes.
+const FRI_330PM = Date.parse("2026-12-11T20:30:00Z");
+
+const row = (o: Record<string, unknown> = {}) => ({
+  id: "x1",
+  symbol: "AAPL261218C00200000",
+  underlying: "AAPL",
+  qty: 1,
+  entry_premium: 2,
+  stock_side: "long",
+  stock_stop: 190,
+  stock_tp1: 215,
+  take_profit_gain: 1,
+  armed: false,
+  plan_id: "p1",
+  ...o,
+});
+
+beforeEach(() => {
+  for (const f of [isOwnerUserId, quotePrice, quoteOptionPrice, getOpenPosition, confirmEntry, placeSimulatedOrder, closePaperPosition, pickOptionContract, getTradePlan]) f.mockReset();
+  isOwnerUserId.mockResolvedValue(true);
+  getOpenPosition.mockResolvedValue({ avg_entry_price: 2 });
+  quotePrice.mockResolvedValue(200);
+  closePaperPosition.mockResolvedValue({ ok: true, order: { filled_avg_price: 4 } });
+});
+
+describe("watchSimOptions", () => {
+  it("does nothing for anyone but the owner", async () => {
+    isOwnerUserId.mockResolvedValue(false);
+    const { client, updates } = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(client, "u1", TUE_11AM);
+    expect(closePaperPosition).not.toHaveBeenCalled();
+    expect(updates).toHaveLength(0);
+  });
+
+  it("sells at double and records why", async () => {
+    quoteOptionPrice.mockResolvedValue(4);
+    const { client, updates } = stub({ sim_option_exits: [row()] });
+    const r = await watchSimOptions(client, "u1", TUE_11AM);
+    expect(r.closed).toHaveLength(1);
+    expect(updates[0].patch).toMatchObject({ status: "closed", close_reason: "Reached its profit target.", exit_premium: 4 });
+  });
+
+  it("cuts at half its cost", async () => {
+    quoteOptionPrice.mockResolvedValue(1);
+    const { client, updates } = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(client, "u1", TUE_11AM);
+    expect(updates[0].patch).toMatchObject({ status: "closed", close_reason: "Worth half its cost." });
+  });
+
+  it("arms at +50% and then sells back at its cost", async () => {
+    quoteOptionPrice.mockResolvedValue(3);
+    let s = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(s.client, "u1", TUE_11AM);
+    expect(s.updates[0].patch).toMatchObject({ armed: true });
+    expect(closePaperPosition).not.toHaveBeenCalled();
+    quoteOptionPrice.mockResolvedValue(2);
+    s = stub({ sim_option_exits: [row({ armed: true })] });
+    await watchSimOptions(s.client, "u1", TUE_11AM);
+    expect(s.updates[0].patch).toMatchObject({ close_reason: "Back to its cost after a 50% gain." });
+  });
+
+  it("sells when the stock breaks the plan's stop, and when it reaches TP1", async () => {
+    quoteOptionPrice.mockResolvedValue(2.2);
+    quotePrice.mockResolvedValue(189);
+    let s = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(s.client, "u1", TUE_11AM);
+    expect(s.updates[0].patch).toMatchObject({ close_reason: "The stock broke the plan's stop." });
+    quotePrice.mockResolvedValue(216);
+    s = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(s.client, "u1", TUE_11AM);
+    expect(s.updates[0].patch).toMatchObject({ close_reason: "The stock reached the plan's first level." });
+  });
+
+  it("holds, and says why, when nothing fires", async () => {
+    quoteOptionPrice.mockResolvedValue(2.4);
+    const { client, updates } = stub({ sim_option_exits: [row()] });
+    const r = await watchSimOptions(client, "u1", TUE_11AM);
+    expect(closePaperPosition).not.toHaveBeenCalled();
+    expect(r.held[0]).toContain("Holding");
+    expect(updates[0].patch.held_reason).toBeTruthy();
+  });
+
+  it("closes out in the last 55 minutes of a Friday", async () => {
+    quoteOptionPrice.mockResolvedValue(2.4);
+    const { client, updates } = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(client, "u1", FRI_330PM);
+    expect(updates[0].patch).toMatchObject({ close_reason: "Closing out before the Friday bell." });
+  });
+
+  it("ends the watch when the contract was closed by hand", async () => {
+    getOpenPosition.mockResolvedValue(null);
+    const { client, updates } = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(client, "u1", TUE_11AM);
+    expect(updates[0].patch).toMatchObject({ status: "closed", close_reason: "Closed by hand." });
+    expect(closePaperPosition).not.toHaveBeenCalled();
+  });
+});
+
+const plan = { plan_id: "p9", instrument: "NVDA", direction: "bullish" as const, entry_trigger: 500, invalidation: 480 };
+const scores = (n: number) => new Map([["NVDA:bullish", n]]);
+
+describe("openSimOptions", () => {
+  beforeEach(() => {
+    confirmEntry.mockResolvedValue({ refusal: null, atMarket: true });
+    getTradePlan.mockResolvedValue({ coordinates: { takeProfit1: 540 } });
+    pickOptionContract.mockResolvedValue({ pick: { symbol: "NVDA261218C00520000", expiration: "2026-12-18", strike: 520, ask: 3, qty: 1, limitPrice: 3 }, delta: 0.3 });
+    placeSimulatedOrder.mockResolvedValue({ status: 200, body: {} });
+  });
+
+  it("buys a call on a confirmed Execute setup and writes its exit row", async () => {
+    const { client, inserts } = stub({ sim_option_exits: [] });
+    const r = await openSimOptions(client, "u1", [plan], scores(8), TUE_11AM);
+    expect(r.opened).toEqual(["NVDA261218C00520000"]);
+    expect(pickOptionContract.mock.calls[0][0]).toMatchObject({ type: "call", tp1: 540 });
+    expect(placeSimulatedOrder.mock.calls[0][2]).toMatchObject({ assetClass: "option", side: "buy", qty: 1, mode: "paper" });
+    expect(inserts[0].row).toMatchObject({ plan_id: "p9", option_type: "call", stock_side: "long", stock_stop: 480, stock_tp1: 540 });
+  });
+
+  it("buys a put for a bearish plan", async () => {
+    const bear = { ...plan, direction: "bearish" as const, invalidation: 520 };
+    const { client, inserts } = stub({ sim_option_exits: [] });
+    await openSimOptions(client, "u1", [bear], new Map([["NVDA:bearish", 8]]), TUE_11AM);
+    expect(pickOptionContract.mock.calls[0][0]).toMatchObject({ type: "put" });
+    expect(inserts[0].row).toMatchObject({ option_type: "put", stock_side: "short" });
+  });
+
+  it("passes on a setup under Execute grade, and for a non-owner", async () => {
+    let s = stub({ sim_option_exits: [] });
+    await openSimOptions(s.client, "u1", [plan], scores(6), TUE_11AM);
+    expect(pickOptionContract).not.toHaveBeenCalled();
+    isOwnerUserId.mockResolvedValue(false);
+    s = stub({ sim_option_exits: [] });
+    await openSimOptions(s.client, "u1", [plan], scores(9), TUE_11AM);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("waits for the entry to confirm", async () => {
+    confirmEntry.mockResolvedValue({ refusal: { status: 409, body: { error: "Waiting for the reaction." } }, atMarket: false });
+    const { client } = stub({ sim_option_exits: [] });
+    const r = await openSimOptions(client, "u1", [plan], scores(8), TUE_11AM);
+    expect(r.held[0]).toContain("Waiting for the reaction");
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("never buys the same plan twice", async () => {
+    const { client } = stub({ sim_option_exits: [{ plan_id: "p9" }] });
+    await openSimOptions(client, "u1", [plan], scores(8), TUE_11AM);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("holds on Fridays and when two are already open", async () => {
+    let s = stub({ sim_option_exits: [] });
+    expect((await openSimOptions(s.client, "u1", [plan], scores(8), FRI_330PM)).held[0]).toContain("Monday to Thursday");
+    s = stub({ sim_option_exits: [{ plan_id: "a" }, { plan_id: "b" }] });
+    const r = await openSimOptions(s.client, "u1", [plan], scores(8), TUE_11AM);
+    expect(r.held[0]).toContain("already open");
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+});

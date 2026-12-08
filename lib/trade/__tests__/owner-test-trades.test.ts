@@ -8,8 +8,7 @@ vi.mock("@/lib/brokers/simulator", () => ({
   quotePrice: (...a: unknown[]) => quotePrice(...a),
   assetClassOf: (s: string) => (s.includes("/") ? "crypto" : "us_equity"),
 }));
-vi.mock("@/lib/brokers/alpaca", () => ({ envCreds: () => null, listOptionContracts: vi.fn() }));
-vi.mock("@/lib/data/alpaca", () => ({ fetchOptionSnapshots: vi.fn() }));
+vi.mock("@/lib/trade/option-pick", () => ({ pickOptionContract: async () => ({ reason: "no keys" }) }));
 
 import { placeOwnerTestTrade } from "@/lib/trade/owner-test-trades";
 

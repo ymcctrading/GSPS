@@ -15,9 +15,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assetClassOf, quotePrice } from "@/lib/brokers/simulator";
-import { envCreds, listOptionContracts } from "@/lib/brokers/alpaca";
-import { fetchOptionSnapshots } from "@/lib/data/alpaca";
-import { chooseLiveContract, type ChainSnapshot } from "@/lib/brokers/live-options";
+import { pickOptionContract } from "@/lib/trade/option-pick";
 import { isFundMarket } from "@/lib/market/otherMarkets";
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 
@@ -136,45 +134,16 @@ async function placeSharesOrCoinTest(supabase: SupabaseClient, userId: string, m
 }
 
 async function placeOptionTest(supabase: SupabaseClient, userId: string, setups: ScanRow[]): Promise<TestTradeResult> {
-  const creds = envCreds("paper");
-  if (!creds) return { market: "option", symbol: null, placed: false, message: "Options need the paper broker keys, which are not set here." };
-  const today = new Date().toISOString().slice(0, 10);
-  const last = new Date(Date.now() + 45 * 86_400_000).toISOString().slice(0, 10);
   const reasons: string[] = [];
   for (const row of setups.slice(0, 6)) {
     const price = await quotePrice(row.symbol, "us_equity");
     if (price == null || !(price > 0)) continue;
-    let contracts;
-    try {
-      contracts = await listOptionContracts(creds, { underlying: row.symbol, price, pct: 0.15, type: "call", expirationBefore: last });
-    } catch (e) {
-      reasons.push(`${row.symbol}: ${e instanceof Error ? e.message : String(e)}`);
+    const got = await pickOptionContract({ underlying: row.symbol, type: "call", price, tp1: row.take_profit_1, budget: TEST_OPTION_BUDGET });
+    if ("reason" in got) {
+      reasons.push(`${row.symbol}: ${got.reason}`);
       continue;
     }
-    const symbols = contracts.map((c) => c.symbol).slice(0, 300);
-    if (symbols.length === 0) {
-      reasons.push(`${row.symbol}: no listed calls near the price`);
-      continue;
-    }
-    const snaps: Record<string, ChainSnapshot> = {};
-    for (let i = 0; i < symbols.length; i += 100) {
-      Object.assign(snaps, await fetchOptionSnapshots({ symbols: symbols.slice(i, i + 100) }));
-    }
-    const pick = chooseLiveContract(snaps, {
-      underlying: row.symbol,
-      type: "call",
-      underlyingPrice: price,
-      budget: TEST_OPTION_BUDGET,
-      today,
-      maxSpreadFrac: 0.2,
-      minDelta: 0.24,
-      strikeTarget: row.take_profit_1,
-    });
-    if ("reason" in pick) {
-      reasons.push(`${row.symbol}: ${pick.reason}`);
-      continue;
-    }
-    const cont = contracts.find((c) => c.symbol === pick.symbol);
+    const { pick, delta } = got;
     const input: OrderInput = {
       symbol: pick.symbol,
       assetClass: "option",
@@ -190,10 +159,9 @@ async function placeOptionTest(supabase: SupabaseClient, userId: string, setups:
         expiration: pick.expiration,
         premium: pick.ask,
         contractCost: round(pick.ask * 100, 2),
-        delta: (snaps[pick.symbol] as ChainSnapshot | undefined)?.greeks?.delta ?? null,
+        delta,
       },
     };
-    void cont;
     const placed = await placeSimulatedOrder(supabase, userId, input);
     const ok = placed.status >= 200 && placed.status < 300;
     return {
