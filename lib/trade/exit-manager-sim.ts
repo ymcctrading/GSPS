@@ -688,6 +688,10 @@ export function describeSimSignal(plan: Pick<SimPlanRow, "stop_loss" | "take_pro
   return `Protocol levels — stop ${usd(plan.stop_loss)}, TP1 ${usd(plan.take_profit_1)}${master}`;
 }
 
+function round6(n: number): number {
+  return Math.round(n * 1e6) / 1e6;
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -776,11 +780,11 @@ export async function trimSimPlansForSymbol(
     for (const t of open) {
       const part = Math.min(t.qty, left - take);
       if (part <= 1e-9) continue;
-      patch[`${t.key}_qty`] = round2(t.qty - part);
+      patch[`${t.key}_qty`] = round6(t.qty - part);
       take += part;
     }
     if (take <= 1e-9) continue;
-    patch.qty = round2(plan.qty - take);
+    patch.qty = round6(plan.qty - take);
     const { data: claimed } = await ledgerWriter(supabase)
       .from("protocol_exits")
       .update({ ...patch, updated_at: new Date().toISOString() })

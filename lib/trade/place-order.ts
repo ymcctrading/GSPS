@@ -85,7 +85,8 @@ export const OrderSchema = z.object({
   symbol: z.string().min(1).max(24),
   assetClass: z.enum(["equity", "option"]).default("equity"),
   side: z.enum(["buy", "sell"]),
-  qty: z.number().int().positive().max(100000),
+  // Whole shares and contracts; a coin (a pair with a slash) may be a fraction.
+  qty: z.number().positive().max(100000),
   entryMode: z.enum(["advised", "now"]).optional(),
   limitPrice: z.number().positive().optional(),
   attachLevels: z
@@ -190,6 +191,9 @@ export const OrderSchema = z.object({
       vega: z.number().nullable().optional(),
     })
     .optional(),
+}).refine((o) => Number.isInteger(o.qty) || (o.assetClass === "equity" && o.symbol.includes("/")), {
+  message: "Shares and contracts are whole numbers; only a coin can be a fraction.",
+  path: ["qty"],
 });
 
 export type OrderInput = z.infer<typeof OrderSchema>;

@@ -157,13 +157,18 @@ export interface ExitPlan {
  * the master target loses its leg before the trade loses its runner, because a
  * runner with nothing in it removes rules 3 and 4 entirely.
  */
+const LIVE_EXIT_RULE_IS_STRUCTURE = (rule: LiveExitRule): boolean => rule === "structure";
+
 export function planProtocolExit(
   qty: number,
   levels: ProtocolLevels,
   rule: LiveExitRule = LIVE_EXIT_RULE,
   options: { protectProfits?: boolean } = {},
 ): ExitPlan {
-  const whole = Math.floor(qty);
+  // A coin is held in fractions (only crypto orders carry a fractional
+  // quantity, `OrderSchema`): under the structure exit the one runner tranche
+  // keeps the whole amount, to six decimals. Shares and contracts stay whole.
+  const whole = LIVE_EXIT_RULE_IS_STRUCTURE(rule) && Number.isFinite(qty) && !Number.isInteger(qty) ? Math.floor(qty * 1e6 + 1e-6) / 1e6 : Math.floor(qty);
   // Under Gann's rules there is no fixed master target: the remainder runs.
   const mp = rule === "bracket" ? (levels.masterProfit ?? null) : null;
 
