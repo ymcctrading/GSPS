@@ -53,7 +53,7 @@
  * what aggressive earns with a higher win rate), not a third that beats both.
  *
  * Restored (owner, 2026-12-08 12:29 PM ET: "I'd prefer to revert to our
- * previous aggressive, passive and goldilocks zone win percentages ... we
+ * previous agreeive [aggressive] passive and goldilocks zone win percentages", and "we
  * determined yesterday that exits weren't the issue, entries were"): the three
  * defaults are EXP-006's chosen variants as ported above; the stepped exit
  * (TP1, TP2, MTP with the skip rule) is a fourth profile any tier may pick.
