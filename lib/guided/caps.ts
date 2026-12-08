@@ -16,7 +16,7 @@
  * (`lib/trade/order-lock.ts`, F-05), so two tabs cannot both open a sixth.
  */
 
-import { capitalHeld, MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
+import { capitalHeld, maxOpenStocksFor } from "@/lib/risk/gannCapital";
 import { isOtherMarket } from "@/lib/market/otherMarkets";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 
@@ -29,7 +29,8 @@ export interface CapUsage {
   blockedReason: string | null;
 }
 
-export function readCapUsage(openSymbols: Map<string, { qty: number; avgEntry: number }>): CapUsage {
+export function readCapUsage(openSymbols: Map<string, { qty: number; avgEntry: number }>, ownerTest = false): CapUsage {
+  const maxStocks = maxOpenStocksFor(ownerTest);
   const open = [...openSymbols]
     .filter(([symbol]) => !parseOccSymbol(symbol))
     .map(([symbol, p]) => ({ symbol, qty: p.qty, price: p.avgEntry }));
@@ -38,8 +39,8 @@ export function readCapUsage(openSymbols: Map<string, { qty: number; avgEntry: n
     openMarkets,
     capitalHeldUsd: capitalHeld(open),
     blockedReason:
-      openMarkets.length >= MAX_OPEN_STOCKS
-        ? `You hold ${openMarkets.length} stocks, and GSPS trades at most ${MAX_OPEN_STOCKS} at once. Close one to open another; the scanner and the ticker pages are unaffected.`
+      openMarkets.length >= maxStocks
+        ? `You hold ${openMarkets.length} stocks, and GSPS trades at most ${maxStocks} at once. Close one to open another; the scanner and the ticker pages are unaffected.`
         : null,
   };
 }

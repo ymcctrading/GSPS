@@ -40,11 +40,12 @@
  * capital alone says how much room the next trade has.
  */
 
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { STARTING_CASH, getOrCreateAccount, listOpenPositions, listWorkingPaperEntries } from "@/lib/brokers/simulator";
 import {
   MAX_OPEN_OTHER_MARKETS,
-  MAX_OPEN_STOCKS,
+  maxOpenStocksFor,
   MAX_RISK_FRACTION,
   OPTION_CONTRACT_MULTIPLIER,
   capitalHeld,
@@ -112,6 +113,8 @@ export interface RiskBookInput {
   resting: { symbol: string; side: "buy" | "sell"; qty: number; price: number; stop: number | null }[];
   /** Novice's guard rails, when the tier has them. */
   noviceCeilings?: { maxGroups: number | "unlimited" } | null;
+  /** One of the owner's accounts: the stock count is his test allowance (`maxOpenStocksFor`). */
+  ownerTest?: boolean;
 }
 
 export interface NoviceCeilings {
@@ -257,7 +260,7 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
     tenthPerTrade: tenth,
     capitalHeld: capital,
     capitalRoom: Math.max(Math.max(equity, 0) - capital, 0),
-    markets: { stocks: marketsOf(false), maxStocks: MAX_OPEN_STOCKS, other: marketsOf(true), maxOther: MAX_OPEN_OTHER_MARKETS },
+    markets: { stocks: marketsOf(false), maxStocks: maxOpenStocksFor(input.ownerTest === true), other: marketsOf(true), maxOther: MAX_OPEN_OTHER_MARKETS },
     openRiskUsd,
     openRiskPctOfUnit: unit > 0 ? (openRiskUsd / unit) * 100 : 0,
     restingRiskUsd,
@@ -366,6 +369,7 @@ export async function readRiskDashboard(
     })),
     resting: working,
     noviceCeilings: entitlements.percentRiskCeilings ? { maxGroups: entitlements.maxCorrelatedRiskGroups } : null,
+    ownerTest: await isOwnerUserId(userId),
   });
 
   return { ...summary, startingCapital: STARTING_CASH, lossSeries, drawdown30dPct };

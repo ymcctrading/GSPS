@@ -91,13 +91,18 @@ import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import { momentumPass } from "@/lib/brokers/live-momentum";
 import { LIVE_SAME_DAY_DAYS, PAPER_TEST_DAYS, optionPlanPass, type PlanStockLine } from "@/lib/brokers/option-plan";
 import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
+import { OWNER_TEST_MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
 import { nyDate } from "@/lib/brokers/live-momentum";
 import { readPlanScores } from "@/lib/automation/portfolio-manager";
 
 /** Positions opened before this are never mirrored (they'd be bought at today's price). */
 export const MIRROR_START = "2026-11-12T15:45:00Z";
-/** Most mirrored lines open at once (ref: SRC-004 p.46, five stocks). */
-export const MAX_OPEN_LINES = 5;
+/**
+ * Most mirrored lines open at once. The mirror serves the owner's own paper
+ * account only, so it holds his test allowance (owner, 2026-12-08: "your
+ * accounts only, to 10"), not Gann's five for members (ref: SRC-004 p.46).
+ */
+export const MAX_OPEN_LINES = OWNER_TEST_MAX_OPEN_STOCKS;
 /** Engineering choice: no new opens once the paper account is down this much on the day. */
 export const DAILY_LOSS_HOLD_PCT = 0.03;
 /** Engineering choice: an open later than this after the simulator's fill is not chased. */

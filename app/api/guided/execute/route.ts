@@ -145,7 +145,7 @@ export async function POST(req: NextRequest) {
   const caps = resolveGuidedCaps((settings as { prefs?: unknown } | null)?.prefs ?? null, guidedPolicy);
 
   const account = await readGuidedAccount(supabase, user.id);
-  const usage = readCapUsage(account.openSymbols);
+  const usage = readCapUsage(account.openSymbols, account.ownerTest === true);
   if (usage.blockedReason && !usage.openMarkets.includes(rec.symbol.toUpperCase())) {
     return NextResponse.json({ error: usage.blockedReason, code: "cap_reached" }, { status: 429 });
   }

@@ -3,6 +3,8 @@ import { pricePoint } from "@/lib/gann/pointScale";
 import {
   MAX_OPEN_OTHER_MARKETS,
   MAX_OPEN_STOCKS,
+  OWNER_TEST_MAX_OPEN_STOCKS,
+  maxOpenStocksFor,
   maxOpenMarketsFor,
   MAX_RISK_FRACTION,
   capitalPerShare,
@@ -43,6 +45,21 @@ describe("capitalRuleRefusal", () => {
   // Never-failing rule 8 (WSSS Ch. II rule 8; ref: SRC-005 pp.15-16): spread the
   // risk over 4 or 5 stocks. Owner, 2026-10-16: 5 for stocks. Commodities and
   // crypto keep ref: SRC-006 pp.203-204's two or three markets.
+  it("the owner's own accounts may hold ten stocks while testing; others, other markets and members stay as they were (owner, 2026-12-08)", () => {
+    const syms = ["MSFT", "NVDA", "XOM", "JPM", "KO", "PEP", "WMT", "CVX", "T", "PFE"];
+    const open = (n: number) => syms.slice(0, n).map((symbol) => ({ symbol, qty: 1, price: 42.5 }));
+    expect(OWNER_TEST_MAX_OPEN_STOCKS).toBe(10);
+    expect(maxOpenStocksFor()).toBe(5);
+    expect(maxOpenStocksFor(true)).toBe(10);
+    expect(capitalRuleRefusal({ ...base, capital: 1e6, open: open(5), ownerTest: true })).toBeNull();
+    expect(capitalRuleRefusal({ ...base, capital: 1e6, open: open(9), ownerTest: true })).toBeNull();
+    const refused = capitalRuleRefusal({ ...base, capital: 1e6, open: open(10), ownerTest: true });
+    expect(refused?.code).toBe("max_open_symbols");
+    expect(refused?.error).toContain("at most 10 stocks");
+    expect(capitalRuleRefusal({ ...base, capital: 1e6, open: open(5) })?.code).toBe("max_open_symbols");
+    // Other markets keep three, owner or not.
+    expect(maxOpenMarketsFor("DOGE/USD", true)).toBe(MAX_OPEN_OTHER_MARKETS);
+  });
   it("refuses a sixth stock while five are open, and allows adding to one held", () => {
     const five = ["MSFT", "NVDA", "XOM", "JPM", "KO"].map((symbol) => ({ symbol, qty: 1, price: 42.5 }));
     expect(MAX_OPEN_STOCKS).toBe(5);
