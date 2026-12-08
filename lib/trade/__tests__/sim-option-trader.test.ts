@@ -24,6 +24,7 @@ vi.mock("@/lib/trade/place-order", () => ({
 vi.mock("@/lib/trade/close-position", () => ({ closePaperPosition: (...a: unknown[]) => closePaperPosition(...a) }));
 vi.mock("@/lib/trade/option-pick", () => ({ pickOptionContract: (...a: unknown[]) => pickOptionContract(...a) }));
 vi.mock("@/lib/lifecycle/store", () => ({ getTradePlan: (...a: unknown[]) => getTradePlan(...a) }));
+vi.mock("@/lib/scanTicker", () => ({ scanTicker: vi.fn() }));
 vi.mock("@/lib/trade/kill-switch", () => ({ tradingDisabled: () => false }));
 vi.mock("@/lib/supabase/ledger", () => ({ ledgerWriter: (c: unknown) => c }));
 
@@ -41,6 +42,8 @@ function stub(tables: Record<string, Record<string, unknown>[]>) {
       select: self,
       eq: self,
       in: self,
+      gte: self,
+      limit: self,
       update: (patch: Record<string, unknown>) => {
         mode = "update";
         updates.push({ table, patch });
@@ -74,6 +77,7 @@ const row = (o: Record<string, unknown> = {}) => ({
   take_profit_gain: 1,
   armed: false,
   plan_id: "p1",
+  same_day: false,
   ...o,
 });
 
@@ -210,12 +214,67 @@ describe("openSimOptions", () => {
     expect(placeSimulatedOrder).not.toHaveBeenCalled();
   });
 
-  it("holds on Fridays and when two are already open", async () => {
+  it("allows a Friday entry for the owner (sold before the bell), and holds at four open", async () => {
     let s = stub({ sim_option_exits: [] });
-    expect((await openSimOptions(s.client, "u1", [plan], scores(8), FRI_330PM)).held[0]).toContain("Monday to Thursday");
-    s = stub({ sim_option_exits: [{ plan_id: "a" }, { plan_id: "b" }] });
+    expect((await openSimOptions(s.client, "u1", [plan], scores(8), FRI_330PM)).held[0]).toContain("last hour");
+    const FRI_11AM = Date.parse("2026-12-11T16:00:00Z");
+    s = stub({ sim_option_exits: [] });
+    expect((await openSimOptions(s.client, "u1", [plan], scores(8), FRI_11AM)).opened).toHaveLength(1);
+    s = stub({ sim_option_exits: [{ plan_id: "a" }, { plan_id: "b" }, { plan_id: "c" }] });
+    expect((await openSimOptions(s.client, "u1", [plan], scores(8), TUE_11AM)).opened).toHaveLength(1);
+    placeSimulatedOrder.mockClear();
+    s = stub({ sim_option_exits: [{ plan_id: "a" }, { plan_id: "b" }, { plan_id: "c" }, { plan_id: "d" }] });
     const r = await openSimOptions(s.client, "u1", [plan], scores(8), TUE_11AM);
     expect(r.held[0]).toContain("already open");
     expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("asks for a small spread and no delta floor, with the lenient budget", async () => {
+    const { client } = stub({ sim_option_exits: [] });
+    await openSimOptions(client, "u1", [plan], scores(8), TUE_11AM);
+    const q = pickOptionContract.mock.calls[0][0];
+    expect(q).toMatchObject({ budget: 1000, maxSpreadFrac: 0.1, sameDay: false });
+    expect(q).not.toHaveProperty("minDelta");
+  });
+});
+
+describe("the same-day lane on liquid funds", () => {
+  const scan = (o: Record<string, unknown> = {}) =>
+    vi.fn(async () => ({
+      decision: { outputState: "Execute", score: 8, resting: false },
+      direction: "bullish",
+      currentPrice: 600,
+      levels: { stopLoss: 595, takeProfit1: 606 },
+      volumeRead: { relativeVolumeIndex: 1.4 },
+      volatilityRead: { atr: 2, regime: "normal" },
+      ...o,
+    })) as unknown as (s: string) => Promise<never>;
+
+  beforeEach(() => {
+    pickOptionContract.mockResolvedValue({ pick: { symbol: "SPY261208C00602000", expiration: "2026-12-08", strike: 602, ask: 1.2, qty: 8, limitPrice: 1.2 }, delta: 0.3 });
+    placeSimulatedOrder.mockResolvedValue({ status: 200, body: {} });
+  });
+
+  it("buys today's expiration with a very small spread, and marks the row same-day", async () => {
+    const { client, inserts } = stub({ sim_option_exits: [] });
+    const r = await openSimOptions(client, "u1", [], new Map(), TUE_11AM, { scan: scan() });
+    expect(r.opened).toHaveLength(2); // SPY and QQQ both read the same stub
+    expect(pickOptionContract.mock.calls[0][0]).toMatchObject({ underlying: "SPY", sameDay: true, maxSpreadFrac: 0.05, type: "call" });
+    expect(inserts[0].row).toMatchObject({ same_day: true, plan_id: null, stock_stop: 595 });
+  });
+
+  it("needs Execute grade, volume at its average, and volatility that is not low", async () => {
+    for (const o of [{ decision: { outputState: "Watch", score: 5, resting: false } }, { volumeRead: { relativeVolumeIndex: 0.6 } }, { volatilityRead: { atr: 1, regime: "low" } }]) {
+      const { client } = stub({ sim_option_exits: [] });
+      const r = await openSimOptions(client, "u1", [], new Map(), TUE_11AM, { scan: scan(o) });
+      expect(r.opened).toHaveLength(0);
+    }
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("buys a put when the fund reads bearish", async () => {
+    const { client } = stub({ sim_option_exits: [] });
+    await openSimOptions(client, "u1", [], new Map(), TUE_11AM, { scan: scan({ direction: "bearish" }) });
+    expect(pickOptionContract.mock.calls[0][0]).toMatchObject({ type: "put" });
   });
 });

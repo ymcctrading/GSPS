@@ -20,6 +20,8 @@ create table if not exists public.sim_option_exits (
   stock_tp1 numeric,
   take_profit_gain numeric not null,
   armed boolean not null default false,
+  -- Bought on today's expiration (a liquid fund, owner 2026-12-08): sold before the close, any weekday.
+  same_day boolean not null default false,
   status text not null default 'working' check (status in ('working', 'closed')),
   held_reason text,
   last_checked_at timestamptz,
