@@ -57,6 +57,8 @@ import { levelBeforeThreePoints } from "@/lib/gann/pointScale";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { awayReminderDue, resolveGannRulePrefs, restReminderDue } from "@/lib/gann/traderPrefs";
 import { maxRiskForTrade } from "@/lib/risk/gannCapital";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
+import { openSimOptions, watchSimOptions, type OptionPassResult } from "@/lib/trade/sim-option-trader";
 import { chooseSizeRung } from "@/lib/automation/sizeLadder";
 import { capRefusal, maxSharesForCap, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
 import { readLiveStartingCapital, readProfitCeiling } from "@/lib/risk/profitPeak";
@@ -269,6 +271,13 @@ async function runForProfile(
 
   // Arm whatever has confirmed on the closed bars since it was generated,
   // before reading the armed plans (lib/lifecycle/armFromBars.ts).
+  // The trader's own options (owner's account, paper): watch the open ones to
+  // their exits first, whatever else this pass holds (lib/trade/sim-option-trader.ts).
+  const optionNote = (r: OptionPassResult) => {
+    for (const e of r.errors) result.errors.push({ userId: profile.user_id, reason: `Options: ${e}` });
+  };
+  optionNote(await watchSimOptions(supabase, profile.user_id).catch((e): OptionPassResult => ({ opened: [], closed: [], held: [], errors: [e instanceof Error ? e.message : String(e)] })));
+
   const arming = await armConfirmedPlansFromBars(supabase, profile.user_id, { market: "us_equity" });
   for (const e of arming.errors) result.errors.push({ userId: profile.user_id, planId: e.planId, reason: `Arming: ${e.reason}` });
 
@@ -449,6 +458,16 @@ async function runForProfile(
     });
     return;
   }
+
+  // New options on the trader's own signals, after the same away and rest
+  // holds as a share entry. Execute grade and a confirmed entry only.
+  // Every armed plan counts, including one whose share entry was activated on
+  // an earlier pass: its confirmation may only come now.
+  const allPlans = (plans ?? []) as CandidatePlanRow[];
+  const optionScores = allPlans.length > 0 && (await isOwnerUserId(profile.user_id)) ? (await readPlanScores(supabase, profile.user_id, allPlans.map((p) => p.instrument))).scores : scores;
+  optionNote(
+    await openSimOptions(supabase, profile.user_id, allPlans, optionScores).catch((e): OptionPassResult => ({ opened: [], closed: [], held: [], errors: [e instanceof Error ? e.message : String(e)] })),
+  );
 
   for (const plan of candidates) {
     if (!matchesDirectionalBias(plan.direction, profile.directional_bias)) {

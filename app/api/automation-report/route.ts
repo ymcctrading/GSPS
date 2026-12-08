@@ -21,6 +21,7 @@ import { etDateKey, etParts } from "@/lib/market/session";
 import { isTradingDay } from "@/lib/market/calendar";
 import { fromHeader, sandboxBlockReason } from "@/lib/notifications/resend-handler";
 import { emailBudgetHold } from "@/lib/notifications/email-budget";
+import { optionRecordText, type OptionLogLine } from "@/lib/trade/sim-option-record";
 import {
   automationReportEmail,
   buildAccountSections,
@@ -119,7 +120,29 @@ export async function GET(req: NextRequest) {
       positions,
       activations,
     });
-    const mail = automationReportEmail(day, sections);
+    const baseMail = automationReportEmail(day, sections);
+    // The trader's own options (migration 0165): bought, sold and held, with why.
+    const [{ data: optLog }, { data: optOpen }] = await Promise.all([
+      service.from("sim_option_log").select("day, kind, symbol, note, at").eq("day", day).order("at", { ascending: true }).limit(300),
+      service.from("sim_option_exits").select("symbol, underlying, entry_premium, held_reason, same_day").eq("status", "working"),
+    ]);
+    const optionText = optionRecordText(
+      day,
+      (optLog ?? []) as OptionLogLine[],
+      ((optOpen ?? []) as Record<string, unknown>[]).map((o) => ({
+        symbol: String(o.symbol),
+        underlying: String(o.underlying),
+        entry_premium: Number(o.entry_premium),
+        held_reason: (o.held_reason as string | null) ?? null,
+        same_day: o.same_day === true,
+      })),
+    );
+    const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const mail = {
+      ...baseMail,
+      text: `${baseMail.text}\n\n${optionText}`,
+      html: `${baseMail.html}<pre style="font-family:inherit;white-space:pre-wrap">${escapeHtml(optionText)}</pre>`,
+    };
     if (dry) return NextResponse.json({ day, accounts: sections.length, text: mail.text }, { headers: { "cache-control": "private, no-store" } });
 
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ sent: false, reason: "RESEND_API_KEY is not set." }, { status: 503 });

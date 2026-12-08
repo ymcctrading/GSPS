@@ -1,0 +1,430 @@
+/**
+ * The automated trader's own options, in the simulated paper book (owner,
+ * 2026-12-08: "currently we are unable to trade options independently").
+ *
+ * Until now an option was bought only by hand, or as a carried copy of a share
+ * trade on the Alpaca paper account (`lib/brokers/option-plan.ts`). This module
+ * opens an option on the trader's own signal and watches it to its exit:
+ *
+ * - **Signal.** An armed plan whose setup scores Execute grade (`OPTION_PLAN.minScore`
+ *   of nine) in the plan's direction, whose entry has confirmed on closed bars
+ *   (the same confirmation placement uses, `confirmEntry`). A call for a
+ *   bullish plan, a put for a bearish one: stock shorts are forgone, so a put
+ *   is the way to act on a fall (owner).
+ * - **Contract.** `pickOptionContract` (7 to 45 days, open interest 100 or
+ *   more, a small spread, strike nearest the setup's TP1; no delta floor, since
+ *   a high delta sits at or in the money, which a small account can't afford).
+ * - **Entry gates.** `planEntryHold` (Monday to Thursday, not in the last 15
+ *   minutes, two open at most, halted, loss streak, floor) and the away and
+ *   rest windows the manager already holds.
+ * - **Exit watch.** Each pass: sold at +100% (+50% while the budget is small),
+ *   at half its cost, back at its cost once it has been up 50%, when the
+ *   stock breaks the plan's stop or reaches its TP1, and in the last 55
+ *   minutes of a Friday (`planExit`, the same rules as the Alpaca plan). The
+ *   reason an open contract is held is stored on its row.
+ *
+ * Two lanes, one watch. The plan lane above; and a same-day lane for the
+ * most liquid funds (SPY, QQQ; owner, 2026-12-08), which buys today's
+ * expiration when a fresh scan reads Execute grade with volume above its
+ * average and volatility not low, open interest of 100 or more and a very
+ * small spread, and sells before the bell. The owner's run to $15,000 uses the
+ * lenient profile (`SIM_OPTION_PROFILE`): a bigger budget, more contracts at
+ * once, entries on any weekday. The baseline is what a member would get.
+ *
+ * Paper only, owner only for now (`isOwnerUserId`), off with
+ * `SIM_OPTIONS_DISABLED=true`. Engineering choices, labelled: the $500
+ * premium budget per contract and the pass cadence (the manager's schedule).
+ *
+ * Law of Creation: signal ⊗ contract. The third the join creates is the
+ * option's own record (premium paid, premium sold, why), which neither the
+ * share trade nor the chain holds alone.
+ */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { quotePrice, quoteOptionPrice, getOpenPosition } from "@/lib/brokers/simulator";
+import { MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWeekday } from "@/lib/brokers/live-momentum";
+import { scanTicker } from "@/lib/scanTicker";
+import type { ScanResult } from "@/lib/types";
+import { OPTION_PLAN, planEntryHold, planExit, planTakeProfitGain, type PlanExitReason } from "@/lib/brokers/option-plan";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
+import { tradingDisabled } from "@/lib/trade/kill-switch";
+import { confirmEntry, placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
+import { closePaperPosition } from "@/lib/trade/close-position";
+import { pickOptionContract } from "@/lib/trade/option-pick";
+import { getTradePlan } from "@/lib/lifecycle/store";
+import { ledgerWriter } from "@/lib/supabase/ledger";
+import { logOption, noticeOption } from "@/lib/trade/sim-option-log";
+
+/**
+ * Engineering choices, labelled. The baseline is the general rule; the lenient
+ * profile is the owner's, for the run to $15,000 (owner, 2026-12-08: "cautiously
+ * aggressive"). Spreads are fractions of the ask.
+ */
+export const SIM_OPTION_PROFILE = {
+  baseline: { budget: 500, maxOpen: OPTION_PLAN.maxOpen, spread: OPTION_PLAN.maxSpreadFrac, etfSpread: 0.05 },
+  lenient: { budget: 1000, maxOpen: 4, spread: 0.1, etfSpread: 0.05 },
+} as const;
+export type SimOptionProfile = (typeof SIM_OPTION_PROFILE)[keyof typeof SIM_OPTION_PROFILE];
+/** Today's expiration is bought only on these (the most liquid funds). */
+export const SAME_DAY_ETFS: readonly string[] = ["SPY", "QQQ"];
+/** Engineering choice: volume must be at least its average, to count as supported. */
+export const SAME_DAY_MIN_RELATIVE_VOLUME = 1;
+
+export interface OptionCandidate {
+  plan_id: string;
+  instrument: string;
+  direction: "bullish" | "bearish";
+  entry_trigger: number;
+  invalidation: number;
+}
+
+export interface OptionPassResult {
+  opened: string[];
+  closed: string[];
+  held: string[];
+  errors: string[];
+}
+
+const empty = (): OptionPassResult => ({ opened: [], closed: [], held: [], errors: [] });
+
+function enabled(): boolean {
+  return process.env.SIM_OPTIONS_DISABLED !== "true";
+}
+
+/** Minutes until the 4:00 PM New York close. */
+const minutesToClose = (ms: number) => 16 * 60 - nyMinutes(ms);
+
+function marketOpenAt(ms: number): boolean {
+  const day = nyWeekday(ms);
+  const m = nyMinutes(ms);
+  return day >= 1 && day <= 5 && m >= 9 * 60 + 30 && m < 16 * 60;
+}
+
+const EXIT_WORDS: Record<PlanExitReason | "take_profit", string> = {
+  trade_closed: "The stock trade was closed.",
+  stock_stop: "The stock broke the plan's stop.",
+  cut: "Worth half its cost.",
+  break_even: "Back to its cost after a 50% gain.",
+  tp1: "The stock reached the plan's first level.",
+  close_out: "Closing out before the Friday bell.",
+  take_profit: "Reached its profit target.",
+};
+
+interface OptionExitRow {
+  id: string;
+  symbol: string;
+  underlying: string;
+  qty: number;
+  entry_premium: number;
+  stock_side: "long" | "short";
+  stock_stop: number | null;
+  stock_tp1: number | null;
+  take_profit_gain: number;
+  armed: boolean;
+  plan_id: string | null;
+  same_day: boolean;
+}
+
+/** The exit watch: one pass over every working option the trader holds. */
+export async function watchSimOptions(supabase: SupabaseClient, userId: string, now = Date.now()): Promise<OptionPassResult> {
+  const out = empty();
+  if (!enabled() || !(await isOwnerUserId(userId))) return out;
+  const { data, error } = await supabase.from("sim_option_exits").select("*").eq("user_id", userId).eq("status", "working");
+  if (error) {
+    out.errors.push(`Could not read the option exits: ${error.message}`);
+    return out;
+  }
+  for (const r of (data ?? []) as Record<string, unknown>[]) {
+    const row: OptionExitRow = {
+      id: String(r.id),
+      symbol: String(r.symbol),
+      underlying: String(r.underlying),
+      qty: Number(r.qty),
+      entry_premium: Number(r.entry_premium),
+      stock_side: r.stock_side === "short" ? "short" : "long",
+      stock_stop: r.stock_stop == null ? null : Number(r.stock_stop),
+      stock_tp1: r.stock_tp1 == null ? null : Number(r.stock_tp1),
+      take_profit_gain: Number(r.take_profit_gain),
+      armed: r.armed === true,
+      plan_id: (r.plan_id as string | null) ?? null,
+      same_day: r.same_day === true,
+    };
+    try {
+      await watchOne(supabase, userId, row, now, out);
+    } catch (e) {
+      out.errors.push(`${row.symbol}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return out;
+}
+
+async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExitRow, now: number, out: OptionPassResult): Promise<void> {
+  const writer = ledgerWriter(supabase);
+  const held = await getOpenPosition(supabase, userId, row.symbol);
+  if (!held) {
+    // Closed by hand: the watch ends with it.
+    await writer.from("sim_option_exits").update({ status: "closed", closed_at: new Date(now).toISOString(), close_reason: "Closed by hand." }).eq("id", row.id).eq("status", "working");
+    return;
+  }
+  const premium = await quoteOptionPrice(row.symbol);
+  const stockPrice = await quotePrice(row.underlying, "us_equity");
+  const priced = premium != null && Number.isFinite(premium) && premium > 0;
+  const armed = row.armed || (priced && premium >= row.entry_premium * (1 + OPTION_PLAN.breakEvenAfter));
+  const closeMin = minutesToClose(now);
+  const reason: PlanExitReason | "take_profit" | null =
+    priced && premium >= row.entry_premium * (1 + row.take_profit_gain) - 1e-9
+      ? "take_profit"
+      : planExit({
+          avgEntry: row.entry_premium,
+          current: priced ? premium : NaN,
+          armed,
+          stock: { side: row.stock_side, price: stockPrice ?? NaN, stop: row.stock_stop, tp1: row.stock_tp1 },
+          toClose: closeMin,
+          weekday: nyWeekday(now),
+          sameDay: row.same_day,
+        });
+  const nowIso = new Date(now).toISOString();
+  if (reason == null || (reason !== "close_out" && !marketOpenAt(now))) {
+    const why = reason == null ? `Holding: ${priced ? `premium ${premium}` : "no premium quote"}, ${armed ? "break-even sell armed" : "not yet up 50%"}.` : `Held: market closed (${EXIT_WORDS[reason]}).`;
+    await writer.from("sim_option_exits").update({ armed, held_reason: why, last_checked_at: nowIso }).eq("id", row.id).eq("status", "working");
+    out.held.push(`${row.symbol}: ${why}`);
+    // One record line a day per reason; the premium's change is not a new reason.
+    await logOption(supabase, userId, "held", row.symbol, reason == null ? (armed ? "Holding: break-even sell armed." : "Holding: no exit rule has fired.") : why, now);
+    return;
+  }
+  const closed = await closePaperPosition(supabase, userId, row.symbol);
+  if (!closed.ok) {
+    out.errors.push(`${row.symbol}: ${closed.error}`);
+    return;
+  }
+  await writer
+    .from("sim_option_exits")
+    .update({
+      status: "closed",
+      armed,
+      closed_at: nowIso,
+      last_checked_at: nowIso,
+      close_reason: EXIT_WORDS[reason],
+      exit_premium: closed.order?.filled_avg_price ?? (priced ? premium : null),
+      held_reason: null,
+    })
+    .eq("id", row.id)
+    .eq("status", "working");
+  out.closed.push(`${row.symbol}: ${EXIT_WORDS[reason]}`);
+  const sold = closed.order?.filled_avg_price ?? (priced ? premium : null);
+  const result = sold != null ? ` Paid $${row.entry_premium.toFixed(2)}, sold at $${Number(sold).toFixed(2)} a share (${(((Number(sold) - row.entry_premium) / row.entry_premium) * 100).toFixed(0)}%).` : "";
+  await logOption(supabase, userId, "sold", row.symbol, `${EXIT_WORDS[reason]}${result}`, now);
+  await noticeOption(supabase, userId, row.underlying, `Sold ${row.underlying} option`, `${row.symbol}: ${EXIT_WORDS[reason]}${result}`);
+}
+
+/** The owner runs the lenient profile for the run to $15,000; the baseline is what a member would get. */
+function profileFor(): SimOptionProfile {
+  return SIM_OPTION_PROFILE.lenient;
+}
+
+/** Why no entry is made this pass, or null. Weekday and last-hour rules are the same-day ones (any weekday, nothing in the last hour). */
+function entryHold(now: number, open: number, profile: SimOptionProfile): string | null {
+  return planEntryHold({
+    minutes: nyMinutes(now),
+    toClose: minutesToClose(now),
+    weekday: nyWeekday(now),
+    today: nyDate(now),
+    marketOpen: marketOpenAt(now),
+    halted: tradingDisabled(),
+    // The simulated book has no day-trade rule and no day-loss lock of its own here.
+    equity: Math.max(MOMENTUM_EQUITY_FLOOR, 1_000),
+    lastEquity: Math.max(MOMENTUM_EQUITY_FLOOR, 1_000),
+    // The plan's gate caps at `OPTION_PLAN.maxOpen`; a profile that allows more shifts the count.
+    openContracts: Math.max(0, open - (profile.maxOpen - OPTION_PLAN.maxOpen)),
+    dayTradesFree: Infinity,
+    lossStreakDate: null,
+    sameDay: true,
+  });
+}
+
+/**
+ * The entries: an option for each armed plan that scores Execute grade and has
+ * confirmed, while the gates allow, then the same-day lane on the liquid funds.
+ * `scores` is keyed `SYMBOL:direction` as `readPlanScores` returns it.
+ */
+export async function openSimOptions(
+  supabase: SupabaseClient,
+  userId: string,
+  candidates: readonly OptionCandidate[],
+  scores: ReadonlyMap<string, number>,
+  now = Date.now(),
+  deps: { scan?: (symbol: string) => Promise<ScanResult> } = {},
+): Promise<OptionPassResult> {
+  const out = empty();
+  if (!enabled() || !(await isOwnerUserId(userId))) return out;
+  const profile = profileFor();
+
+  const { data: working } = await supabase.from("sim_option_exits").select("plan_id").eq("user_id", userId).eq("status", "working");
+  let open = (working ?? []).length;
+  const { data: everBought } =
+    candidates.length > 0
+      ? await supabase.from("sim_option_exits").select("plan_id").eq("user_id", userId).in("plan_id", candidates.map((c) => c.plan_id))
+      : { data: [] };
+  const taken = new Set((everBought ?? []).map((r) => String((r as { plan_id: string }).plan_id)));
+
+  const ready = candidates
+    .filter((c) => (scores.get(`${c.instrument.toUpperCase()}:${c.direction}`) ?? -1) >= OPTION_PLAN.minScore && !taken.has(c.plan_id))
+    .sort((a, b) => (scores.get(`${b.instrument.toUpperCase()}:${b.direction}`) ?? 0) - (scores.get(`${a.instrument.toUpperCase()}:${a.direction}`) ?? 0));
+
+  const note = async (symbol: string, bought: string | { symbol: string }) => {
+    if (typeof bought === "string") {
+      out.held.push(`${symbol}: ${bought}`);
+      await logOption(supabase, userId, "held", symbol, bought, now);
+    } else {
+      open += 1;
+      out.opened.push(bought.symbol);
+    }
+  };
+
+  for (const c of ready) {
+    const hold = entryHold(now, open, profile);
+    if (hold) {
+      out.held.push(`${c.instrument}: ${hold}`);
+      await logOption(supabase, userId, "held", c.instrument, hold, now);
+      return out; // a gate that holds one holds all, the fund lane included
+    }
+    try {
+      await note(c.instrument, await openFromPlan(supabase, userId, c, now, profile));
+    } catch (e) {
+      out.errors.push(`${c.instrument}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // The same-day lane: the most liquid funds, today's expiration.
+  for (const symbol of SAME_DAY_ETFS) {
+    const hold = entryHold(now, open, profile);
+    if (hold) {
+      out.held.push(`${symbol}: ${hold}`);
+      await logOption(supabase, userId, "held", symbol, hold, now);
+      break;
+    }
+    try {
+      await note(symbol, await openSameDayFund(supabase, userId, symbol, now, profile, deps.scan ?? ((s) => scanTicker(s))));
+    } catch (e) {
+      out.errors.push(`${symbol}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return out;
+}
+
+async function openFromPlan(supabase: SupabaseClient, userId: string, c: OptionCandidate, now: number, profile: SimOptionProfile): Promise<string | { symbol: string }> {
+  const long = c.direction === "bullish";
+  // The entry must have confirmed on closed bars, as for a share entry.
+  const confirm = await confirmEntry(supabase, userId, {
+    symbol: c.instrument,
+    assetClass: "equity",
+    side: long ? "buy" : "sell",
+    sourcePlanId: c.plan_id,
+    entryStop: Number(c.invalidation),
+  });
+  if (confirm.refusal) return String(confirm.refusal.body.error ?? "The entry has not confirmed yet.");
+  const plan = await getTradePlan(supabase, userId, c.plan_id).catch(() => null);
+  return buyContract(supabase, userId, {
+    underlying: c.instrument,
+    long,
+    planId: c.plan_id,
+    stop: Number(c.invalidation),
+    tp1: plan?.coordinates?.takeProfit1 ?? null,
+    sameDay: false,
+    now,
+    profile,
+  });
+}
+
+/** A fresh scan of a liquid fund: Execute grade, volume above its average, volatility not low. */
+async function openSameDayFund(
+  supabase: SupabaseClient,
+  userId: string,
+  symbol: string,
+  now: number,
+  profile: SimOptionProfile,
+  scan: (symbol: string) => Promise<ScanResult>,
+): Promise<string | { symbol: string }> {
+  // One same-day contract per fund per session.
+  const since = new Date(now - 10 * 3_600_000).toISOString();
+  const { data: today } = await supabase.from("sim_option_exits").select("id").eq("user_id", userId).eq("underlying", symbol).eq("same_day", true).gte("opened_at", since).limit(1);
+  if ((today ?? []).length > 0) return "Already bought a same-day contract on this fund today.";
+
+  const r = await scan(symbol);
+  if (r.decision.outputState !== "Execute" || r.decision.resting) return `Not an Execute-grade setup now (${r.decision.outputState}, ${r.decision.score}/9).`;
+  if (r.direction === "none" || !r.levels) return "No direction or levels to trade.";
+  const rvol = r.volumeRead?.relativeVolumeIndex;
+  if (rvol == null || !(rvol >= SAME_DAY_MIN_RELATIVE_VOLUME)) return "Volume does not support it (under its average).";
+  if (!r.volatilityRead || r.volatilityRead.regime === "low") return "Volatility is too low to support it.";
+  return buyContract(supabase, userId, {
+    underlying: symbol,
+    long: r.direction === "bullish",
+    planId: null,
+    stop: r.levels.stopLoss,
+    tp1: r.levels.takeProfit1,
+    sameDay: true,
+    now,
+    profile,
+    price: r.currentPrice,
+  });
+}
+
+async function buyContract(
+  supabase: SupabaseClient,
+  userId: string,
+  q: { underlying: string; long: boolean; planId: string | null; stop: number; tp1: number | null; sameDay: boolean; now: number; profile: SimOptionProfile; price?: number },
+): Promise<string | { symbol: string }> {
+  const price = q.price ?? (await quotePrice(q.underlying, "us_equity"));
+  if (price == null || !(price > 0)) return "No live price for the underlying.";
+  const type = q.long ? "call" : "put";
+  const got = await pickOptionContract({
+    underlying: q.underlying,
+    type,
+    price,
+    tp1: q.tp1,
+    budget: q.profile.budget,
+    now: new Date(q.now),
+    sameDay: q.sameDay,
+    maxSpreadFrac: q.sameDay ? q.profile.etfSpread : q.profile.spread,
+  });
+  if ("reason" in got) return got.reason;
+  const { pick, delta } = got;
+  const qty = 1;
+  const input: OrderInput = {
+    symbol: pick.symbol,
+    assetClass: "option",
+    side: "buy",
+    qty,
+    mode: "paper",
+    entryMode: "now",
+    referencePrice: pick.ask,
+    intradaySourced: q.sameDay,
+    optionDetail: { strike: pick.strike, type, expiration: pick.expiration, premium: pick.ask, contractCost: Number((pick.ask * 100).toFixed(2)), delta },
+  };
+  const placed = await placeSimulatedOrder(supabase, userId, input, { automated: true });
+  if (placed.status < 200 || placed.status >= 300) return String(placed.body.error ?? placed.body.message ?? `Not placed (status ${placed.status}).`);
+
+  const position = await getOpenPosition(supabase, userId, pick.symbol);
+  const paid = position?.avg_entry_price && position.avg_entry_price > 0 ? Number(position.avg_entry_price) : pick.ask;
+  const { error } = await ledgerWriter(supabase).from("sim_option_exits").insert({
+    user_id: userId,
+    plan_id: q.planId,
+    symbol: pick.symbol,
+    underlying: q.underlying.toUpperCase(),
+    option_type: type,
+    qty,
+    entry_premium: paid,
+    stock_side: q.long ? "long" : "short",
+    stock_stop: q.stop,
+    stock_tp1: q.tp1,
+    take_profit_gain: planTakeProfitGain(pick.ask * 100 * qty),
+    same_day: q.sameDay,
+  });
+  // The contract is held either way; without its row nothing would watch it,
+  // so say so loudly instead of dropping the error.
+  if (error) throw new Error(`Bought ${pick.symbol} but its exit watch could not be saved: ${error.message}`);
+  const what = `Bought 1 ${q.underlying.toUpperCase()} ${type} (${pick.symbol}), strike ${pick.strike}, expires ${pick.expiration}, at about $${paid.toFixed(2)} a share ($${(paid * 100).toFixed(0)} a contract)${q.sameDay ? ", a same-day contract sold before the bell" : ""}.`;
+  await logOption(supabase, userId, "bought", pick.symbol, what, q.now);
+  await noticeOption(supabase, userId, q.underlying.toUpperCase(), `Bought ${q.underlying.toUpperCase()} option`, what);
+  return { symbol: pick.symbol };
+}

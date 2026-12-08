@@ -16,11 +16,16 @@ export function OwnerTestTrades({ onPlaced }: { onPlaced?: () => void }) {
   const [owner, setOwner] = useState(false);
   const [busy, setBusy] = useState<Market | null>(null);
   const [lines, setLines] = useState<string[]>([]);
+  const [record, setRecord] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
     fetch("/api/owner/test-trades")
-      .then((r) => live && setOwner(r.ok))
+      .then((r) => {
+        if (live) setOwner(r.ok);
+        return r.ok ? fetch("/api/owner/options-record").then((x) => x.json()) : null;
+      })
+      .then((d) => live && d && setRecord(typeof d.text === "string" ? d.text : "No record yet."))
       .catch(() => undefined);
     return () => {
       live = false;
@@ -62,6 +67,8 @@ export function OwnerTestTrades({ onPlaced }: { onPlaced?: () => void }) {
           {l}
         </p>
       ))}
+      <p className="mb-1 mt-4 font-medium">The trader&apos;s own options today</p>
+      <pre className="whitespace-pre-wrap text-muted">{record ?? "Loading…"}</pre>
     </div>
   );
 }
