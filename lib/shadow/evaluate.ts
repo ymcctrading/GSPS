@@ -50,6 +50,7 @@ import type { AssetClass } from "@/lib/types";
 import { regularSessionBars } from "@/lib/gann/intradayExit";
 import { shadowSessionComplete, shadowTradeSession } from "@/lib/shadow/session";
 import { GOOD_CALL_MAX_SESSIONS, walkGoodCall, type CallOutcome } from "@/lib/shadow/goodCall";
+import { EXIT_PROFILE_IDS, allTimeHighBefore, getExitProfile, profileWalkLegs, type ExitProfileId } from "@/lib/trade/exit-profiles";
 
 /**
  * Sessions a filled shadow trade is held before being marked out at the last
@@ -118,12 +119,44 @@ export interface ShadowWalkInput {
   feedDelayMs?: number;
   /** The card's first target, for its good or bad call; no call is read without it. */
   tp1?: number | null;
+  /** The card's master take profit, for an exit profile that sells there. */
+  mtp?: number | null;
+  /**
+   * Walk the trade under an exit profile (`lib/trade/exit-profiles.ts`)
+   * instead of the live exit alone: the profile's partial, entry lock and MTP
+   * on top of the same structure stop. Shadow only; absent, the live exit.
+   */
+  exitProfile?: ExitProfileId;
 }
 
 /** Pure: production's entry and exit over the bars after one shadow signal. */
 export function walkShadowTrade(input: ShadowWalkInput): ShadowOutcome {
   const result = walkShadowEntryAndExit(input);
   return withCall(input, result);
+}
+
+/** One exit profile's shadow result: a decided trade's outcome and R. */
+export interface ShadowProfileOutcome {
+  outcome: "win" | "loss" | "timeout";
+  rMultiple: number;
+}
+
+/**
+ * The same signal walked under each exit profile (shadow mode, owner
+ * 2026-12-08), for the forward record of win rate and win/loss ratio per
+ * profile. Only decided trades are returned; a profile still open, or a
+ * signal that never filled, is left out. Profiles only add exits and tighten
+ * the stop, so each is decided no later than the live walk.
+ */
+export function walkShadowProfiles(input: ShadowWalkInput): Partial<Record<ExitProfileId, ShadowProfileOutcome>> {
+  const out: Partial<Record<ExitProfileId, ShadowProfileOutcome>> = {};
+  for (const id of EXIT_PROFILE_IDS) {
+    const r = walkShadowEntryAndExit({ ...input, exitProfile: id });
+    if ((r.outcome === "win" || r.outcome === "loss" || r.outcome === "timeout") && r.rMultiple != null && Number.isFinite(r.rMultiple)) {
+      out[id] = { outcome: r.outcome, rMultiple: r.rMultiple };
+    }
+  }
+  return out;
 }
 
 /**
@@ -215,6 +248,20 @@ function walkShadowEntryAndExit(input: ShadowWalkInput): ShadowOutcome & { fromI
     crossedLevel,
     sharesOn: () => input.sharesOutstanding ?? null,
     isStock: input.sharesOutstanding != null,
+    ...(input.exitProfile
+      ? profileWalkLegs(getExitProfile(input.exitProfile), {
+          long,
+          entry: fill,
+          stop: stopLoss,
+          tp1: input.tp1 != null && Number.isFinite(input.tp1) ? input.tp1 : Number.NaN,
+          mtp: input.mtp != null && Number.isFinite(input.mtp) ? input.mtp : null,
+          // The owner's all-time-high rule: the highest high closed before the fill.
+          allTimeHigh: allTimeHighBefore(
+            dailyBars.filter((d) => d.t.slice(0, 10) < bars[from].t.slice(0, 10)),
+            monthly.filter((m) => m.t.slice(0, 7) < bars[from].t.slice(0, 7)),
+          ),
+        })
+      : {}),
   });
   // Ran out of bars before an exit or the limit: still open, and filled.
   if (walked.reason === "open_at_end") return { ...PENDING, fillPrice: fill, filled: true, fromIndex: from };
@@ -241,6 +288,8 @@ export interface PendingShadowRow {
   fill_price: number | null;
   /** The card's first target; null on rows recorded before it was kept (migration 0147). */
   tp1?: number | string | null;
+  /** The card's master take profit, as recorded (`target`). */
+  target?: number | string | null;
   /** The card's call so far (migration 0147). */
   call_outcome?: string | null;
   /** The trade's recorded outcome; set on a row re-read only for its call. */
@@ -310,7 +359,7 @@ export async function evaluatePendingShadowSignals(
 }
 
 /** The columns a pass reads (`PendingShadowRow`). */
-export const SHADOW_ROW_COLUMNS = "id, symbol, direction, entry, stop_loss, scanned_at, session_date, fill_price, tp1, call_outcome, outcome";
+export const SHADOW_ROW_COLUMNS = "id, symbol, direction, entry, stop_loss, scanned_at, session_date, fill_price, tp1, target, call_outcome, outcome";
 
 /** Calendar days a missing session is waited on before it is read as never filled. Engineering-chosen. */
 export const FEED_GAP_RETRY_DAYS = 7;
@@ -400,7 +449,7 @@ export async function walkShadowRows(
         throw new Error(`no ${SHADOW_EXECUTION_TIMEFRAME} bars for the ${sessionDate} session`);
       }
 
-      const result = walkShadowTrade({
+      const walkInput: ShadowWalkInput = {
         direction: row.direction,
         entry: Number(row.entry),
         stopLoss: Number(row.stop_loss),
@@ -411,7 +460,9 @@ export async function walkShadowRows(
         sharesOutstanding: ref?.sharesOutstanding ?? null,
         assetClass: crypto ? "crypto" : "us_equity",
         tp1: row.tp1 == null ? null : Number(row.tp1),
-      });
+        mtp: row.target == null ? null : Number(row.target),
+      };
+      const result = walkShadowTrade(walkInput);
       const callWrite = result.call ? { call_outcome: result.call } : {};
       // A trade already decided is re-read only for its call: its recorded
       // outcome stands (the daily window the exit reads slides over time, so
@@ -447,6 +498,8 @@ export async function walkShadowRows(
           fill_price: result.fillPrice,
           evaluated_at: now.toISOString(),
           checked_at: now.toISOString(),
+          // The exit profiles over the same fill (migration 0159), shadow only.
+          profile_outcomes: walkShadowProfiles(walkInput),
           ...callWrite,
         })
         .eq("id", row.id);
