@@ -7,6 +7,7 @@
  * short side stays short rather than padded.
  */
 
+import { getActiveWeightSet } from "@/lib/scoring/active-weights";
 import { after, NextRequest, NextResponse } from "next/server";
 import { MARKET_DATA_UNAVAILABLE, SyntheticMarketDataError } from "@/lib/data/feed-mode";
 import { FULL_UNIVERSE_TOP, runMarketScan } from "@/lib/marketScan";
@@ -136,9 +137,13 @@ async function runAndPersist(options: { fanOutToProfiles: boolean } = { fanOutTo
   let persistedCount = 0;
   let persistError: string | null = null;
   try {
+    // The live model's version, for the decision record (migration 0161).
+    const modelVersion = await getActiveWeightSet()
+      .then((w) => w.version)
+      .catch(() => null);
     const rows = [
-      ...buildScanRows(output.scanDate, "bullish", output.bullish),
-      ...buildScanRows(output.scanDate, "bearish", output.bearish),
+      ...buildScanRows(output.scanDate, "bullish", output.bullish, modelVersion),
+      ...buildScanRows(output.scanDate, "bearish", output.bearish, modelVersion),
     ];
     const refusal = publishRefusal(output);
     if (refusal) {
