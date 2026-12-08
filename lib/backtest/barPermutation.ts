@@ -27,15 +27,15 @@
  * add-one form, so p is never 0 and a finite N is not over-claimed
  * (Phipson and Smyth 2010). An engineering choice, labelled.
  *
- * Design basis (AGENTS.md mandate). Gann: none, this is measurement of the
- * translation, not a rule; his own bar on a rule is "prove the rules to
- * yourself first" (W006 Ch. II, pp.6-9). Cycles: Dewey's test of a periodicity
- * against chance (W039, W040); the same standard is applied to a rule found or
- * ported by search. Hermetic: Cause and Effect, a result is credited only past
- * what shuffled prices would give. Law of Creation: rule ⊗ shuffled prices;
- * the p-value exists in neither alone. Plateau: a result that holds at
- * neighbouring settings is Correspondence (one law, nearby scales); a spike
- * one step wide is read as a porting defect or luck first.
+ * Design basis (AGENTS.md mandate). Method: none, this is measurement of the
+ * translation, not a rule; the source's own bar on a rule is to prove it to
+ * yourself first (ref: SRC-004). Cycles: the test of a periodicity against
+ * chance (ref: SRC-021, SRC-022); the same standard is applied to a rule found
+ * or ported by search. Design principle: Cause and Effect, a result is credited
+ * only past what shuffled prices would give. Creation question: rule paired
+ * with shuffled prices; the p-value exists in neither alone. Plateau: a result
+ * that holds at neighbouring settings is Correspondence (one law, nearby
+ * scales); a spike one step wide is read as a porting defect or luck first.
  */
 
 import type { Bar } from "@/lib/types";
