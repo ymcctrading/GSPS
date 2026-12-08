@@ -23,6 +23,7 @@ import { after } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { MarketDataProvider } from "@/lib/data/provider";
 import { syntheticDataRefusal } from "@/lib/data/feed-mode";
+import { readAllRows } from "@/lib/supabase/readAllRows";
 import { availableBars, resolveFeedPolicy } from "@/lib/data/timeliness";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { inQuietHours } from "@/lib/entitlements/delivery";
@@ -98,20 +99,7 @@ export async function loadGapAudience(service: SupabaseClient): Promise<Map<stri
   return audience;
 }
 
-const PAGE = 1000;
-
-/** Every row of a query, a page at a time. A failed page throws, so a partial audience is never read as whole. */
-export async function readAllRows<T>(
-  page: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
-): Promise<T[]> {
-  const out: T[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await page(from, from + PAGE - 1);
-    if (error) throw new Error(error.message);
-    out.push(...((data ?? []) as T[]));
-    if (!data || data.length < PAGE) return out;
-  }
-}
+export { readAllRows };
 
 /** The latest lists' resting, expired and retired flags, and each symbol's best score. */
 async function readListFlags(service: SupabaseClient, symbols: string[]): Promise<{ skip: Set<string>; scores: Map<string, number> }> {
@@ -120,11 +108,18 @@ async function readListFlags(service: SupabaseClient, symbols: string[]): Promis
   const { data: latest } = await service.from("daily_scans").select("scan_date").order("scan_date", { ascending: false }).limit(1).maybeSingle();
   if (!latest?.scan_date) return { skip, scores };
   for (let i = 0; i < symbols.length; i += CHUNK) {
-    const { data } = await service
+    const chunk = symbols.slice(i, i + CHUNK);
+    const { data, error } = await service
       .from("daily_scans")
       .select("symbol, score, output_state, detail")
       .eq("scan_date", latest.scan_date)
-      .in("symbol", symbols.slice(i, i + CHUNK));
+      .in("symbol", chunk);
+    // Flags unread: say nothing about those symbols rather than risk a resting,
+    // expired or retired plan.
+    if (error) {
+      for (const sym of chunk) skip.add(sym);
+      continue;
+    }
     for (const r of (data ?? []) as { symbol: string; score: number | string | null; output_state: string | null; detail: Record<string, unknown> | null }[]) {
       if (r.output_state !== "Execute" && r.output_state !== "Watch") continue;
       const d = r.detail ?? {};
@@ -201,7 +196,16 @@ export async function runPremarketGapCheck(
     let push = 0;
     const pushOn = vapidConfig() !== null;
     const { data: prefRows } = pushOn
-      ? await service.from("notification_preferences").select("user_id, push_enabled, min_score, quiet_hours_enabled")
+      ? {
+          data: await readAllRows((f, t) =>
+            service
+              .from("notification_preferences")
+              .select("user_id, push_enabled, min_score, quiet_hours_enabled")
+              .in("user_id", [...audience.keys()])
+              .order("user_id")
+              .range(f, t),
+          ).catch(() => []),
+        }
       : { data: [] };
     const prefs = new Map(
       ((prefRows ?? []) as { user_id: string; push_enabled: boolean | null; min_score: number | null; quiet_hours_enabled: boolean | null }[]).map((p) => [p.user_id, p]),
