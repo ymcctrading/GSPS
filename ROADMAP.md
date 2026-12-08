@@ -6,7 +6,7 @@
 governs what is built and in what order. It joins this roadmap with the parity
 documents, the method's books, the cycle literature, SRC-034 and the Law of Creation.
 This file keeps each phase's detail and history.
-**Last updated:** 2026-11-12 (Q4 order audit trail export built early). Previously 2026-10-23 (Q2 indicator periods and saved presets built). Previously 2026-10-22 (Q2 advanced orders: automated pyramid adds on
+**Last updated:** 2026-12-08 (every Q2, Q3 and Q4 line re-read against `main` and the build order reset in `docs/SYNTHESIZED_ROADMAP.md` Part 4b, after the owner's 2026-11-09 to 2026-12-07 standing rules; Part 0 there). Previously 2026-11-12 (Q4 order audit trail export built early). Previously 2026-10-23 (Q2 indicator periods and saved presets built). Previously 2026-10-22 (Q2 advanced orders: automated pyramid adds on
 paper, OCO answered by the method's no-fixed-target rule; see
 `docs/SYNTHESIZED_ROADMAP.md` Part 5 item 3. Also Q2's crypto scanner started
 on Alpaca's free data, and Q2's Performance replay UI built as the Scanner's

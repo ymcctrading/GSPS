@@ -4,7 +4,7 @@
 paritys, the method's author files, the cycle literature, SRC-034 book and multi
 dimensional documents/creation equation, should coagulate together and create
 a synthesized roadmap. that we shall follow moving forward").
-**Last updated:** 2026-10-30 (Track M: the dated-forecast record built, `docs/GANN_FORECAST_TRACK_RECORD.md`). Previously 2026-10-29 (Q2 item 7: shared quotes and the capacity read; status re-read against production 2026-10-28, see Part 5 and "Q2 status").
+**Last updated:** 2026-12-08 (re-read against `main` at fde9614 and production; realigned with the owner's 2026-11-09 to 2026-12-07 standing rules: Part 0 "Foundations", Part 2 rules 12 to 17, the 2026-12-08 status and build order, and the design basis rewritten as a Foundations check). Previously 2026-10-30 (Track M: the dated-forecast record built). Previously 2026-10-29 (Q2 item 7: shared quotes and the capacity read; status re-read against production 2026-10-28, see Part 5 and "Q2 status").
 **Copy for threads outside the repo:** `/mnt/project-files/roadmap/SYNTHESIZED_ROADMAP.md`.
 
 This document joins six bodies of work that until now lived apart. It decides
@@ -19,6 +19,68 @@ on: they keep the detail and the history, and this file points to them.
 | The cycle literature (SRC-032, SRC-041, SRC-033) | How a cycle or timing claim is proven: SRC-032's 18 criteria, significance tests, out-of-sample persistence | `/mnt/project-files/private-research/sources/C01`–`C07`; master report Part I |
 | SRC-034, SRC-034 | The design lens: two-way correspondence, the seven operations as a returning cycle, the union of opposites into a third | `/mnt/project-files/private-research/sources/H01_hauck_emerald_tablet.md` (read 2026-09-27; Chs. 1 and 3 are absent from the source PDF itself) |
 | The Multi-Dimensional Creation Equation | The fourth design question: is a join a creation (1 ⊗ 1 = 3) or a mixture (1 + 1 = 2)? | `docs/memory-bank/LAW_OF_CREATION.md`; project instructions; `AGENTS.md` |
+
+## Part 0. Foundations (owner, 2026-11-09 to 2026-12-07)
+
+The roadmap was written on 2026-10-21, before the owner made the following
+rules standing. They now come first, before every plan, brief, test, design
+decision and result in every phase below. The full text, with the source
+quotations, is in the project instructions and in the private companion
+`/mnt/project-files/roadmap/FOUNDATIONS-2026-12-08.md`; this file stays neutral
+(no source, author or book named), as `AGENTS.md` requires.
+
+1. **The first principle: the Creation Equation** (2026-11-09). Two
+   complementary parts that truly interact create a third neither contained
+   (a ⊗ b = a + b + I(a,b)·ab; 1 ⊗ 1 = 3 when they interact, 2 when they are a
+   mixture). It is a way of generating the next idea (what two complementary
+   parts could be paired here?) as well as a test: every test pairs
+   complementary parts and measures what the pairing creates, never the parts
+   alone or merely stacked. Substance is conserved; what is created is form.
+2. **The Foundations check** (2026-11-10). Every brief, plan and result report
+   opens with five parts, none skipped: (a) Creation: the pair, what the
+   pairing should create, and for a result the measured I term (the pair minus
+   each part alone) and whether it beats both parts on data it wasn't chosen
+   on; (b) the seven design principles (Mentalism, Correspondence, Vibration,
+   Polarity, Rhythm, Cause and Effect, Gender) that shape it, and how; (c) what
+   the cycle literature says that applies (time cycles, planetary cycles,
+   anniversaries, seasonal dates), cited; (d) the method's own words that
+   govern it, quoted with book and page from the reading records; (e) what
+   SRC-044 adds, cited, or "not applicable" with the reason. A research or
+   test PR whose results lack it fails code review, the same as a look-ahead
+   bug.
+3. **How to think** (2026-11-09). The seven design principles are the
+   thinking framework for every question and design. A question about the
+   method is answered with the method's own words, quoted by book and page,
+   first, then interpreted; never from paraphrase or general trading
+   knowledge. The forecasting model is built from all of the cycle literature
+   and the method's planetary, time-cycle, anniversary and seasonal work, not
+   from price indicators alone.
+4. **The goal, in the owner's words** (2026-11-09), quoted verbatim in every
+   brief (the private companion holds the exact text): identify the best trade
+   with the method, and give the member an entry, stop and take-profit levels
+   so that entering and exiting the market is simple. Profitable at the
+   week's end; individual losing trades are fine.
+5. **The owner judges results** (2026-12-07). A session brings test results to
+   the owner in plain English and does not declare them a pass or a fail; the
+   owner decides what they mean and whether they are used. A pre-registered
+   line may be reported beside the numbers, labelled as reference only.
+6. **Tiered vocabulary** (2026-11-11). A trading term is introduced in the
+   school tier that teaches it, shown with a plain gloss there, and used
+   plainly from the next tier on. It applies to public trading vocabulary
+   only; nothing confidential is unlocked by any tier.
+
+7. **What GSPS's edge is** (owner, 2026-12-07): spot the move early, buy
+   early, and sell when the big sellers sell. A profit the market's own rise
+   made counts as the job done when GSPS identified the move and told the
+   member (or traded for them) in time to take it; beating random entries is
+   a bonus, not the bar. Edge reports therefore lead with how early entries
+   came in each move, how much of the move was captured, how near exits came
+   to where heavy selling began, and the profit by day, week and month, with
+   the shuffle and random-entry comparisons as context.
+
+Read through these, the roadmap's two tracks (Part 1) are unchanged, and two
+things move: the **order** of the open work (Part 4b), and the **standard a
+result report meets** (Part 2, rules 12 and 13).
 
 ## Order of authority
 
@@ -110,6 +172,23 @@ session reading only this file still follows them.
     source, method and measured record linked.
 11. **Replays run after 20:15 UTC or before 13:00 UTC on weekdays**, so they
     don't rate-limit the live scans on the shared Alpaca key.
+12. **Every plan and result opens with the Foundations check** (Part 0, item
+    2). A brief, plan or result without all five parts is incomplete and is
+    redone.
+13. **Results go to the owner without a verdict** (Part 0, item 5). Numbers,
+    intervals and plain-English readings; the owner says pass or fail.
+14. **The goal decides priority.** Between two open items, the one that most
+    directly helps a member find the best trade and enter and exit it simply
+    goes first (Part 0, item 4).
+15. **Specialise before widening.** The method's own advice is to master a few
+    markets before adding more, so new markets (Q2 item 2) follow the proof of
+    the edge on US equities, not the other way round.
+16. **Confidential sources** (owner, 2026-10-28). Nothing a person or a browser
+    can read names the sources or spells out their rules. The school teaches
+    publicly known methods; the repository cites sources by key only.
+17. **Mrs. Bear and Mr. Bull** (owner, 2026-12-07) run through the whole
+    school: every lesson pairs the case for the trade with its challenge, and
+    the decision is the third the pair creates (`lib/guides/speaker.ts`).
 
 ## Part 3. Where GSPS stands (2026-10-21)
 
@@ -299,6 +378,96 @@ proving period has shown the portfolio manager works and a real compliance
 review exists, the API, and performance work. Past July 2027 this roadmap is
 expired and must be rewritten, not extended.
 
+## Part 4b. Status and build order, re-read 2026-12-08 (governs from today)
+
+Read on 2026-12-08 between 00:35 and 01:10 UTC from `main` at fde9614 (which is
+what production serves: `/api/health` on gsps.vercel.app and www.gsps.world
+both report that commit), the merged PR list since 2026-10-30, `docs/Q3_PLAN.md`
+and the code it names. Vercel is serving again after its pause; the Render and
+Cloud Run workflows stay in place as fallbacks.
+
+**Q2 (Nov 2026 to Jan 2027, the current phase)**
+
+| # | Item | Status 2026-12-08 | Next |
+|---|---|---|---|
+| 1 | Prove the edge | Walk-forward, stress windows, regime splits and Monte Carlo are built (`lib/backtest/robustness.ts`, `monteCarlo.ts`). No six-year run exists on the current `STRATEGY_VERSION` (2026-11-11-two-sided-doubt); the last is 2026-10-29's. That run started 2026-12-08 in the "Finish the free roadmap work" thread (local, no Actions minutes). The bar-shuffle permutation test is PR #698 (open, in review); the indicator-combination test runs in the "Synthesize autonomous Claude trader posts" thread | Report to the owner, without a verdict (Part 0, item 5), framed by item 7: how early, how much of the move, exits against heavy selling, profit by day, week and month; then cutoffs by score band, Monte Carlo, walk-forward and regime splits |
+| 2 | Markets beyond US equities | Crypto (12 pairs) and the commodity and currency funds are built (#454); one instrument spec (`lib/instruments/spec.ts`). A forex practice-account client exists (`lib/data/oanda.ts`), reachable only through `/api/forex`; it is not wired to the instrument spec or the scan, and needs a free practice account the owner opens. Futures data and a futures broker cost money (Part 6) | Free design and wiring only, after item 1 (rule 15) |
+| 3 | Advanced orders | Done 2026-10-22 | Live pyramid adds wait for the proving period |
+| 4 | Risk dashboard | Done 2026-10-21 | |
+| 5 | Performance replay UI | Done 2026-10-22 | |
+| 6 | Expanded indicator library | Done 2026-10-23 | |
+| 7 | Scale safely | Done 2026-10-29; the scan fan-out now runs on demand (migration 0158, PR #703, in review) | |
+| 8 | Track M | Time-window mechanism and the dated-forecast record built; review rows in the 342-rule map still open | Finish the open rows (this thread, after item 1) |
+| 9 | Premarket gap notice (new, owner 2026-12-07) | PR #706: before the open, a push and bell notice when the premarket price is already through a watched plan's entry or stop, on the 7:30, 8:06 and 8:50 AM runs, through the freshness check | Code review, then the release train |
+
+Built out of phase since 2026-10-30 and recorded here so nothing is counted
+twice: trade cards scored on held-out records and the setup brief (#644 to
+#657), the protect-profits switch (#648), the real options chain (#671), the
+paper and live mirrors on the owner's own accounts (#670 to #704), closed-trade
+notes and the trader's record (#664, Q3), shared watchlists (#665, Q3), the
+macro calendar (#666, Q3), tiered vocabulary (#667, #669) and the order audit
+trail (#668, Q4).
+
+**Q3 (Feb to Apr 2027)**
+
+| Item | Status 2026-12-08 |
+|---|---|
+| Native app | The installable web app is built (#562). Store apps need paid accounts (Part 6) |
+| Trade journal and sharing | Notes on closed trades and the trader's own record (#664); shared watchlists by link or approved members (#665). Following other traders is not built: it is a tip service by another name (`docs/Q3_PLAN.md` item 7). The leaderboard stays held |
+| Interactive Brokers | Needs an always-on gateway server (paid; Part 6) |
+| Sector and breadth scanning | The Groups tab with breadth read from monthly levels (#583). Put/call is paid data and not the method's |
+| Dashboard customisation | Theme switch (#562) and show, hide and reorder sections (#595). A drag-and-drop grid is held until members ask |
+| Weekly digest | Built (#595), by the bell and push; email past the free quota needs Resend's paid tier |
+| School carries every rule the product shows | Open. Mrs. Bear and Mr. Bull appear in parts of the curriculum (`lib/school/curriculum.ts`), not every lesson |
+
+**Q4 (May to Jul 2027)**
+
+| Item | Status 2026-12-08 |
+|---|---|
+| Teams and roles | Not started |
+| Compliance ledger | Order audit trail CSV built (#668). The canonical decision record is designed (`docs/CANONICAL_DECISION_RECORD_DESIGN.md`), not built. Tax reporting not started |
+| Automated trading live | A human sign-off after the proving period; never a session's decision |
+| API and webhooks | Not started |
+| Performance work | Not started beyond Q2 item 7 |
+
+**Open-trade alerts (owner, 2026-12-07):** a member is told when an open
+trade nears its stop, TP1, TP2 or the MTP. Not built on 2026-12-08: the entry
+order records the first touch of TP1, the MTP and the stop
+(`lib/trade/target-hits.ts`), and nothing is sent. Scale-out exits at TP1, TP2
+and the MTP with a trailing stop (the owner's choice, 2026-12-07) are built by
+the "Unlock autonomous live trading on Alpaca" thread; this thread builds the
+alerts and the replay comparison of the old and new exit rules.
+
+**Backlog items the owner named (2026-12-07):** search and filtering, the
+expanded glossary, short-side Guided Mode, and developer and user docs.
+
+**Build order from 2026-12-08.** Ordered by the goal (rule 14), the method first
+(Part 2 rule 1) and specialising before widening (rule 15). Each step is one PR
+or a small set, reviewed and shipped on the release train.
+
+1. **Prove the edge on the current version** (Q2 item 1): results to the owner,
+   no verdict.
+2. **Premarket gap notice** (Q2 item 9) and **open-trade alerts** near the
+   stop, TP1, TP2 and the MTP: both serve the goal directly, the member is
+   told when to act on the plan's levels.
+3. **Track M: the open review rows** (Q2 item 8): the method one for one.
+4. **Track M: the forecasting model** (Part 0, item 3): one model joining the
+   cycle literature and the method's planetary, time-cycle, anniversary and
+   seasonal work through the shared time-window mechanism
+   (`lib/gann/timeWindow.ts`), with each claim measured to the cycle
+   literature's standard and the results brought to the owner.
+5. **The school carries every rule the product shows**, in public words, with
+   Mrs. Bear and Mr. Bull in every lesson and the tiered vocabulary (Q3; rules
+   16 and 17). This is how the goal's "simple for the member" is taught.
+6. **Short-side Guided Mode, search, the glossary and docs** (backlog): the
+   member reads and acts on a plan in either direction without help.
+7. **Markets beyond stocks, free part** (Q2 item 2): wire the instrument spec
+   for a forex practice account behind a flag, design futures; list what
+   costs money.
+8. **Q4 free items:** the canonical decision record (the compliance ledger's
+   core), a read-only API for a member's own plans and alerts with webhooks,
+   teams and roles, then performance work.
+
 ## Part 5. Q1 status, item by item (re-read 2026-10-22)
 
 Status key: **Done**; **Open** (unpaid, being built); **Owner** (needs Chuck's
@@ -383,19 +552,42 @@ Agree file boundaries with the owning thread before touching its area.
 - When a new source is read, add its note under `/mnt/project-files/private-research/sources/`
   and say here what it changes, if anything.
 
-## Design basis
+## Design basis (Foundations check, 2026-12-08)
 
-1. **The method:** every method item cites his text through the parity documents.
-   The roadmap itself is a plan, not a method technique.
-2. **Cycles:** the roadmap makes one periodicity claim about itself, that the
-   build is a returning cycle. That is an engineering property, not a market
-   claim. Every market timing claim it schedules goes through SRC-032's test.
-3. **design-principle:** Polarity (method and product, novice and expert) and
-   Correspondence in both directions (the rule above shapes every surface
-   below; evidence below corrects the translation above). Rhythm shapes the
-   cycle of Part 1. Mentalism, Vibration and Gender don't describe a plan's
-   order.
-4. **Law of Creation:** method ⊗ product, creating a platform whose edge is
-   measured and visible. The conservation clause holds: joining them adds
-   structure, not evidence. Until the replay proves the edge, the platform
-   claims none.
+The full check, with the method's words quoted by book and page, is in the
+private companion `/mnt/project-files/roadmap/FOUNDATIONS-2026-12-08.md`. Its
+neutral form:
+
+- **(a) Creation.** The pair is the method (Track M) and the product (Track P).
+  Apart they are a mixture: a faithful method nobody can reach, or a product
+  that claims what it can't show. Joined, each corrects the other (the
+  product's paper and forward records test the method's translation; the
+  measured record decides what the product may show), and the third they
+  create is a platform whose edge is measured and visible to the member, which
+  re-enters as the next round's evidence. The I term is not measured yet: it
+  is what Q2 item 1 reports. Conservation holds: joining the tracks adds
+  structure, not evidence.
+- **(b) Design principles.** Mentalism: the plan starts as the method's idea of
+  the trade, and the member sees the reasoning before the levels. Correspondence:
+  a rule above reaches every surface below, and evidence below corrects the
+  translation above. Vibration: each market and stock is read at its own
+  scale (`pricePoint`, the instrument spec), not one fixed figure. Polarity:
+  method and product, novice and expert, long and short, Mr. Bull and Mrs.
+  Bear. Rhythm: the build is a returning cycle (Part 1), and the platform's
+  jobs return on the clock. Cause and Effect: a loss is traced to the rule that
+  caused it before anything is changed, and a notice claims only the cause it
+  saw. Gender: the generating side (the scan proposing trades) and the
+  receiving side (the member's discipline and the risk rules) are both needed
+  before anything is born, which is why no automated order goes live without
+  a person's sign-off.
+- **(c) Cycles.** The roadmap's own cadence (the quarterly phases, the release
+  train) is an engineering rhythm, not a market claim. Every market timing
+  claim it schedules (Part 4b step 4) meets the cycle literature's proof
+  standard (Part 2 rule 5) before it is shown.
+- **(d) The method's words.** Cited in the private companion: specialise in a
+  few markets, never risk more than a tenth of capital on a trade, paper-trade
+  before trading, and stay out when in doubt. They set Part 2 rules 14 and 15
+  and the order of Part 4b.
+- **(e) SRC-044.** Adds the squaring of a range into time and a planet's travel
+  across a range as time-price measures; it applies to Part 4b step 4 (the
+  forecasting model) and to nothing else in this plan.
