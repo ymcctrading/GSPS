@@ -36,6 +36,7 @@ import {
   listOpenPositions,
 } from "@/lib/brokers/simulator";
 import { isProtectiveOrder } from "@/lib/trade/kill-switch";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { capitalRuleRefusal, riskTenthRefusal, type CapitalRuleRefusal } from "@/lib/risk/gannCapital";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
 import { readProfitCeiling } from "@/lib/risk/profitPeak";
@@ -72,6 +73,7 @@ export async function restingEntryRefusal(
   );
 
   const capital = capitalRuleRefusal({
+    ownerTest: await isOwnerUserId(userId),
     capital: equity,
     symbol,
     price: order.price,

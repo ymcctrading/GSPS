@@ -72,6 +72,7 @@ import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
 import { gateResolvedAction } from "@/lib/risk/cooldown";
 import { liveReserveRefusal } from "@/lib/trade/live-reserve";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { profileColumnsFor } from "@/lib/trade/exit-profile-plan";
 import { paperEquity } from "@/lib/portfolio/paper-equity";
 import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
@@ -873,6 +874,7 @@ async function placeChecked(
     // an option contract is not a share.
     if (input.assetClass === "equity") {
       const refusal = capitalRuleRefusal({
+        ownerTest: await isOwnerUserId(userId),
         capital: equity > 0 ? equity : 0,
         symbol: candidateSymbol,
         price: referencePrice,
@@ -1619,6 +1621,7 @@ async function placeLiveChecked(
     }
     // Gann's capital rules (Q4, Q6), the same check as the paper path.
     const refusal = capitalRuleRefusal({
+      ownerTest: await isOwnerUserId(userId),
       capital: equity > 0 ? equity : 0,
       symbol: input.symbol,
       price: referencePrice,

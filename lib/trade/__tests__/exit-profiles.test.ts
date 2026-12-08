@@ -60,16 +60,23 @@ describe("resolveProfileLevel", () => {
 
 describe("profileWalkLegs", () => {
   const ctx = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 };
-  it("cautious: half at TP1 with the skip rule, entry locked at TP1, the rest at the MTP while TP2 is not its own level", () => {
+  it("cautious (restored night setting): half at TP1, entry locked at TP1, the rest at the MTP, no skip and no TP2 step", () => {
     expect(profileWalkLegs(EXIT_PROFILES.cautious, ctx)).toEqual({
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
+      protect: { tp1: 106, mtp: 115 },
+    });
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 110 }).scaleOuts).toHaveLength(1);
+  });
+  it("stepped: half at TP1 with the skip rule, the rest at the MTP while TP2 is not its own level", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.stepped, ctx)).toEqual({
       scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: true }],
       protect: { tp1: 106, mtp: 115 },
     });
     // The plan's TP2 equal to the MTP (as today) is no step of its own.
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 115 }).scaleOuts).toHaveLength(1);
+    expect(profileWalkLegs(EXIT_PROFILES.stepped, { ...ctx, tp2: 115 }).scaleOuts).toHaveLength(1);
   });
-  it("cautious steps: a quarter more at TP2 when it is its own level", () => {
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 110 }).scaleOuts).toEqual([
+  it("stepped: a quarter more at TP2 when it is its own level", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.stepped, { ...ctx, tp2: 110 }).scaleOuts).toEqual([
       { price: 106, fraction: 0.5, skipWhenConfirmed: true },
       { price: 110, fraction: 0.25, skipWhenConfirmed: false },
     ]);
@@ -123,7 +130,7 @@ describe("walkGannExit with profile legs", () => {
       ...Array.from({ length: 29 }, (_, i) => bar(`2026-09-${String(i + 1).padStart(2, "0")}T04:00:00Z`, 100, 101, 99, 100, 1000)),
       bar("2026-10-16T04:00:00Z", 100, 106, 99, 105, 2000),
     ];
-    const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 });
+    const legs = profileWalkLegs(EXIT_PROFILES.stepped, { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 });
     const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: daily, crossedLevel: null, ...legs });
     expect(walked.exit).toBeCloseTo(106, 9);
   });
@@ -136,7 +143,7 @@ describe("walkGannExit steps", () => {
       bar("2026-10-19T14:45:00Z", 101, 111, 100.5, 110),
       bar("2026-10-19T15:00:00Z", 110, 116, 109, 115),
     ];
-    const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, tp2: 110, mtp: 115 });
+    const legs = profileWalkLegs(EXIT_PROFILES.stepped, { long: true, entry: 100, stop: 96, tp1: 106, tp2: 110, mtp: 115 });
     const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: [], crossedLevel: null, ...legs });
     expect(walked.reason).toBe("master_target");
     // 0.5 x 6 + 0.25 x 10 + 0.25 x 15 = 9.25 a unit.
@@ -161,6 +168,7 @@ describe("tier mapping (owner, 2026-12-08)", () => {
     for (const t of TIER_ORDER) {
       const { default: d, allowed } = getEntitlementPolicy(t).exitProfiles;
       expect(allowed).toContain("goldilocks");
+      expect(allowed).toContain("stepped");
       expect(allowed).toContain(d);
     }
   });
@@ -180,7 +188,7 @@ describe("all-time highs (owner, 2026-12-08): the live exit decides", () => {
   });
   it("drops only the levels above the prior high", () => {
     expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: 110 })).toEqual({
-      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: true }],
+      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
       protect: { tp1: 106, mtp: null },
     });
     expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 105 })).toEqual({ protect: { tp1: 104, mtp: null } });
