@@ -13,7 +13,7 @@ const long = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 114 };
 describe("buildStoredProfile", () => {
   it("cautious: half at TP1, the rest at the MTP (TP2 is not its own level yet)", () => {
     const p = buildStoredProfile("cautious", long)!;
-    expect(p.legs.scaleOuts).toEqual([{ price: 106, fraction: 0.5, skipWhenConfirmed: true }]);
+    expect(p.legs.scaleOuts).toEqual([{ price: 106, fraction: 0.5, skipWhenConfirmed: false }]);
     expect(p.legs.protect).toEqual({ tp1: 106, mtp: 114 });
     expect(p.steps).toEqual([]);
   });
@@ -53,10 +53,14 @@ describe("planProfileSteps", () => {
     const profile = withSteps(buildStoredProfile("cautious", long)!, [{ kind: "reduce", i: 0, qty: 5, price: 106 }], "t");
     expect(await planProfileSteps(base({ profile, best: 110, runnerQty: 5 }))).toEqual([]);
   });
-  it("skips the first step when volume and volatility confirm, and says so once", async () => {
-    const acts = await planProfileSteps(base({ best: 107, confirmed: async () => true }));
+  it("cautious (no skip rule) reduces at TP1 even when volume and volatility confirm", async () => {
+    expect(await planProfileSteps(base({ best: 107, confirmed: async () => true }))).toEqual([{ kind: "reduce", i: 0, qty: 5, price: 106 }]);
+  });
+  it("stepped skips the first step when volume and volatility confirm, and says so once", async () => {
+    const stepped = buildStoredProfile("stepped", long)!;
+    const acts = await planProfileSteps(base({ profile: stepped, best: 107, confirmed: async () => true }));
     expect(acts).toEqual([{ kind: "skip", i: 0, price: 106 }]);
-    const profile = withSteps(buildStoredProfile("cautious", long)!, acts, "t");
+    const profile = withSteps(stepped, acts, "t");
     expect(await planProfileSteps(base({ profile, best: 108, confirmed: async () => true }))).toEqual([]);
   });
   it("never sells the last share", async () => {
@@ -75,7 +79,7 @@ describe("planProfileSteps", () => {
     expect(await planProfileSteps(base({ profile: p, best: 106 }))).toEqual([{ kind: "reduce", i: 0, qty: 5, price: 106 }]);
   });
   it("two priced steps: both can fill in one pass, the second taking its own share", async () => {
-    const p = buildStoredProfile("cautious", { ...long, tp2: 110 })!;
+    const p = buildStoredProfile("stepped", { ...long, tp2: 110 })!;
     const a = await planProfileSteps(base({ profile: p, best: 111, confirmed: async () => false }));
     expect(a).toEqual([
       { kind: "reduce", i: 0, qty: 5, price: 106 },
@@ -83,7 +87,7 @@ describe("planProfileSteps", () => {
     ]);
   });
   it("a skipped first step hands its share to the next", async () => {
-    const p = buildStoredProfile("cautious", { ...long, tp2: 110 })!;
+    const p = buildStoredProfile("stepped", { ...long, tp2: 110 })!;
     const a = await planProfileSteps(base({ profile: p, best: 111, confirmed: async () => true }));
     expect(a).toEqual([
       { kind: "skip", i: 0, price: 106 },
@@ -94,7 +98,7 @@ describe("planProfileSteps", () => {
 
 describe("stepTotals and withSteps", () => {
   it("counts only shares actually sold", () => {
-    const p = withSteps(buildStoredProfile("cautious", long)!, [{ kind: "reduce", i: 0, qty: 5, price: 106 }, { kind: "skip", i: 1, price: 110 }], "t");
+    const p = withSteps(buildStoredProfile("stepped", long)!, [{ kind: "reduce", i: 0, qty: 5, price: 106 }, { kind: "skip", i: 1, price: 110 }], "t");
     expect(stepTotals(p)).toEqual({ qty: 5, notional: 530 });
     expect(stepTotals(null)).toEqual({ qty: 0, notional: 0 });
   });
