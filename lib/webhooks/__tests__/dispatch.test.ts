@@ -38,7 +38,7 @@ describe("runWebhookDispatch", () => {
     const db = await setup();
     const post = vi.fn(async () => ({ status: 204, error: null }));
     const s = await runWebhookDispatch(db.client, { now: () => T0, post });
-    expect(s).toEqual({ claimed: 1, delivered: 1, failed: 0, abandoned: 0 });
+    expect(s).toEqual({ claimed: 1, delivered: 1, failed: 0, abandoned: 0, released: 0 });
     const [url, headers, body] = post.mock.calls[0] as unknown as [string, Record<string, string>, string];
     expect(url).toBe("https://hooks.example.com/x");
     expect(JSON.parse(body)).toMatchObject({ type: "alert", alert: { symbol: "AAPL", kind: "Execute" } });
@@ -86,5 +86,16 @@ describe("runWebhookDispatch", () => {
     const s = await runWebhookDispatch(db.client, { now: () => T0, post });
     expect(s.claimed).toBe(0);
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it("hands unsent rows back when the call runs out of time", async () => {
+    const { runWebhookDispatch } = await import("@/lib/webhooks/dispatch");
+    const db = await setup();
+    const post = vi.fn();
+    let t = T0.getTime();
+    const s = await runWebhookDispatch(db.client, { now: () => new Date((t += 1000)), post, deadlineMs: 500 });
+    expect(s.released).toBe(1);
+    expect(post).not.toHaveBeenCalled();
+    expect(db.tables.webhook_outbox[0].claimed_until).toBeNull();
   });
 });

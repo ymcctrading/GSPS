@@ -29,6 +29,8 @@ import { signWebhook } from "@/lib/webhooks/sign";
 import { guardedLookup, validateWebhookUrl } from "@/lib/webhooks/urlGuard";
 
 export const BATCH = 50;
+/** Stop starting new sends this long after the call began (the route's budget is 60 s; one send takes at most POST_TIMEOUT_MS). */
+export const SEND_DEADLINE_MS = 45_000;
 export const CLAIM_MS = 2 * 60_000;
 export const POST_TIMEOUT_MS = 5_000;
 /** Waits after the 1st, 2nd, 3rd and 4th failed try; the 5th failure gives up. */
@@ -78,6 +80,13 @@ export const httpsPost: Poster = (url, headers, body) =>
         res.on("error", () => done({ status: res.statusCode ?? null, error: null }));
       },
     );
+    // `timeout` above is the socket's idle time; this caps the whole exchange,
+    // so an address that trickles its answer can't hold the call.
+    const overall = setTimeout(() => {
+      req.destroy();
+      done({ status: null, error: "timed out" });
+    }, POST_TIMEOUT_MS);
+    req.on("close", () => clearTimeout(overall));
     req.on("timeout", () => {
       req.destroy();
       done({ status: null, error: "timed out" });
@@ -106,6 +115,8 @@ export interface DispatchSummary {
   delivered: number;
   failed: number;
   abandoned: number;
+  /** Claimed but handed back unsent when the call ran out of time. */
+  released: number;
 }
 
 function readSecret(stored: string): string | null {
@@ -119,11 +130,11 @@ function readSecret(stored: string): string | null {
 
 export async function runWebhookDispatch(
   service: SupabaseClient,
-  opts: { now?: () => Date; post?: Poster } = {},
+  opts: { now?: () => Date; post?: Poster; deadlineMs?: number } = {},
 ): Promise<DispatchSummary> {
   const now = opts.now ?? (() => new Date());
   const post = opts.post ?? httpsPost;
-  const summary: DispatchSummary = { claimed: 0, delivered: 0, failed: 0, abandoned: 0 };
+  const summary: DispatchSummary = { claimed: 0, delivered: 0, failed: 0, abandoned: 0, released: 0 };
   const start = now();
   const nowIso = start.toISOString();
 
@@ -169,7 +180,15 @@ export async function runWebhookDispatch(
       .eq("id", row.id);
   };
 
-  for (const row of rows) {
+  const deadline = start.getTime() + (opts.deadlineMs ?? SEND_DEADLINE_MS);
+  for (const [i, row] of rows.entries()) {
+    if (now().getTime() >= deadline) {
+      // Hand the rest back now rather than leaving them claimed for CLAIM_MS.
+      const rest = rows.slice(i).map((r) => r.id);
+      await service.from("webhook_outbox").update({ claimed_until: null }).in("id", rest);
+      summary.released = rest.length;
+      break;
+    }
     const ep = endpoints.get(row.endpoint_id);
     const alert = alerts.get(row.notification_id);
     if (!ep || !ep.active) {
