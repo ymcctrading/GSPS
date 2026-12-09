@@ -239,6 +239,11 @@ const GROUPS: { heading: string; terms: Term[] }[] = [
           "An order to buy at a set price or lower. It waits below the market for price to come down to it, so it may never fill if price runs away.",
       },
       {
+        term: "Extended hours",
+        plain:
+          "The premarket (4:00 to 9:30 AM ET) and after-hours (4:00 to 8:00 PM ET) sessions. Fewer people trade then, so spreads are wider. Only limit orders work, and a stop waits for the regular session to trigger.",
+      },
+      {
         term: "Buy at the open",
         plain:
           "A market order placed to fill when the market opens. It gets you in, but at whatever price the open brings, which can be well away from yesterday's close.",

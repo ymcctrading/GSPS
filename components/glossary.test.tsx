@@ -43,6 +43,7 @@ const TERM_GLOSSARY: Record<TermId, string> = {
   sellStop: "Buy stop and sell stop",
   buyAtOpen: "Buy at the open",
   buyLimit: "Buy limit",
+  extendedHours: "Extended hours",
   stopLoss: "Stop loss (red line)",
   tp1: "TP1 - Take Profit 1 (green line)",
   tp2: "TP2 - Take Profit 2 (green line)",
