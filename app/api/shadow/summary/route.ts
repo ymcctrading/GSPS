@@ -64,12 +64,14 @@ export async function GET(req: NextRequest) {
         .from("shadow_signals")
         .select("outcome, r_multiple")
         .eq("strategy_version", STRATEGY_VERSION)
+        .eq("score_rule", "current")
         .in("outcome", [...SHADOW_TRADE_OUTCOMES])
         .gte("scanned_at", since),
       service
         .from("shadow_signals")
         .select("id", { count: "exact", head: true })
         .eq("strategy_version", STRATEGY_VERSION)
+        .eq("score_rule", "current")
         .is("outcome", null)
         .gte("scanned_at", since),
     ]);

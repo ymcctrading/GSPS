@@ -38,6 +38,8 @@ export async function GET(req: NextRequest) {
     const { data, error } = await service
       .from("shadow_signals")
       .select("symbol, direction, strategy_version, entry, stop_loss, score, source, scanned_at, session_date, outcome, r_multiple, bars_held, fill_price, tp1, call_outcome")
+      // The live score only (migration 0167 adds the early-entry shadow rows).
+      .eq("score_rule", "current")
       // A row stored before sessions were recorded has none: read it by its scan time.
       .or(`session_date.gte.${since},and(session_date.is.null,scanned_at.gte.${since})`)
       .order("scanned_at", { ascending: true })

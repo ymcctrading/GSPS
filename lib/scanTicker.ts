@@ -71,6 +71,7 @@ import {
   applyStandAsideHold,
   computeScore,
   srMatchForSide,
+  type ScoreInputs,
 } from "@/lib/scoring/score";
 import { withDecisionState } from "@/lib/scoring/decisionState";
 import { readBreakaway } from "@/lib/gann/breakaway";
@@ -88,6 +89,7 @@ import {
   levelBandPct,
 } from "@/lib/scoring/proximity";
 import { getActiveCriterionWeights } from "@/lib/scoring/active-weights";
+import { contextFactorsFor } from "@/lib/gann/contextFactors";
 import { TOTAL_POINTS } from "@/lib/scoring/weights";
 import { toPublicScoreSummary } from "@/lib/scoring/public-summary";
 import { meetsLiquidityFloor, readLiquidity } from "@/lib/scan/liquidity";
@@ -575,7 +577,9 @@ export async function scanTicker(
           bars: charts.daily,
         });
 
-    const decision = withDecisionState(applyStandAsideHold(applyPlanExpiredHold(applyStopBreachHold(applyReadyNowHold(applyDataLagHold(
+    const criterionWeights = await getActiveCriterionWeights();
+    const decide = (earlyPoints?: ScoreInputs["earlyPoints"]) =>
+      withDecisionState(applyStandAsideHold(applyPlanExpiredHold(applyStopBreachHold(applyReadyNowHold(applyDataLagHold(
       applyFigureCrossingHold(applyMainTrendHold(applyCampaignSectionHold(applyWeakStockHold(applyRuleFollowingHold(applyTimeWindowHold(applyFailedTopHold(applyDistributionBreakdownHold(applyMonthlyBreakHold(applyTwoSidedDoubtHold(applyBreakawayHold(
         computeScore({
           direction: scoreDirection,
@@ -604,7 +608,8 @@ export async function scanTicker(
           assetClass,
           setupKind,
           atrPct,
-          weights: await getActiveCriterionWeights(),
+          weights: criterionWeights,
+          ...(earlyPoints ? { earlyPoints } : {}),
           pillarFacts,
         }), breakaway), inDoubt, breakaway), monthlyWarning, scoreDirection), distributionStanding, scoreDirection), failedTops, scoreDirection, levels),
         // Q19: a counter-trend Execute needs its turn to come on a dated window
@@ -636,6 +641,18 @@ export async function scanTicker(
         levels,
       },
     ), stopBreach), planExpiry), standAside), direction);
+    const decision = decide();
+    // Owner, 2026-12-08: "Run in shadow in background." The same setup scored
+    // with three points read at their early buying point (lib/scoring/earlyPoints.ts),
+    // through every hold above. Recorded by the forward test only
+    // (lib/shadow/record.ts, score_rule 'early'); never shown, never traded.
+    const earlyFactors = contextFactorsFor(disclosedRules, scoreDirection, levels?.entry ?? planPrice, levels?.takeProfit1);
+    const earlyDecision = decide({
+      withWeeklyTrend: earlyFactors.withWeeklyTrend,
+      leanedOnLevelTestedThreePlus: earlyFactors.leanedOnLevelTestedThreePlus,
+      onPatternAngle: earlyFactors.onPatternAngle,
+    });
+
 
     // ---- Signal and Regime Engine (lib/signals) — a separate decision layer
     // from the Gann/STRAT verdict above, never merged into it. This is a
@@ -815,6 +832,7 @@ export async function scanTicker(
       dataLag,
       executionBar: closedExecutionBars[closedExecutionBars.length - 1],
       decision,
+      shadowEarly: { score: earlyDecision.score, outputState: earlyDecision.outputState },
       setAsideEntry,
       brief: briefBuilt?.brief ?? null,
       ...(briefBuilt ? { briefTrace: briefBuilt.trace } : {}),
