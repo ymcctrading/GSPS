@@ -28,7 +28,8 @@ vi.mock("@/lib/scanTicker", () => ({ scanTicker: vi.fn() }));
 vi.mock("@/lib/trade/kill-switch", () => ({ tradingDisabled: () => false }));
 vi.mock("@/lib/supabase/ledger", () => ({ ledgerWriter: (c: unknown) => c }));
 
-import { openSimOptions, watchSimOptions } from "@/lib/trade/sim-option-trader";
+import { openSimOptions, openSurgeOptions, watchSimOptions } from "@/lib/trade/sim-option-trader";
+import type { Bar } from "@/lib/types";
 
 /** A recording stand-in for the query builder: `rows` answer selects by table; updates and inserts are kept. */
 function stub(tables: Record<string, Record<string, unknown>[]>) {
@@ -287,5 +288,100 @@ describe("the same-day lane on liquid funds", () => {
     const { client } = stub({ sim_option_exits: [] });
     await openSimOptions(client, "u1", [], new Map(), TUE_11AM, { scan: scan({ direction: "bearish" }) });
     expect(pickOptionContract.mock.calls[0][0]).toMatchObject({ type: "put" });
+  });
+});
+
+describe("the surge lane", () => {
+  const bar = (i: number, o: number, c: number, v: number, spread = 0.05): Bar => ({
+    t: new Date(Date.UTC(2026, 11, 8, 15, i)).toISOString(),
+    o,
+    c,
+    h: Math.max(o, c) + spread,
+    l: Math.min(o, c) - spread,
+    v,
+  });
+  /** 31 quiet bars, 5 surging bars, then `after` quiet bars. */
+  const minutes = (after = 0, start = 500): Bar[] => {
+    const out: Bar[] = [];
+    let p = start;
+    for (let i = 0; i < 36 + after; i++) {
+      const surging = i >= 31 && i < 36;
+      const c = surging ? p + 0.2 : p + (i % 2 === 0 ? 0.02 : -0.02);
+      out.push(bar(i, p, c, surging ? 3500 : 1000, surging ? 0.15 : 0.05));
+      p = c;
+    }
+    return out;
+  };
+  const barsOf = (b: Bar[]) => ({ minuteBars: async (symbols: readonly string[]) => new Map(symbols.map((s) => [s.toUpperCase(), b])) });
+  const surgePlan = { plan_id: "p9", instrument: "NVDA", direction: "bullish" as const, entry_trigger: 505, invalidation: 495 };
+
+  beforeEach(() => {
+    getTradePlan.mockResolvedValue({ coordinates: { takeProfit1: 540 } });
+    pickOptionContract.mockResolvedValue({ pick: { symbol: "NVDA261218C00520000", expiration: "2026-12-18", strike: 520, ask: 3, qty: 1, limitPrice: 3 }, delta: 0.3 });
+    placeSimulatedOrder.mockResolvedValue({ status: 200, body: {} });
+  });
+
+  it("buys on a surge in a Watch-grade plan's direction and marks the row", async () => {
+    const { client, inserts } = stub({ sim_option_exits: [] });
+    const r = await openSurgeOptions(client, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), TUE_11AM, barsOf(minutes()));
+    expect(r.opened).toEqual(["NVDA261218C00520000"]);
+    expect(pickOptionContract.mock.calls[0][0]).toMatchObject({ type: "call", sameDay: false, tp1: 540 });
+    expect(confirmEntry).not.toHaveBeenCalled();
+    expect(inserts[0].row).toMatchObject({ entry_signal: "surge", same_day: false, stock_stop: 495, plan_id: "p9" });
+  });
+
+  it("passes with no surge, under Watch grade, after the bell, or for a non-owner", async () => {
+    const quiet = minutes().map((b) => ({ ...b, v: 1000 }));
+    let s = stub({ sim_option_exits: [] });
+    expect((await openSurgeOptions(s.client, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), TUE_11AM, barsOf(quiet))).opened).toHaveLength(0);
+    s = stub({ sim_option_exits: [] });
+    expect((await openSurgeOptions(s.client, "u1", [surgePlan], new Map([["NVDA:bullish", 3]]), TUE_11AM, barsOf(minutes()))).opened).toHaveLength(0);
+    s = stub({ sim_option_exits: [] });
+    expect((await openSurgeOptions(s.client, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), Date.parse("2026-12-08T21:30:00Z"), barsOf(minutes()))).opened).toHaveLength(0);
+    isOwnerUserId.mockResolvedValue(false);
+    s = stub({ sim_option_exits: [] });
+    expect((await openSurgeOptions(s.client, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), TUE_11AM, barsOf(minutes()))).opened).toHaveLength(0);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("buys nothing, and says why, until the table has its column", async () => {
+    const from = () => {
+      const q: Record<string, unknown> = {};
+      for (const k of ["select", "eq", "in", "gte"]) q[k] = () => q;
+      q.limit = () => Promise.resolve({ data: null, error: { message: "column sim_option_exits.entry_signal does not exist" } });
+      return q;
+    };
+    const r = await openSurgeOptions({ from } as unknown as SupabaseClient, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), TUE_11AM, barsOf(minutes()));
+    expect(r.held[0]).toMatch(/migration 0168/);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("sells a surge contract when the volume fades, and holds it while the surge lasts", async () => {
+    quoteOptionPrice.mockResolvedValue(2.4);
+    quotePrice.mockResolvedValue(501);
+    const surgeRow = row({ entry_signal: "surge", opened_at: "2026-12-08T15:36:30Z", stock_stop: 495, stock_tp1: 540 });
+    let s = stub({ sim_option_exits: [surgeRow] });
+    await watchSimOptions(s.client, "u1", TUE_11AM, barsOf(minutes(5)));
+    expect(s.updates[0].patch).toMatchObject({ status: "closed", close_reason: "Volume faded after the surge." });
+    closePaperPosition.mockClear();
+    s = stub({ sim_option_exits: [surgeRow] });
+    await watchSimOptions(s.client, "u1", TUE_11AM, barsOf(minutes()));
+    expect(closePaperPosition).not.toHaveBeenCalled();
+  });
+
+  it("closes a surge contract out before the bell on any weekday", async () => {
+    quoteOptionPrice.mockResolvedValue(2.4);
+    quotePrice.mockResolvedValue(501);
+    const s = stub({ sim_option_exits: [row({ entry_signal: "surge", opened_at: "2026-12-08T15:36:30Z", stock_stop: 495, stock_tp1: 540 })] });
+    // Tuesday 3:30 PM ET.
+    await watchSimOptions(s.client, "u1", Date.parse("2026-12-08T20:30:00Z"), barsOf(minutes()));
+    expect(s.updates[0].patch).toMatchObject({ status: "closed", close_reason: "Closing out before the bell." });
+  });
+
+  it("leaves the other lanes' contracts without a fade exit", async () => {
+    quoteOptionPrice.mockResolvedValue(2.4);
+    const s = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(s.client, "u1", TUE_11AM, barsOf(minutes(5)));
+    expect(closePaperPosition).not.toHaveBeenCalled();
   });
 });
