@@ -10,6 +10,7 @@
  */
 
 import type { AlpacaAccount, AlpacaOrder, AlpacaPosition } from "@/lib/brokers/alpaca";
+import type { LiveOptionInfo } from "@/lib/portfolio/live-option-info";
 
 export interface LiveAccountFigures {
   equity: number | null;
@@ -35,6 +36,8 @@ export interface LivePositionRow {
   stopPrice: number | null;
   /** True when the resting stop covers fewer shares than are held. */
   stopPartial: boolean;
+  /** For an option contract: the stock, call or put, strike, expiry and Greeks in plain terms. Null for shares. */
+  option: LiveOptionInfo | null;
 }
 
 export interface LiveOrderRow {
@@ -66,6 +69,7 @@ export function summarizeLiveAccount(
   account: AlpacaAccount,
   positions: AlpacaPosition[],
   openOrders: AlpacaOrder[],
+  optionInfo: Map<string, LiveOptionInfo> = new Map(),
 ): LiveAccountSnapshot {
   const equity = n(account.equity);
   const last = n(account.last_equity);
@@ -105,6 +109,7 @@ export function summarizeLiveAccount(
         unrealizedPl: n(p.unrealized_pl),
         unrealizedPlPct: n(p.unrealized_plpc),
         stopPrice: stop?.stopPrice ?? null,
+        option: optionInfo.get(p.symbol) ?? null,
         stopPartial: stop != null && stop.qty != null && n(p.qty) != null && stop.qty < Math.abs(n(p.qty) as number),
       };
     }),

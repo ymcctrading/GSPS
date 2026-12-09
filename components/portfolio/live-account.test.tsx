@@ -29,6 +29,29 @@ describe("LiveAccountView", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("shows an option position as the stock, Put or Call, strike, expiry, Greeks and the watched stop", async () => {
+    respond({
+      connected: true,
+      account: { equity: 50, cash: 40, buyingPower: 40, dayPl: 0, dayPlPct: 0, dayTradeCount: 0 },
+      positions: [{
+        symbol: "MSTR261218P00035000", side: "long", qty: 1, avgEntryPrice: 0.25, currentPrice: 0.17, marketValue: 17, unrealizedPl: -8, unrealizedPlPct: -0.32, stopPrice: null, stopPartial: false,
+        option: {
+          underlying: "MSTR", kind: "put", strike: 35, expiration: "2026-12-18", label: "MSTR $35 Put, expires Dec 18, 2026", stockPrice: 64.7,
+          greeks: { delta: -0.05, gamma: 0.002, theta: -0.01, vega: 0.02, iv: 1.2, source: "feed" },
+          watch: { stockStop: 72.6, side: "above", text: "Sold at market if MSTR trades above $72.6" },
+        },
+      }],
+      orders: [],
+    });
+    render(<LiveAccountView />);
+    expect(await screen.findByText("Put")).toBeInTheDocument();
+    expect(screen.getByText(/\$35 strike, expires Dec 18, 2026/)).toBeInTheDocument();
+    expect(screen.getByText(/Delta -0.05/)).toBeInTheDocument();
+    expect(screen.getByText(/IV 120%/)).toBeInTheDocument();
+    expect(screen.getByText("Sold at market if MSTR trades above $72.6")).toBeInTheDocument();
+    expect(screen.queryByText("none resting")).toBeNull();
+  });
+
   it("points to Settings when no live account is connected", async () => {
     respond({ connected: false });
     render(<LiveAccountView />);
