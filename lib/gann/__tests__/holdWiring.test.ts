@@ -32,7 +32,7 @@ vi.mock("@/lib/scan/entrySelection", async () => {
     ...actual,
     chooseSessionEntry: (...args: Parameters<typeof actual.chooseSessionEntry>) => {
       if (!reversionOnly.on) return actual.chooseSessionEntry(...args);
-      const reversion = actual.armSessionEntries(...args).find((a) => a.setupKind === "reversion");
+      const reversion = actual.armSessionEntries(args[0], args[1], args[2]).find((a) => a.setupKind === "reversion");
       return reversion ? { ...reversion, setAside: null, inDoubt: false } : null;
     },
   };

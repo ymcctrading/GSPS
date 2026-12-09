@@ -128,6 +128,29 @@ export function isWithGannTrend(trends: Pick<TrendReading, "timeframe" | "direct
 type EntryOf = (direction: EntryDirection) => GannEntryTrigger | null;
 
 /**
+ * How the buying points are read as one system (2026-12-09, owner: "Gann's
+ * rules are all congruent and aligned"). Two readings, each off until its
+ * replay measurement says otherwise, so every surface reads the same switch:
+ *
+ * - `polarity`: an old top price has come back down to is a buy, and an old
+ *   bottom a rally has come up to is a sell (`computeGannPolarityEntry`; ref:
+ *   SRC-004 pp.13-14, 24; ref: SRC-007 Rule 1, pp.39-40).
+ * - `olderLevelGoverns`: when the buying point with the trend and the one
+ *   against it both stand, the one at a previous campaign's level (a previous
+ *   year's or the record top or bottom) governs over one at a younger level:
+ *   "the further back they are, the more important" (ref: SRC-004 p.24). The
+ *   trend still decides between levels of one age (`preferWithTrend`).
+ */
+export interface EntryAlignment {
+  /** true reads swing tops and previous campaigns' levels; "campaign" the latter only (ref: SRC-004 pp.23-24). */
+  polarity?: boolean | "campaign";
+  olderLevelGoverns?: boolean;
+}
+
+/** What every surface reads unless a replay cell asks otherwise. */
+export const ENTRY_ALIGNMENT: Readonly<EntryAlignment> = Object.freeze({ polarity: false, olderLevelGoverns: false });
+
+/**
  * The trends a surface can read from the bars it holds: the monthly chart when
  * it has monthly bars, the weekly chart rolled from the daily, and the daily
  * (A-TREND-01, W006 p.19). For the surfaces that don't fetch the full scan's
@@ -153,13 +176,14 @@ export function gannEntryOf(
   bars: Bar[],
   older: OlderGannLevel[],
   trends: Pick<TrendReading, "timeframe" | "direction">[],
+  alignment: EntryAlignment = ENTRY_ALIGNMENT,
 ): EntryOf {
   const main = gannMacroDirection(trends);
   // Read once a side: a session asks each side more than once (the
   // reversion, the with-trend point, `twoSidedDoubt`).
   const memo = new Map<EntryDirection, GannEntryTrigger | null>();
   return (d) => {
-    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish"));
+    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish", alignment.polarity ?? false));
     return memo.get(d)!;
   };
 }
@@ -206,6 +230,7 @@ export function chooseSessionEntry(
   trends: Pick<TrendReading, "timeframe" | "direction">[],
   entryOf: EntryOf,
   price: number,
+  alignment: EntryAlignment = ENTRY_ALIGNMENT,
 ): {
   setupKind: SetupKind;
   trigger: GannEntryTrigger;
@@ -219,7 +244,7 @@ export function chooseSessionEntry(
   inDoubt: boolean;
 } | null {
   const armed = armSessionEntries(trends, entryOf, price);
-  const chosen = preferWithTrend(armed);
+  const chosen = alignment.olderLevelGoverns ? preferOlderLevel(armed) : preferWithTrend(armed);
   if (!chosen) return null;
   const other = armed.find((a) => a !== chosen && a.trigger.direction !== chosen.trigger.direction);
   if (other) return { ...chosen, setAside: { setupKind: other.setupKind, direction: other.trigger.direction }, inDoubt: false };
@@ -282,6 +307,24 @@ export function twoSidedDoubt(trends: Pick<TrendReading, "timeframe" | "directio
  */
 export function preferWithTrend<T extends { setupKind: SetupKind }>(armed: readonly T[]): T | null {
   return armed.find((a) => a.setupKind === "continuation") ?? armed[0] ?? null;
+}
+
+/** A previous campaign's level: a previous year's or the record top or bottom, read from the monthly chart. */
+function campaignLevel(t: GannEntryTrigger): boolean {
+  return t.source === "priorYear" || t.source === "allTime";
+}
+
+/**
+ * `olderLevelGoverns`: the point against the trend is taken over the one with
+ * it only when its level is a previous campaign's and formed before the
+ * with-trend point's level ("the further back they are, the more important",
+ * ref: SRC-004 p.24). Otherwise the trend decides (`preferWithTrend`).
+ */
+export function preferOlderLevel<T extends { setupKind: SetupKind; trigger: GannEntryTrigger }>(armed: readonly T[]): T | null {
+  const withTrend = armed.find((a) => a.setupKind === "continuation");
+  const against = armed.find((a) => a.setupKind === "reversion" && (!withTrend || a.trigger.direction !== withTrend.trigger.direction));
+  if (withTrend && against && campaignLevel(against.trigger) && against.trigger.formedAt < withTrend.trigger.formedAt) return against;
+  return preferWithTrend(armed);
 }
 
 /**

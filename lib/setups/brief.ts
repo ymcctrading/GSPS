@@ -152,6 +152,7 @@ export interface BriefInput {
     entrySource?: "priorYear" | "allTime";
     entryLevelYear?: number;
     entryRegained?: true;
+    entryPolarity?: true;
     entryAwaitsCrossing?: true;
     stopBehindOldLevel?: boolean;
   } | null;
@@ -516,6 +517,22 @@ function entryReason(input: BriefInput, levels: NonNullable<BriefInput["levels"]
   // The crossed level: an old top crossed (a buy) or bottom broken (a sell);
   // when regained, an old bottom won back (a buy) or top lost (a sell).
   const old = levels.entryRegained ? (buy ? "low" : "high") : buy ? "high" : "low";
+  if (levels.entryKind === "oldLevel" && (levels.entryPolarity || levels.entrySource)) {
+    rules.push("entryOldLevel");
+    // The level is a high when a buy reads an old top (polarity), else a low.
+    const side = (levels.entryPolarity ? buy : !buy) ? "high" : "low";
+    const which =
+      levels.entrySource === "allTime"
+        ? `the record ${side}`
+        : levels.entrySource === "priorYear" && levels.entryLevelYear
+          ? `the ${levels.entryLevelYear} ${side}`
+          : `an old ${side}`;
+    const role = levels.entryPolarity ? `, which now acts as ${buy ? "support" : "resistance"},` : "";
+    return {
+      plain: `${which}, waiting for price to come back to it`,
+      full: `an order resting at ${which}${role} ${buy ? "bought" : "sold"} on the return to it`,
+    };
+  }
   if (levels.entryKind === "oldLevel") {
     rules.push("entryOldLevel");
     return {

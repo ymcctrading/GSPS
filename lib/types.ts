@@ -171,6 +171,12 @@ export interface TradeLevels {
    */
   entryRegained?: true;
   /**
+   * For an old level (`entryKind` "oldLevel"): a level of the other kind, an
+   * old top bought on the decline back to it (an old bottom sold on the rally
+   * up to it). Display only.
+   */
+  entryPolarity?: true;
+  /**
    * For a crossing: the old level has not yet been crossed by a daily close 3
    * points past it (W006 Rule 3(b), p. 46), so the plan's entry, the reaction
    * buy 1 point past the level, waits on that close. Absent once the crossing

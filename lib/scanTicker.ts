@@ -778,6 +778,7 @@ export async function scanTicker(
                     entrySource: shownLevels.entrySource,
                     entryLevelYear: shownLevels.entryLevelYear,
                     entryRegained: shownLevels.entryRegained,
+                    entryPolarity: shownLevels.entryPolarity,
                     entryAwaitsCrossing: shownLevels.entryAwaitsCrossing,
                     stopBehindOldLevel: shownLevels.stopBehindOldLevel,
                   }

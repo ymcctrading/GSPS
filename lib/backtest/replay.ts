@@ -75,6 +75,8 @@ import {
   chooseSessionEntry,
   entryChart,
   gannEntryOf,
+  ENTRY_ALIGNMENT,
+  type EntryAlignment,
   isWithGannTrend,
   preferWithTrend,
   twoSidedDoubt,
@@ -164,6 +166,12 @@ export const CRYPTO_BARS_PER_SESSION = 96;
 export const MIN_DAILY_BARS_FOR_SCORE = MIN_DAILY_BARS_FOR_SCAN;
 
 export interface ReplayOptions {
+  /**
+   * How the buying points are read as one system (`EntryAlignment`,
+   * `lib/scan/entrySelection.ts`). Absent, the live default
+   * (`ENTRY_ALIGNMENT`), so a cell can measure a reading before it goes live.
+   */
+  entryAlignment?: EntryAlignment;
   /**
    * The data delay modeled, in milliseconds (DATA-DELAY-001). Defaults to the
    * feed's contract for the symbol (`replayFeedDelayMs`: 15 minutes for a US
@@ -1222,6 +1230,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     sessionPlans,
     plansOnly = false,
     inUniverse,
+    entryAlignment = ENTRY_ALIGNMENT,
   } = options;
   const profile = exitProfile === undefined ? null : getExitProfile(exitProfile);
   if (exitProfile !== undefined && !profile) throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)}`);
@@ -1330,7 +1339,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // before the session (item 5 step 3).
       const chart = entryChart(dailyBars, monthlyBars ?? [], date);
       const entryDaily = chart.bars;
-      const reactionEntryOf = gannEntryOf(entryDaily, chart.older, context.macroTrends);
+      const reactionEntryOf = gannEntryOf(entryDaily, chart.older, context.macroTrends, entryAlignment);
       // The legacy entry rules read their own triggers, so their doubt
       // (`twoSidedDoubt`, via `chooseSessionEntry`) can differ from the live
       // scan's; the production cell is "reaction", where the two match.
@@ -1346,7 +1355,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         breakawayVolume:
           restsWithoutCrossing(trigger.kind) ||
           breakawayVolumeMet(entryDaily, trigger.direction, gannBreakLine(trigger.reactionEntry, trigger.reactionStop)),
-        pivotAt: trigger.formedAt,
+        // A polarity level is bought once a test (`testFrom`), not once a level.
+        pivotAt: trigger.testFrom ? `${trigger.formedAt}~${trigger.testFrom}` : trigger.formedAt,
       });
       // The one buying point the live scan shows for the session
       // (`chooseSessionEntry`): the one with the trend when it armed, else the
@@ -1356,7 +1366,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // buck the trend" (never-failing rule 5, ref: SRC-007 pp. 43-45; review of
       // #395, finding 4).
       if (entryDaily.length > 0) {
-        const chosen = chooseSessionEntry(context.macroTrends, entryOf, entryDaily[entryDaily.length - 1].c);
+        const chosen = chooseSessionEntry(context.macroTrends, entryOf, entryDaily[entryDaily.length - 1].c, entryAlignment);
         if (chosen) triggers.push(sessionTrigger(chosen.setupKind, chosen.trigger, chosen.inDoubt));
       }
       arm = {
