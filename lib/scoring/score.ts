@@ -10,6 +10,7 @@
  * stopgap.
  */
 
+import { EARLY_POINT_NOTE, earlyPointOverrides, type EarlyPointReadings } from "@/lib/scoring/earlyPoints";
 import { shortAgainstMainTrend } from "@/lib/gann/mainTrend";
 import type { BreakawayReading } from "@/lib/gann/breakaway";
 import { CULMINATION_SECTION, type CampaignLedger, type MonthlyBreakWarning } from "@/lib/gann/campaignLedger";
@@ -220,6 +221,12 @@ export interface ScoreInputs {
    * so the Execute/Watch cutoffs keep their meaning.
    */
   weights?: CriterionWeights;
+  /**
+   * Replay study only (`lib/scoring/earlyPoints.ts`): the readings that score
+   * three points at their early buying point instead of their usual reading.
+   * The swing-chart reading is this function's own. Never set live.
+   */
+  earlyPoints?: Omit<EarlyPointReadings, "swingChartTrend">;
   /**
    * The readings the nine pillars need beyond the checks above
    * (`lib/scoring/pillars.ts#readPillarFacts`), built the same way on the live
@@ -657,6 +664,16 @@ export function computeScore(inputs: ScoreInputs): ScanDecision {
     point("volumeAccumulation", "Volume and accumulation", volumePillar(pillarFacts, direction, volumeClimaxHolding)),
     point("definiteIndication", "Definite indication with the stop placed", definiteIndicationPillar(pillarFacts, direction, indicationShown, stopBehindOldLevel)),
   );
+  if (inputs.earlyPoints) {
+    const overrides = earlyPointOverrides({ ...inputs.earlyPoints, swingChartTrend: swingChartAligned });
+    for (const b of breakdown) {
+      const early = b.key ? overrides[b.key as CriterionKey] : undefined;
+      if (b.pillar !== undefined && early !== undefined) {
+        b.passed = early;
+        b.note = `${b.note} ${EARLY_POINT_NOTE}`;
+      }
+    }
+  }
 
   // Points, not criteria met: every criterion is worth one point under the
   // default weights, so this is the same integer it has always been, and a

@@ -137,6 +137,8 @@ export interface BacktestRequest {
   entryRule?: ReplayOptions["entryRule"];
   /** How open trades leave. See `ReplayOptions.exitRule`. Defaults to production's `LIVE_EXIT_RULE`. */
   exitRule?: ReplayOptions["exitRule"];
+  /** How the nine points are read. See `ReplayOptions.scoreRule`. Default the live score. */
+  scoreRule?: ReplayOptions["scoreRule"];
   /**
    * Measurement only: Gann exit rules switched off inside the walk. See
    * `ReplayOptions.disableExits`. Defaults to none.
@@ -583,6 +585,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     pyramid,
     entryRule,
     exitRule,
+    scoreRule,
     disableExits,
     reclaimPoints,
     profile = "swing",
@@ -630,6 +633,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     ...(tradeStyle !== undefined ? { tradeStyle } : {}),
     ...(entryRule !== undefined ? { entryRule } : {}),
     ...(exitRule !== undefined ? { exitRule } : {}),
+    ...(scoreRule !== undefined ? { scoreRule } : {}),
     ...(disableExits !== undefined ? { disableExits } : {}),
     ...(reclaimPoints !== undefined ? { reclaimPoints } : {}),
   };
