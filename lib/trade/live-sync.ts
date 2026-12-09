@@ -47,6 +47,10 @@ const NOT_CONNECTED: LiveSyncResult = {
 export async function syncLiveAccount(supabase: SupabaseClient, userId: string): Promise<LiveSyncResult> {
   const connection = await readLiveAlpacaConnection(supabase, userId);
   if (!connection) return NOT_CONNECTED;
+  // The second owner account sees the shared live account but keeps no copy
+  // of its positions or trade logs: the record lives on the account that owns
+  // the connection, so nothing is counted twice.
+  if (connection.shared) return NOT_CONNECTED;
 
   let positions: LivePosition[];
   let rawPositions: Awaited<ReturnType<typeof getPositions>>;

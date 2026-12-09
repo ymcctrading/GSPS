@@ -86,7 +86,7 @@ export async function guardLiveOptionLoss(supabase: SupabaseClient, now = Date.n
 
   const userId = await ownerUserId(supabase);
   if (!userId) return out;
-  const conn = await readLiveAlpacaConnection(supabase, userId);
+  const conn = await readLiveAlpacaConnection(supabase, userId, { sharedOwnerRow: async () => null });
   const creds: AlpacaCreds | null = conn && conn.creds.mode === "live" ? conn.creds : null;
   if (!creds) return out;
   // Only in the regular session: out of it an options market order is refused or queued, and a stale quote could cancel the profit order for nothing.

@@ -1424,6 +1424,16 @@ async function placeLiveChecked(
   if (!connection) {
     return { status: 400, body: { error: "Live trading requires a connected live brokerage in Settings.", code: "no_live_connection" } };
   }
+  // The second owner account sees, cancels and closes on the shared live
+  // account but places no orders there: the account's risk state, plans and
+  // records live on the account that owns the connection, and an order placed
+  // from here would skip them and go unmanaged.
+  if (connection.shared) {
+    return {
+      status: 403,
+      body: { error: "Live orders on this account are placed from the account that connected it. From here you can view and close.", code: "shared_live_view_only" },
+    };
+  }
 
   // Risk gate first — the Novice Risk & Cooldown Engine's rules apply only
   // to real money (see lib/risk/service.ts header), and this is the account

@@ -1,7 +1,8 @@
 /**
  * GSPS — /api/portfolio/live/close
  * POST { symbol }: close one position of the signed-in member's own live
- * Alpaca account at market. Real money, so the body must carry
+ * Alpaca account (for the owner's second account, the shared owner account)
+ * at market. Real money, so the body must carry
  * `confirm: true` (the Live view sends it only after its confirm step), and it
  * is refused while the kill switch is on only for new entries, never for a close.
  */

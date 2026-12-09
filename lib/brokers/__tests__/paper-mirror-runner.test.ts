@@ -246,6 +246,9 @@ describe("runPaperMirror", () => {
     expect(r.reason).toMatch(/No live account connected/);
     expect(alpaca.envCreds).not.toHaveBeenCalled();
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    // The automated live trader never takes a connection shared from the other owner account.
+    const opts = (liveConn.readLiveAlpacaConnection.mock.calls.at(-1) as unknown[] | undefined)?.[2] as { sharedOwnerRow?: () => Promise<unknown> } | undefined;
+    expect(await opts?.sharedOwnerRow?.()).toBeNull();
   });
 
   it("live: switched off by LIVE_MIRROR_DISABLED", async () => {
