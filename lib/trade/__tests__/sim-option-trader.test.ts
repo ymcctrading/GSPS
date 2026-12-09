@@ -45,6 +45,7 @@ function stub(tables: Record<string, Record<string, unknown>[]>) {
       in: self,
       gte: self,
       limit: self,
+      maybeSingle: () => Promise.resolve({ data: (tables[table] ?? [])[0] ?? null, error: null }),
       update: (patch: Record<string, unknown>) => {
         mode = "update";
         updates.push({ table, patch });
@@ -147,11 +148,24 @@ describe("watchSimOptions", () => {
     expect(updates[0].patch.held_reason).toBeTruthy();
   });
 
-  it("closes out in the last 55 minutes of a Friday", async () => {
+  it("closes out in the last 55 minutes of a Friday only with the owner's Friday switch on", async () => {
     quoteOptionPrice.mockResolvedValue(2.4);
-    const { client, updates } = stub({ sim_option_exits: [row()] });
+    const on = stub({ sim_option_exits: [row()], user_automation_profiles: [{ option_friday_close_out: true, directional_bias: "BOTH" }] });
+    await watchSimOptions(on.client, "u1", FRI_330PM);
+    expect(on.updates[0].patch).toMatchObject({ close_reason: "Closing out before the bell (its expiration day, or a Friday with the Friday switch on)." });
+    closePaperPosition.mockClear();
+    // Off (the default, and no row): the contract is held over the weekend.
+    const off = stub({ sim_option_exits: [row()] });
+    await watchSimOptions(off.client, "u1", FRI_330PM);
+    expect(closePaperPosition).not.toHaveBeenCalled();
+    expect(off.updates[0].patch).toMatchObject({ held_reason: expect.stringMatching(/^Holding/) });
+  });
+
+  it("always sells in the last 55 minutes of the expiration day", async () => {
+    quoteOptionPrice.mockResolvedValue(2.4);
+    const { client, updates } = stub({ sim_option_exits: [row({ symbol: "AAPL261211C00200000" })] });
     await watchSimOptions(client, "u1", FRI_330PM);
-    expect(updates[0].patch).toMatchObject({ close_reason: "Closing out before the Friday bell." });
+    expect(updates[0].patch).toMatchObject({ close_reason: expect.stringMatching(/expiration day/) });
   });
 
   it("ends the watch when the contract was closed by hand", async () => {

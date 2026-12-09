@@ -11,16 +11,18 @@
  *   (the same confirmation placement uses, `confirmEntry`). A call for a
  *   bullish plan, a put for a bearish one: stock shorts are forgone, so a put
  *   is the way to act on a fall (owner).
- * - **Contract.** `pickOptionContract` (7 to 45 days, open interest 100 or
- *   more, a small spread, strike nearest the setup's TP1; no delta floor, since
- *   a high delta sits at or in the money, which a small account can't afford).
+ * - **Contract.** `pickOptionContract` with Gann's rule (owner, 2026-12-09:
+ *   "Test the 30 day rule on paper"): 30 to 60 days out, nearest 30, the
+ *   strike 3 points out of the money and never further, open interest of 100
+ *   or more, a small spread. The same-day lane keeps today's expiration.
  * - **Entry gates.** `planEntryHold` (Monday to Thursday, not in the last 15
  *   minutes, two open at most, halted, loss streak, floor) and the away and
  *   rest windows the manager already holds.
  * - **Exit watch.** Each pass: sold at +100% (+50% while the budget is small),
  *   at half its cost, back at its cost once it has been up 50%, when the
  *   stock breaks the plan's stop or reaches its TP1, and in the last 55
- *   minutes of a Friday (`planExit`, the same rules as the Alpaca plan). The
+ *   minutes of its expiration day, or of a Friday when the owner's Friday
+ *   switch is on (`planExit`, the same rules as the Alpaca plan). The
  *   reason an open contract is held is stored on its row.
  *
  * Two lanes, one watch. The plan lane above; and a same-day lane for the
@@ -45,7 +47,8 @@ import { quotePrice, quoteOptionPrice, getOpenPosition } from "@/lib/brokers/sim
 import { MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWeekday } from "@/lib/brokers/live-momentum";
 import { scanTicker } from "@/lib/scanTicker";
 import type { ScanResult } from "@/lib/types";
-import { OPTION_PLAN, planEntryHold, planExit, planTakeProfitGain, type PlanExitReason } from "@/lib/brokers/option-plan";
+import { OPTION_PLAN, planEntryHold, readOptionPrefs, planExit, planTakeProfitGain, type PlanExitReason } from "@/lib/brokers/option-plan";
+import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import { confirmEntry, placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
@@ -109,7 +112,7 @@ const EXIT_WORDS: Record<PlanExitReason | "take_profit" | "fade", string> = {
   cut: "Worth half its cost.",
   break_even: "Back to its cost after a 50% gain.",
   tp1: "The stock reached the plan's first level.",
-  close_out: "Closing out before the Friday bell.",
+  close_out: "Closing out before the bell (its expiration day, or a Friday with the Friday switch on).",
   take_profit: "Reached its profit target.",
   fade: "Volume faded after the surge.",
 };
@@ -141,6 +144,7 @@ export async function watchSimOptions(supabase: SupabaseClient, userId: string, 
     out.errors.push(`Could not read the option exits: ${error.message}`);
     return out;
   }
+  const fridayCloseOut = (data ?? []).length > 0 ? (await readOptionPrefs(supabase, userId)).fridayCloseOut : false;
   for (const r of (data ?? []) as Record<string, unknown>[]) {
     const row: OptionExitRow = {
       id: String(r.id),
@@ -159,7 +163,7 @@ export async function watchSimOptions(supabase: SupabaseClient, userId: string, 
       opened_at: typeof r.opened_at === "string" ? r.opened_at : null,
     };
     try {
-      await watchOne(supabase, userId, row, now, out, deps);
+      await watchOne(supabase, userId, row, now, out, fridayCloseOut, deps);
     } catch (e) {
       out.errors.push(`${row.symbol}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -172,7 +176,7 @@ export interface WatchDeps {
   minuteBars?: (symbols: readonly string[], now: Date) => Promise<Map<string, Bar[]>>;
 }
 
-async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExitRow, now: number, out: OptionPassResult, deps: WatchDeps = {}): Promise<void> {
+async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExitRow, now: number, out: OptionPassResult, fridayCloseOut = false, deps: WatchDeps = {}): Promise<void> {
   const writer = ledgerWriter(supabase);
   const held = await getOpenPosition(supabase, userId, row.symbol);
   if (!held) {
@@ -205,9 +209,11 @@ async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExi
           toClose: closeMin,
           weekday: nyWeekday(now),
           sameDay: row.same_day || surge,
+          fridayCloseOut,
+          expiresToday: parseOccSymbol(row.symbol)?.expiration === nyDate(now),
         }) ?? (faded ? "fade" : null));
   // A same-day or surge contract closes out before the bell on any weekday.
-  const words = reason === "close_out" && nyWeekday(now) !== 5 ? "Closing out before the bell." : reason ? EXIT_WORDS[reason] : "";
+  const words = reason === "close_out" && (row.same_day || surge) ? "Closing out before the bell." : reason ? EXIT_WORDS[reason] : "";
   const nowIso = new Date(now).toISOString();
   if (reason == null || (reason !== "close_out" && !marketOpenAt(now))) {
     const why = reason == null ? `Holding: ${priced ? `premium ${premium}` : "no premium quote"}, ${armed ? "break-even sell armed" : "not yet up 50%"}.` : `Held: market closed (${words}).`;
@@ -421,6 +427,8 @@ async function buyContract(
     now: new Date(q.now),
     sameDay: q.sameDay,
     maxSpreadFrac: q.sameDay ? q.profile.etfSpread : q.profile.spread,
+    // The plan lane tests Gann's 30-day contract on paper (owner, 2026-12-09).
+    ...(q.sameDay ? {} : { rule: "gann30" as const }),
   });
   if ("reason" in got) return got.reason;
   const { pick, delta } = got;

@@ -86,12 +86,15 @@ describe("planMirrorActions", () => {
     expect(a[0].kind).toBe("missed");
   });
 
-  it("caps open lines and never opens on a symbol the account already holds", () => {
-    const lines = Array.from({ length: MAX_OPEN_LINES }, (_, i) => line({ positionId: `m${i}`, symbol: `S${i}` }));
+  it("has no count limit by default (owner, 2026-12-09), caps lines when a gate names one, and never opens on a symbol the account already holds", () => {
+    expect(MAX_OPEN_LINES).toBe(Number.POSITIVE_INFINITY);
+    const lines = Array.from({ length: 12 }, (_, i) => line({ positionId: `m${i}`, symbol: `S${i}` }));
     const brokers = held(lines.map((l) => [l.symbol, 10] as [string, number]));
     const sims = lines.map((l) => sim({ positionId: l.positionId, symbol: l.symbol }));
     const a = planMirrorActions([...sims, sim({ positionId: "new", symbol: "NEW" })], lines, brokers, gate());
-    expect(a.find((x) => x.positionId === "new")?.kind).toBe("missed");
+    expect(a.find((x) => x.positionId === "new")?.kind).toBe("open");
+    const capped = planMirrorActions([...sims, sim({ positionId: "new", symbol: "NEW" })], lines, brokers, gate({ maxOpenLines: 12 }));
+    expect(capped.find((x) => x.positionId === "new")?.kind).toBe("missed");
 
     const b = planMirrorActions([sim()], [], held([]), gate(), new Set(["AAA"]));
     expect(b[0].kind).toBe("missed");

@@ -453,7 +453,7 @@ async function advance(
       run.notes.push(`${plan.symbol}: volume and volatility confirm, so the first reduction is skipped and the stop locks at ${skipLevel.toFixed(2)}.`);
     }
   }
-  // A profile's weekly trail (Balanced, aggressive; owner, 2026-12-08): once
+  // A profile's weekly trail (Goldilocks Zone, aggressive; owner, 2026-12-08): once
   // the stop in force is at or past the entry, it moves under the lowest low
   // of the last completed sessions, as the replay's walker moves it. Only
   // ever tighter; never on a pass that is already closing the position.

@@ -13,7 +13,15 @@
  * underneath and a profile only ever tightens it (`planStopAdjustment`).
  *
  * Paper first (owner): `EXIT_PROFILES_PAPER` switches it on for the simulated
- * manager; the live manager waits for `EXIT_PROFILES_LIVE`.
+ * manager. The owner's live account copies the simulator's plans, reductions
+ * included, so it trades by the same profile (`EXIT_PROFILES_LIVE`).
+ *
+ * Whose profile: the member's own pick (`exit_profile`, written when they move
+ * the Automation page's dial, `exitProfileForDial`) when the tier allows it,
+ * else the tier's default. The
+ * owner's two accounts default to cautious (owner, 2026-12-09: "switch my tier
+ * default to passive ... so that we can take partial profit"), without moving
+ * any other member's tier default.
  *
  * Pure apart from `profileColumnsFor`, which reads the member's tier and the
  * stock's closed daily and monthly bars. Client-safe strings only.
@@ -22,6 +30,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { exitProfileFor } from "@/lib/entitlements/policy";
 import { getUserTier } from "@/lib/tiers";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 import {
   allTimeHighBefore,
   getExitProfile,
@@ -181,6 +190,32 @@ export function stepTotals(profile: StoredProfile | null): { qty: number; notion
 }
 
 /**
+ * The member's own exit pick (`user_automation_profiles.exit_profile`, set when
+ * they move the Automation page's dial), or null (no pick, no row, or
+ * unreadable).
+ */
+async function readPick(supabase: SupabaseClient, userId: string): Promise<string | null> {
+  const { data, error } = await supabase.from("user_automation_profiles").select("exit_profile").eq("user_id", userId).maybeSingle();
+  if (error) return null;
+  return (data as { exit_profile?: string | null } | null)?.exit_profile ?? null;
+}
+
+/** The owner's accounts start on cautious; everyone else on the tier's default. */
+export const OWNER_DEFAULT_EXIT_PROFILE: ExitProfileId = "cautious";
+
+/**
+ * The profile a new plan takes: the member's own pick when the tier allows
+ * it; otherwise cautious for the owner's accounts and the tier default for
+ * everyone else.
+ */
+export function profileIdFor(tier: Parameters<typeof exitProfileFor>[0], picked: string | null, owner: boolean): ExitProfileId {
+  const pick = picked && isExitProfileId(picked) ? picked : null;
+  const resolved = exitProfileFor(tier, pick);
+  if (pick && resolved === pick) return pick;
+  return owner ? OWNER_DEFAULT_EXIT_PROFILE : resolved;
+}
+
+/**
  * The `protocol_exits` columns that put the member's profile on a new paper
  * plan, or `{}` (the plan runs on the structure exit as before). Never throws:
  * a failed bar read leaves the all-time-high unknown, and the profile applies.
@@ -189,13 +224,24 @@ export async function profileColumnsFor(
   supabase: SupabaseClient,
   userId: string,
   input: { symbol: string; side: "long" | "short"; entry: number; stop: number; tp1: number; mtp: number | null; now?: Date },
-  deps: { tier?: typeof getUserTier; bars?: (symbol: string, now: Date) => Promise<{ bars: { h: number }[]; monthly: { h: number; t: string }[] }> } = {},
+  deps: {
+    tier?: typeof getUserTier;
+    bars?: (symbol: string, now: Date) => Promise<{ bars: { h: number }[]; monthly: { h: number; t: string }[] }>;
+    /** The member's own exit pick; null when none or unread. */
+    pick?: (supabase: SupabaseClient, userId: string) => Promise<string | null>;
+    /** Whether the account is one of the owner's two. */
+    owner?: (userId: string) => Promise<boolean>;
+  } = {},
 ): Promise<{ exit_profile?: StoredProfile }> {
   if (!EXIT_PROFILES_PAPER) return {};
   try {
     const now = input.now ?? new Date();
     const tier = await (deps.tier ?? getUserTier)(supabase, userId);
-    const id = exitProfileFor(tier, null);
+    const [picked, owner] = await Promise.all([
+      (deps.pick ?? readPick)(supabase, userId).catch(() => null),
+      (deps.owner ?? ((u: string) => isOwnerUserId(u)))(userId).catch(() => false),
+    ]);
+    const id = profileIdFor(tier, picked, owner);
     const long = input.side === "long";
     let allTimeHigh: number | null = null;
     if (long) {

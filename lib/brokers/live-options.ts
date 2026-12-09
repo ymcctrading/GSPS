@@ -124,6 +124,14 @@ export function chooseLiveContract(
      * nearest it is taken instead of the one closest to the money.
      */
     strikeTarget?: number | null;
+    /**
+     * The owner's expected-move rule (owner, 2026-12-09; his two accounts
+     * only): the strike must lie inside the move the stock's average daily
+     * range says it can make before the contract expires, `perDay` x the
+     * trading days to expiry from the price. With it, no target is aimed at:
+     * the contract closest to the money that fits is taken.
+     */
+    expectedMove?: { perDay: number };
   },
 ): LiveContractPick | { reason: string } {
   const budget = q.budget;
@@ -160,6 +168,7 @@ export function chooseLiveContract(
   const out = (c: Cand) => (q.type === "call" ? c.strike - q.underlyingPrice : q.underlyingPrice - c.strike);
   // Closest to the money: delta nearest a half, else the strike nearest the stock.
   const allDeltas = cands.every((c) => c.delta != null);
+  if (q.expectedMove) return pickInsideExpectedMove(cands, q.type, q.underlyingPrice, q.underlying, q.expectedMove.perDay, out);
   const t = q.strikeTarget;
   const aimed = t != null && Number.isFinite(t) && (q.type === "call" ? t > q.underlyingPrice : t < q.underlyingPrice);
   cands.sort((a, b) => {
@@ -182,4 +191,52 @@ export function chooseLiveContract(
   }
   const { symbol, expiration, strike, ask, qty, limitPrice } = within[0];
   return { symbol, expiration, strike, ask, qty, limitPrice };
+}
+
+/** Trading days in `days` calendar days (five in seven). */
+export const tradingDaysIn = (days: number) => Math.max(1, Math.round((days * 5) / 7));
+
+/**
+ * The expected-move pick: among affordable contracts whose strike lies inside
+ * price +/- `perDay` x trading days to its expiry, the one closest to the
+ * money, then the expiration nearest 30 days.
+ */
+function pickInsideExpectedMove<C extends LiveContractPick & { days: number }>(
+  cands: C[],
+  type: "call" | "put",
+  price: number,
+  underlying: string,
+  perDay: number,
+  out: (c: C) => number,
+): LiveContractPick | { reason: string } {
+  if (!(perDay > 0) || !Number.isFinite(perDay)) return { reason: `No daily range read for ${underlying}, so the expected move is unknown.` };
+  const reachOf = (c: C) => perDay * tradingDaysIn(c.days);
+  const inside = cands.filter((c) => Math.abs(out(c)) <= reachOf(c) + 1e-9);
+  if (inside.length === 0) {
+    const nearest = cands.reduce((a, b) => (Math.abs(out(a)) <= Math.abs(out(b)) ? a : b));
+    return {
+      reason: `No contract in budget inside the expected move: a ${type} on ${underlying} must have a strike within $${reachOf(nearest).toFixed(2)} of $${price} by its expiry; the nearest affordable one is $${nearest.strike}.`,
+    };
+  }
+  inside.sort((a, b) => {
+    const near = Math.abs(out(a)) - Math.abs(out(b));
+    if (Math.abs(near) > 1e-9) return near;
+    return Math.abs(a.days - PREFERRED_DAYS) - Math.abs(b.days - PREFERRED_DAYS);
+  });
+  const { symbol, expiration, strike, ask, qty, limitPrice } = inside[0];
+  return { symbol, expiration, strike, ask, qty, limitPrice };
+}
+
+/** The mean true range of the last `n` closed daily bars (null under n + 1 bars). */
+export function averageDailyRange(bars: readonly { h: number; l: number; c: number }[], n = 14): number | null {
+  if (bars.length < n + 1) return null;
+  let sum = 0;
+  for (let i = bars.length - n; i < bars.length; i++) {
+    const { h, l } = bars[i];
+    const pc = bars[i - 1].c;
+    const tr = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+    if (!Number.isFinite(tr)) return null;
+    sum += tr;
+  }
+  return sum / n;
 }

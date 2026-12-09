@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { LiveEngineStatus } from "@/lib/automation/liveEngineStatus";
+import { DIAL_LABEL, EXIT_PROFILES, exitProfileForDial } from "@/lib/trade/exit-profiles";
 
 type RiskProfile = "PASSIVE" | "MODERATE" | "AGGRESSIVE";
 type DirectionalBias = "BULLISH_ONLY" | "BEARISH_ONLY" | "BOTH";
@@ -24,6 +25,10 @@ export interface AutomationProfile {
   pivot_on_stop_out: boolean;
   /** Most one automated trade may cost, in dollars; null = no limit (migration 0140). */
   max_trade_dollars: number | null;
+  /** Sell every option contract before the Friday close; off = hold to the expiration day (migration 0169). */
+  option_friday_close_out: boolean;
+  /** The member's own exit pick, written when the dial moves; null = the plan's default (migration 0169). */
+  exit_profile: string | null;
 }
 
 const RISK: RiskProfile[] = ["PASSIVE", "MODERATE", "AGGRESSIVE"];
@@ -135,17 +140,38 @@ export function AutomationControlPanel({
 
       <Card>
         <CardHeader>
-          <CardTitle>Risk allocation</CardTitle>
-          <CardDescription>Max equity risked per automated trade.</CardDescription>
+          <CardTitle>Risk and exit style</CardTitle>
+          <CardDescription>How much equity each automated trade risks, and how it takes profit.</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-2">
           <Segmented
-            options={RISK.map((r) => ({ key: r, label: r }))}
+            options={RISK.map((r) => ({ key: r, label: DIAL_LABEL[r] }))}
             selected={profile.risk_profile}
-            onSelect={(risk_profile) => persist({ ...profile, risk_profile })}
+            onSelect={(risk_profile) => persist({ ...profile, risk_profile, exit_profile: exitProfileForDial(risk_profile) })}
           />
+          <DialExitNote dial={profile.risk_profile} picked={profile.exit_profile != null} />
         </CardContent>
       </Card>
+
+      {liveEngine != null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Close option contracts on Fridays</CardTitle>
+            <CardDescription>
+              {profile.option_friday_close_out
+                ? "On: every option contract is sold in the last hour of each Friday session."
+                : "Off: a contract is held across weekends and sold in the last hour of its expiration day at the latest. Its other exits still apply."}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Switch
+              label="Close option contracts on Fridays"
+              checked={profile.option_friday_close_out}
+              onChange={() => persist({ ...profile, option_friday_close_out: !profile.option_friday_close_out })}
+            />
+          </CardContent>
+        </Card>
+      )}
 
       <TradeLimitCard
         value={profile.max_trade_dollars}
@@ -354,6 +380,25 @@ function LiveEngineNote({ status }: { status: LiveEngineStatus }) {
         ? "Your live account is paused in Settings, so no live order goes out. Resume it there to trade live."
         : "No live account is connected. Connect one in Settings to trade live."}{" "}
       The stock manager on this page stays on paper.
+    </p>
+  );
+}
+
+/** What the chosen dial does at the exit, in the profile's own words. */
+function DialExitNote({ dial, picked }: { dial: RiskProfile; picked: boolean }) {
+  const id = exitProfileForDial(dial);
+  if (!id) return null;
+  if (!picked) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Exit: your plan&apos;s default. Choose a setting above to use its exit instead.
+      </p>
+    );
+  }
+  return (
+    <p className="text-xs text-muted-foreground">
+      Exit: {EXIT_PROFILES[id].summary} New trades only; trades already open keep the exit they started with. If your
+      plan doesn&apos;t include this exit, your plan&apos;s default applies.
     </p>
   );
 }
