@@ -213,7 +213,7 @@ function pickInsideExpectedMove<C extends LiveContractPick & { days: number }>(
   const reachOf = (c: C) => perDay * tradingDaysIn(c.days);
   const inside = cands.filter((c) => Math.abs(out(c)) <= reachOf(c) + 1e-9);
   if (inside.length === 0) {
-    const nearest = cands.reduce((a, b) => (out(a) <= out(b) ? a : b));
+    const nearest = cands.reduce((a, b) => (Math.abs(out(a)) <= Math.abs(out(b)) ? a : b));
     return {
       reason: `No contract in budget inside the expected move: a ${type} on ${underlying} must have a strike within $${reachOf(nearest).toFixed(2)} of $${price} by its expiry; the nearest affordable one is $${nearest.strike}.`,
     };
