@@ -319,6 +319,25 @@ describe("optionPlanPass", () => {
     expect(String(events[0].note)).toMatch(/broke the trade's stop/);
   });
 
+  it("a member's hold under their own loss cap keeps the plan from selling; a hold without a cap does not", async () => {
+    alpaca.listOrders.mockResolvedValue(bought("2026-11-13T15:00:00Z"));
+    data.fetchDayRanges.mockResolvedValue(new Map([["RUN", { price: 17.9, high: 21, low: 17.8 }]]));
+    alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "x1", status: "filled", filled_qty: "1", filled_avg_price: "0.06" });
+    armedRows = [
+      { symbol: CALL, action: "plan_hold", stop_price: null, status: "active", created_at: "2026-11-16T15:00:00Z" },
+      { symbol: CALL, action: "plan_loss_cap", stop_price: 9, status: "active", created_at: "2026-11-16T14:00:00Z" },
+    ];
+    const r = await optionPlanPass(supabase, creds, account, [held() as never], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.closePosition).not.toHaveBeenCalled();
+    expect(alpaca.placeOrder).not.toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: CALL, side: "sell" }));
+    expect(r.held.join(" ")).toMatch(/stock_stop sale not made; the member is holding it/);
+
+    armedRows = [{ symbol: CALL, action: "plan_hold", stop_price: null, status: "active", created_at: "2026-11-16T15:00:00Z" }];
+    await optionPlanPass(supabase, creds, account, [held() as never], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.closePosition).toHaveBeenCalledWith(creds, CALL);
+  });
+
   it("values a held contract at the middle of its quote, so a wide spread doesn't read as a cut", async () => {
     alpaca.listOrders.mockResolvedValue(bought("2026-11-13T15:00:00Z"));
     alpaca.getOpenOrdersNested.mockResolvedValue([{ id: "t1", symbol: CALL, side: "sell" }]);

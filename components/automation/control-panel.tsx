@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { LiveEngineStatus } from "@/lib/automation/liveEngineStatus";
 import { DIAL_LABEL, EXIT_PROFILES, exitProfileForDial } from "@/lib/trade/exit-profiles";
+import { LiveOverridesCard } from "@/components/automation/live-overrides-card";
 
 type RiskProfile = "PASSIVE" | "MODERATE" | "AGGRESSIVE";
 type DirectionalBias = "BULLISH_ONLY" | "BEARISH_ONLY" | "BOTH";
@@ -172,6 +173,8 @@ export function AutomationControlPanel({
           </CardContent>
         </Card>
       )}
+
+      <LiveOverridesCard />
 
       <TradeLimitCard
         value={profile.max_trade_dollars}
