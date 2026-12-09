@@ -153,6 +153,22 @@ const PDT_EQUITY = 25_000;
 const PDT_MAX = 3;
 const CLIENT_PREFIX = "gsps-plan-";
 
+/**
+ * True when the owner has paused new live contracts: the newest of the two
+ * marker events is the pause. A failed read counts as paused (fail closed).
+ */
+export async function entriesPaused(supabase: SupabaseClient): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("paper_mirror_events")
+    .select("action, created_at")
+    .eq("mode", "live")
+    .in("action", ["plan_entries_paused", "plan_entries_resumed"])
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  return data?.[0]?.action === "plan_entries_paused";
+}
+
 /** A stock trade the simulator holds, as the plan reads it. */
 export interface PlanStockLine {
   positionId: string;
@@ -556,6 +572,11 @@ export async function optionPlanPass(
   });
   if (hold) {
     result.held.push(`plan: ${hold}`);
+    return result;
+  }
+  // The owner's pause on new live contracts (a `plan_entries_paused` event, lifted by a later `plan_entries_resumed`).
+  if (mode === "live" && (await entriesPaused(supabase).catch(() => true))) {
+    result.held.push("plan: new live option purchases are paused by the owner until the expected-move test settles the contract rule.");
     return result;
   }
 

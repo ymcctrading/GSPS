@@ -182,11 +182,11 @@ describe("the plan's brakes", () => {
 
 describe("optionPlanPass", () => {
   const events: Record<string, unknown>[] = [];
-  let armedRows: { position_id: string }[] = [];
+  let armedRows: Record<string, unknown>[] = [];
   const supabase = {
     from: () => {
       const b: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in"]) b[m] = () => b;
+      for (const m of ["select", "eq", "in", "order", "limit"]) b[m] = () => b;
       b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: armedRows, error: null }).then(res);
       b.insert = async (row: Record<string, unknown>) => (events.push(row), { error: null });
       return b;
@@ -224,6 +224,18 @@ describe("optionPlanPass", () => {
     expect(String(events[1].note)).toMatch(/\+50%/);
     expect(events.map((e) => e.action)).toEqual(["plan_open", "plan_take_profit"]);
     expect(events[0]).toMatchObject({ position_id: ID, mode: "live", stop_price: 18 });
+  });
+
+  it("buys nothing while the owner's pause is the newest marker, and again once resumed", async () => {
+    armedRows = [{ action: "plan_entries_paused" }];
+    const r = await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/paused by the owner/);
+    armedRows = [{ action: "plan_entries_resumed" }];
+    alpaca.placeOrder.mockResolvedValueOnce({ id: "b1", status: "accepted" }).mockResolvedValueOnce({ id: "t1", status: "new" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).toHaveBeenCalled();
   });
 
   it("follows nothing under Execute grade, nothing by hand, nothing over an hour old, and nothing already carried", async () => {
