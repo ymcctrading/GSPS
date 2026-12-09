@@ -46,6 +46,7 @@ import { loadProIntradayUsage, PRO_INTRADAY_DAILY_LOSS_LOCK_PCT } from "@/lib/pr
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { optionTermHold } from "@/lib/options/tierMode";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
+import { extendedHoursActive, extendedHoursRefusal } from "@/lib/trade/extended-hours";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import {
   envCreds,
@@ -128,6 +129,13 @@ export const OrderSchema = z.object({
    */
   techniqueSource: z.string().min(1).max(80).optional(),
   mode: z.enum(["paper", "live"]).default("paper"),
+  /**
+   * Let a share order work in the premarket and after-hours sessions
+   * (lib/trade/extended-hours.ts): a limit is required, a person's own order
+   * only, and outside the regular session the live entry goes without its
+   * stop leg, which the exit manager places once the shares are held.
+   */
+  extendedHours: z.boolean().optional(),
   /**
    * True when the ticket's trade is an intraday one: the intraday plan chosen
    * (from the alerts panel's "Trade this" action, components/scan/intraday-alerts.tsx,
@@ -566,6 +574,9 @@ export async function placeSimulatedOrder(
   const studyRefused = studyOnlyShortRefusal({ ...input, automated }, opensShortHere);
   if (studyRefused) return studyRefused;
   const studyWarning = studyOnlyShortWarning({ ...input, automated }, opensShortHere);
+  // Premarket and after-hours: a person's own share limit only.
+  const extendedRefused = extendedHoursRefusal(input, automated);
+  if (extendedRefused) return { status: 400, body: { ...extendedRefused } };
 
   const halted = isProtective ? null : killSwitchRefusal();
   if (halted) return { status: 503, body: { ...halted } };
@@ -987,7 +998,9 @@ async function placeChecked(
       notes.shortWarning = hardToBorrowWarning(input.symbol, asset);
     }
   }
-  const atMarket = confirmed.atMarket;
+  // Outside the regular session an extended-hours order keeps its limit
+  // (lib/trade/extended-hours.ts): the broker takes nothing else then.
+  const atMarket = confirmed.atMarket && !extendedHoursActive(input);
 
   // ---- Price-increment validation -----------------------------------------
   // A price between two valid increments is refused by the broker with
@@ -1726,7 +1739,8 @@ async function placeLiveChecked(
   // the broker at the market.
   const confirmed = isProtective ? { refusal: null, atMarket: false } : await confirmEntry(supabase, userId, input);
   if (confirmed.refusal) return confirmed.refusal;
-  const atMarket = confirmed.atMarket;
+  const extended = extendedHoursActive(input);
+  const atMarket = confirmed.atMarket && !extended;
 
   let submittedLimitPrice = atMarket ? undefined : input.limitPrice;
   let priceCheck: ReturnType<typeof validateLimitPrice> | null = null;
@@ -1809,7 +1823,11 @@ async function placeLiveChecked(
       qty: input.qty,
       type: orderType,
       limitPrice: submittedLimitPrice,
-      bracket: stopLoss != null ? { stopLoss } : undefined,
+      // Outside the regular session the broker takes only a plain limit: the
+      // stop is placed by the exit manager once the shares are held (the
+      // plan row below), and stops don't trigger in those sessions anyway.
+      bracket: stopLoss != null && !extended ? { stopLoss } : undefined,
+      ...(extended ? { extendedHours: true } : {}),
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);

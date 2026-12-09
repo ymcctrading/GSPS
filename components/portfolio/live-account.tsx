@@ -266,6 +266,8 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
   const [target, setTarget] = useState("");
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Premarket and after-hours (lib/trade/extended-hours.ts): a limit only.
+  const [extended, setExtended] = useState(false);
 
   const num = (v: string) => (v.trim() === "" ? undefined : Number(v));
   const q = Number(qty);
@@ -273,7 +275,7 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
   const levelsPartial = (st == null) !== (tp == null);
   const invalid =
     !symbol.trim() || !Number.isInteger(q) || q <= 0 ||
-    [lim, st, tp].some((v) => v !== undefined && !(v > 0)) || levelsPartial;
+    [lim, st, tp].some((v) => v !== undefined && !(v > 0)) || levelsPartial || (extended && lim == null);
 
   async function send() {
     setBusy(true);
@@ -288,6 +290,7 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
           mode: "live",
           ...(lim != null ? { limitPrice: lim, entryMode: "advised" } : { entryMode: "now" }),
           ...(st != null && tp != null ? { attachLevels: { stopLoss: st, takeProfit: tp } } : {}),
+          ...(extended ? { extendedHours: true } : {}),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -323,6 +326,14 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
           <label className="text-xs text-muted">Target<input className={field} inputMode="decimal" value={target} onChange={(e) => { setTarget(e.target.value); setArmed(false); }} /></label>
         </div>
         {levelsPartial && <p className="text-xs text-bear">Enter both a stop and a target, or neither.</p>}
+        <label className="flex items-start gap-2 text-xs text-muted">
+          <input type="checkbox" className="mt-0.5" checked={extended} onChange={(e) => { setExtended(e.target.checked); setArmed(false); }} />
+          <span>
+            Extended hours: let this order work in the premarket and after-hours (4:00 AM to 8:00 PM ET). Needs a limit. The
+            stop is placed once the shares are held.
+          </span>
+        </label>
+        {extended && lim == null && <p className="text-xs text-bear">Extended hours needs a limit price.</p>}
         <div className="flex items-center gap-2">
           {!armed ? (
             <Button size="sm" disabled={invalid} onClick={() => setArmed(true)}>Review order</Button>

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GlossaryTerm } from "@/components/glossary-term";
 import { Term, useTerms } from "@/components/vocabulary";
+import { sessionNote } from "@/lib/trade/extended-hours";
 import type { OptionContract as OptionQuote } from "@/lib/data/provider";
 import { bracketMinGap, checkBracket } from "@/lib/trade/bracket";
 import { isInvalidatedByStop } from "@/lib/trade/invalidate-pending";
@@ -151,6 +152,8 @@ export function OrderTicket({
   const [side, setSide] = useState<Side>(signalSide);
   const [qty, setQty] = useState("1");
   const [entryModeChoice, setEntryMode] = useState<EntryMode>("advised");
+  // Premarket and after-hours (lib/trade/extended-hours.ts): a limit only.
+  const [extendedHours, setExtendedHours] = useState(false);
   const [attachLevels, setAttachLevels] = useState(true);
   const [manualStop, setManualStop] = useState("");
   const [manualTarget, setManualTarget] = useState("");
@@ -495,7 +498,9 @@ export function OrderTicket({
     levelChoice === "intraday" || (levelChoice === "own" && manageIntraday && intradayAvailable);
   // An intraday trade goes at the market, as its alert has fired: the daily
   // plan's limit and crossing line never ride with it.
-  const entryMode: EntryMode = orderIntraday ? "now" : entryModeChoice;
+  // An extended-hours order is a limit; an intraday trade never uses the extended sessions.
+  const extendedOn = extendedHours && !orderIntraday && !symbol.includes("/");
+  const entryMode: EntryMode = orderIntraday ? "now" : extendedOn ? "advised" : entryModeChoice;
 
   // The setup's own invalidation rule, checked against the live quote rather
   // than the price it was scored at. A stop is the line the pattern's thesis
@@ -744,6 +749,7 @@ export function OrderTicket({
               qty: Number(qty),
               entryMode,
               limitPrice: entryMode === "advised" ? advised : undefined,
+              ...(extendedOn ? { extendedHours: true } : {}),
               // The protocol's stop, so the server reads Gann's crossing line
               // (never on a technique's own entry, which is the person's own limit)
               // from the protocol's entry and stop even when no levels are
@@ -1087,10 +1093,26 @@ export function OrderTicket({
               <ModeButton
                 active={entryMode === "now"}
                 onClick={() => setEntryMode("now")}
+                disabled={extendedOn}
                 title={side === "buy" ? "Buy now (market)" : "Sell now (market)"}
-                subtitle={currentPrice ? formatUsd(currentPrice) : "market"}
+                subtitle={extendedOn ? "not in extended hours" : currentPrice ? formatUsd(currentPrice) : "market"}
               />
             </div>
+            {!isCrypto && !orderIntraday && (
+              <label className="flex items-start gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={extendedHours}
+                  onChange={(e) => setExtendedHours(e.target.checked)}
+                />
+                <span>
+                  <Term id="extendedHours" />: let this limit order work from 4:00 AM to 8:00 PM ET. The stop is
+                  placed once the shares are held and triggers in the regular session.
+                  {extendedOn && sessionNote() ? ` ${sessionNote()}` : ""}
+                </span>
+              </label>
+            )}
 
             <RoundNumberNotice
               price={entryMode === "advised" ? advised : currentPrice}
