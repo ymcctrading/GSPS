@@ -62,6 +62,6 @@ export function liveOptionInfo(
       iv: c?.iv ?? null,
       source: c ? (c.greeksSource === "feed" ? "feed" : c.greeksSource === "none" ? "none" : "modelled") : "none",
     },
-    watch: stop == null ? null : { stockStop: stop, side, text: `Sold at market if ${occ.underlying} trades ${side} $${stop}` },
+    watch: stop == null ? null : { stockStop: stop, side, text: `Sold at market if ${occ.underlying} trades ${side} $${stop.toFixed(2)}` },
   };
 }

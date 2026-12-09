@@ -14,13 +14,21 @@
  * How close it can hold: it sells when the bid is within one tick (one cent)
  * of the cap price, so the expected fill is at the cap price or a cent
  * better, but a market sell fills at the bid at that moment: a gap at the
- * open, or a bid that falls between two looks, fills past the cap.
+ * open, or a bid that falls between two looks, fills past the cap. The
+ * options feed can be delayed, so the lower of its bid and the broker's own
+ * position price decides.
+ *
+ * Owner's controls (SQL, service role): a cap is
+ *   insert into paper_mirror_events (mode, position_id, symbol, side, action, qty, stop_price, status, note)
+ *   values ('live', gen_random_uuid(), '<OCC symbol>', 'long', 'plan_loss_cap', 1, <dollars>, 'active', '<why>');
+ * and the same row with stop_price 0 lifts it. The live plan's pause is the
+ * same shape with action 'plan_entries_paused' (lifted by 'plan_entries_resumed').
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cancelOrder, closePosition, getOpenOrdersNested, getPositions, getOrder, type AlpacaCreds, type AlpacaOrder } from "@/lib/brokers/alpaca";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
-import { ownerUserId } from "@/lib/brokers/paper-mirror";
+import { ownerUserId, readClock } from "@/lib/brokers/paper-mirror";
 import { fetchOptionSnapshots } from "@/lib/data/alpaca";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 
@@ -39,7 +47,8 @@ const num = (v: unknown): number => (typeof v === "number" ? v : typeof v === "s
 export function lossCapTrigger(p: { avgEntry: number; qty: number; capDollars: number; bid: number | null; last: number | null }): { capPrice: number; sell: boolean } | null {
   if (!(p.avgEntry > 0) || !(p.qty > 0) || !(p.capDollars > 0)) return null;
   const capPrice = Math.round((p.avgEntry - p.capDollars / (100 * p.qty)) * 10_000) / 10_000;
-  const seen = p.bid != null && p.bid > 0 ? p.bid : p.last != null && p.last > 0 ? p.last : null;
+  // The feed's bid can be delayed; the broker's own price can be fresher. The lower one decides.
+  const seen = [p.bid, p.last].filter((v): v is number => v != null && Number.isFinite(v) && v > 0).reduce<number | null>((a, v) => (a == null ? v : Math.min(a, v)), null);
   if (seen == null) return null;
   return { capPrice, sell: seen <= capPrice + LOSS_GUARD_TICK + 1e-9 };
 }
@@ -63,11 +72,15 @@ export async function guardLiveOptionLoss(supabase: SupabaseClient, now = Date.n
     out.errors.push(`loss caps: ${error.message}`);
     return out;
   }
+  // The newest row per contract decides; a cap of 0 (or none) lifts it.
   const capOf = new Map<string, number>();
+  const decided = new Set<string>();
   for (const r of caps ?? []) {
     const sym = String(r.symbol).toUpperCase();
+    if (decided.has(sym) || !parseOccSymbol(sym)) continue;
+    decided.add(sym);
     const d = num(r.stop_price);
-    if (d > 0 && !capOf.has(sym) && parseOccSymbol(sym)) capOf.set(sym, d);
+    if (d > 0) capOf.set(sym, d);
   }
   if (capOf.size === 0) return out;
 
@@ -76,6 +89,8 @@ export async function guardLiveOptionLoss(supabase: SupabaseClient, now = Date.n
   const conn = await readLiveAlpacaConnection(supabase, userId);
   const creds: AlpacaCreds | null = conn && conn.creds.mode === "live" ? conn.creds : null;
   if (!creds) return out;
+  // Only in the regular session: out of it an options market order is refused or queued, and a stale quote could cancel the profit order for nothing.
+  if (!(await readClock(creds)).isOpen) return out;
 
   const positions = (await getPositions(creds)).filter((p) => capOf.has(p.symbol.toUpperCase()) && num(p.qty) > 0);
   if (positions.length === 0) return out;
@@ -98,11 +113,19 @@ export async function guardLiveOptionLoss(supabase: SupabaseClient, now = Date.n
         const c = (await getOrder(creds, o.id).catch(() => null)) as AlpacaOrder | null;
         if (c && c.status === "filled") throw new Error(`the resting sell ${o.id} filled first; nothing more to sell.`);
       }
-      const sold = (await closePosition(creds, p.symbol)) as AlpacaOrder;
+      let sold = (await closePosition(creds, p.symbol)) as AlpacaOrder;
+      for (let i = 0; i < 3 && !["filled", "canceled", "expired", "rejected"].includes(sold.status); i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        sold = ((await getOrder(creds, sold.id).catch(() => sold)) as AlpacaOrder) ?? sold;
+      }
       out.closed.push(sym);
+      // The trade's own id (the plan's open row) links this sale to its open.
+      const { data: opened } = await supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").eq("action", "plan_open").eq("symbol", sym).eq("status", "filled").order("created_at", { ascending: false }).limit(1);
+      const tradeId = (opened?.[0]?.position_id as string | undefined) ?? crypto.randomUUID();
+      const filled = sold.status === "filled" ? { fill_price: num(sold.filled_avg_price), filled_qty: num(sold.filled_qty), filled_at: sold.filled_at ?? null } : {};
       const { error: e } = await supabase.from("paper_mirror_events").insert({
-        mode: "live", position_id: crypto.randomUUID(), symbol: sym, side: "long", action: "plan_close", qty: num(p.qty), sim_price: null, stop_price: null,
-        broker_order_id: sold.id, status: sold.status,
+        mode: "live", position_id: tradeId, symbol: sym, side: "long", action: "plan_close", qty: num(p.qty), sim_price: null, stop_price: null,
+        broker_order_id: sold.id, status: sold.status, ...filled,
         note: `Loss cap: the contract had lost its $${capOf.get(sym)!.toFixed(2)} limit (cap price ${trig.capPrice}, cost ${num(p.avg_entry_price)}); sold at market at ${new Date(now).toISOString()}.`,
       });
       if (e) out.errors.push(`${sym}: sold, but the record failed: ${e.message}`);
