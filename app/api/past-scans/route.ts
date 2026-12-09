@@ -193,7 +193,9 @@ export async function GET(req: NextRequest) {
     readAll<ShadowSelect>((from, to) => {
       let q = service
         .from("shadow_signals")
-        .select("symbol, direction, scanned_at, entry, outcome, r_multiple, bars_held, fill_price, strategy_version");
+        .select("symbol, direction, scanned_at, entry, outcome, r_multiple, bars_held, fill_price, strategy_version")
+        // The live score only: the early-entry shadow rows are never shown (migration 0167).
+        .eq("score_rule", "current");
       if (floor) q = q.gte("scanned_at", `${floor}T00:00:00Z`);
       return q.order("scanned_at", { ascending: false }).order("id").range(from, to);
     }),

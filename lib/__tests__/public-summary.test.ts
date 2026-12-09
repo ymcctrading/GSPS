@@ -340,9 +340,12 @@ describe("redaction at the API boundary", () => {
       levels,
       decision,
       dailyBars: [{ t: "2026-08-08T00:00:00Z", o: 100, h: 101, l: 99, c: 100, v: 1000 }],
+      shadowEarly: { score: 8, outputState: "Execute" },
     };
 
     expect(redactScanResult(result).dailyBars).toBeUndefined();
+    // The forward test's early-entry reading never leaves the server (2026-12-08).
+    expect("shadowEarly" in redactScanResult(result)).toBe(false);
     // The caller's own copy is untouched — lib/learning/record.ts still reads it server-side.
     expect(result.dailyBars).toHaveLength(1);
   });

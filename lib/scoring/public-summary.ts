@@ -228,7 +228,8 @@ export function redactDecision(decision: ScanDecision): ScanDecision {
  * own readings never leave.
  */
 export function redactScanResult(result: ScanResult): PublicScanResult {
-  const { gann, signals, ...rest } = result;
+  // `shadowEarly` is the forward test's own reading: it never leaves the server.
+  const { gann, signals, shadowEarly: _shadowEarly, ...rest } = result;
   const redactedSignals = redactScanSignals(signals);
   let publicSignals: PublicScanResult["signals"];
   if (redactedSignals) {
