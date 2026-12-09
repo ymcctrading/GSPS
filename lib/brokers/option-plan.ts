@@ -77,6 +77,7 @@ import { noticeLiveEvent } from "@/lib/brokers/live-notice";
 import { GANN_OPTION_DAYS } from "@/lib/options/gannOptionPlan";
 import { averageDailyRange } from "@/lib/brokers/live-options";
 import { getMarketDataProvider } from "@/lib/data/provider";
+import { holdHonoured, readLiveOverrides, type ContractOverride } from "@/lib/brokers/live-overrides";
 
 /** The mean true range of the last 14 sessions closed before `now`'s New York date. */
 export async function readDailyRange(symbol: string, now: number): Promise<number | null> {
@@ -574,6 +575,10 @@ export async function optionPlanPass(
     for (const r of data ?? []) armed.add(r.position_id as string);
   }
 
+  // The member's own holds (lib/brokers/live-overrides.ts): live only, and
+  // only under a standing loss cap, which the minute guard enforces.
+  const overrides: Map<string, ContractOverride> = mode === "live" && held.length > 0 ? await readLiveOverrides(supabase) : new Map();
+
   // Day trades: a same-day contract with a sell already resting holds one;
   // an emergency exit may take the last free one; any other same-day sell
   // only while one more stays free.
@@ -601,8 +606,10 @@ export async function optionPlanPass(
     const u = parseOccSymbol(p.symbol)?.underlying ?? "";
     const stock = line ? { side: line.side, price: num(ranges.get(u)?.price), stop: line.stop, tp1: line.tp1 } : null;
     const expiresToday = parseOccSymbol(p.symbol)?.expiration === today;
-    const reason = planExit({ avgEntry: avg, current, armed: !!id && armed.has(id), stock, toClose, weekday, sameDay, fridayCloseOut, expiresToday });
-    return { p, id: id ?? randomUUID(), avg, current, reason };
+    const memberHold = holdHonoured(overrides.get(p.symbol.toUpperCase())) && !expiresToday;
+    const planReason = planExit({ avgEntry: avg, current, armed: !!id && armed.has(id), stock, toClose, weekday, sameDay, fridayCloseOut, expiresToday });
+    if (memberHold && planReason) result.held.push(`${p.symbol}: ${planReason} sale not made; the member is holding it under their own loss cap.`);
+    return { p, id: id ?? randomUUID(), avg, current, reason: memberHold ? null : planReason, memberHold };
   });
   // Emergencies first, so they get the reserve.
   plans.sort((a, b) => Number(!!b.reason && EMERGENCY_EXITS.has(b.reason)) - Number(!!a.reason && EMERGENCY_EXITS.has(a.reason)));
@@ -653,8 +660,10 @@ export async function optionPlanPass(
     }
   }
 
-  for (const { p, id, avg, current } of stillHeld) {
+  for (const { p, id, avg, current, memberHold } of stillHeld) {
     if (Date.now() > deadline) break;
+    // A held contract is the member's to run: no break-even arming, no resting take-profit.
+    if (memberHold) continue;
     try {
       if (avg > 0 && Number.isFinite(current) && current >= avg * (1 + OPTION_PLAN.breakEvenAfter) - 1e-9 && !armed.has(id)) {
         armed.add(id);

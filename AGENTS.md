@@ -406,6 +406,10 @@ merged. Every session, every PR, no exceptions by size.
   but it reads the diff cold.
 - The merge queue is `/mnt/project-files/merge-queue.md` (the Senior code
   review thread).
+- **Urgent protective fix (owner, 2026-12-09, answer 12 "Both").** An owner's
+  written instruction that protects money already at risk (a hard stop on a
+  live position, a sale) may merge before its review; the review runs right
+  after, its findings are fixed at once, and the PR says so.
 
 ## GitHub Actions minutes: how every session works on the free tier (2026-10-28, owner)
 
