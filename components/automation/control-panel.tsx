@@ -27,6 +27,8 @@ export interface AutomationProfile {
   max_trade_dollars: number | null;
   /** Sell every option contract before the Friday close; off = hold to the expiration day (migration 0167). */
   option_friday_close_out: boolean;
+  /** The member's own exit pick, written when the dial moves; null = the plan's default (migration 0167). */
+  exit_profile: string | null;
 }
 
 const RISK: RiskProfile[] = ["PASSIVE", "MODERATE", "AGGRESSIVE"];
@@ -145,9 +147,9 @@ export function AutomationControlPanel({
           <Segmented
             options={RISK.map((r) => ({ key: r, label: DIAL_LABEL[r] }))}
             selected={profile.risk_profile}
-            onSelect={(risk_profile) => persist({ ...profile, risk_profile })}
+            onSelect={(risk_profile) => persist({ ...profile, risk_profile, exit_profile: exitProfileForDial(risk_profile) })}
           />
-          <DialExitNote dial={profile.risk_profile} />
+          <DialExitNote dial={profile.risk_profile} picked={profile.exit_profile != null} />
         </CardContent>
       </Card>
 
@@ -383,9 +385,16 @@ function LiveEngineNote({ status }: { status: LiveEngineStatus }) {
 }
 
 /** What the chosen dial does at the exit, in the profile's own words. */
-function DialExitNote({ dial }: { dial: RiskProfile }) {
+function DialExitNote({ dial, picked }: { dial: RiskProfile; picked: boolean }) {
   const id = exitProfileForDial(dial);
   if (!id) return null;
+  if (!picked) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Exit: your plan&apos;s default. Choose a setting above to use its exit instead.
+      </p>
+    );
+  }
   return (
     <p className="text-xs text-muted-foreground">
       Exit: {EXIT_PROFILES[id].summary} New trades only; trades already open keep the exit they started with. If your

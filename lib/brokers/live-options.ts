@@ -211,7 +211,7 @@ function pickInsideExpectedMove<C extends LiveContractPick & { days: number }>(
 ): LiveContractPick | { reason: string } {
   if (!(perDay > 0) || !Number.isFinite(perDay)) return { reason: `No daily range read for ${underlying}, so the expected move is unknown.` };
   const reachOf = (c: C) => perDay * tradingDaysIn(c.days);
-  const inside = cands.filter((c) => out(c) <= reachOf(c) + 1e-9);
+  const inside = cands.filter((c) => Math.abs(out(c)) <= reachOf(c) + 1e-9);
   if (inside.length === 0) {
     const nearest = cands.reduce((a, b) => (out(a) <= out(b) ? a : b));
     return {

@@ -19,6 +19,8 @@ const data = vi.hoisted(() => ({
   fetchOptionSnapshots: vi.fn<(q: unknown) => Promise<Record<string, unknown>>>(async () => ({})),
 }));
 vi.mock("@/lib/data/alpaca", () => data);
+const provider = vi.hoisted(() => ({ fetchBars: vi.fn(async () => [] as unknown[]) }));
+vi.mock("@/lib/data/provider", () => ({ getMarketDataProvider: () => provider }));
 
 import { averageDailyRange, chooseLiveContract, tradingDaysIn } from "@/lib/brokers/live-options";
 import {
@@ -34,6 +36,7 @@ import {
   sameDayMomentum,
   planTakeProfit,
   planTradeId,
+  readDailyRange,
   type PlanStockLine,
 } from "@/lib/brokers/option-plan";
 
@@ -597,6 +600,12 @@ describe("the owner's expected-move rule (owner, 2026-12-09)", () => {
     expect(chooseLiveContract(chain, { ...q, expectedMove: { perDay: Number.NaN } })).toEqual({ reason: expect.stringMatching(/No daily range read/) });
   });
 
+  it("an in-the-money strike past the move is refused too", () => {
+    const chain = { COIN270108C00050000: quote(0.3, 0.28, 0.95) };
+    const r = chooseLiveContract(chain, { underlying: "COIN", type: "call", underlyingPrice: 100, budget: 32, today: "2026-12-09", minDays: 30, maxDays: 45, openInterest: all(chain), expectedMove: { perDay: 2 } });
+    expect(r).toEqual({ reason: expect.stringMatching(/inside the expected move/) });
+  });
+
   it("the MSTR put would not have been bought: $35 is far outside a 30-day move from $64", () => {
     const chain = { MSTR270108P00035000: quote(0.3, 0.28, -0.05) };
     const r = chooseLiveContract(chain, { underlying: "MSTR", type: "put", underlyingPrice: 64.39, budget: 32, today: "2026-12-09", minDays: 30, maxDays: 45, openInterest: all(chain), expectedMove: { perDay: 1.2 } });
@@ -611,5 +620,46 @@ describe("biasAllows (the Automation page's directional bias)", () => {
     expect(biasAllows("BULLISH_ONLY", "short")).toBe(false);
     expect(biasAllows("BEARISH_ONLY", "long")).toBe(false);
     expect(biasAllows("BEARISH_ONLY", "short")).toBe(true);
+  });
+});
+
+describe("readDailyRange", () => {
+  it("averages the last 14 closed sessions and leaves today's bar out", async () => {
+    // Alpaca's daily bar is stamped at midnight New York (05:00 UTC in winter).
+    const day = (i: number) => new Date(Date.UTC(2026, 10, 10 + i, 5)).toISOString();
+    const bars = Array.from({ length: 15 }, (_, i) => ({ t: day(i), o: 100, h: 102, l: 98, c: 100, v: 1 }));
+    const today = { t: day(15), o: 100, h: 200, l: 50, c: 100, v: 1 }; // today's session: a huge range so far
+    provider.fetchBars.mockResolvedValueOnce([...bars, today]);
+    const now = Date.parse(day(15)) + 15 * 3_600_000; // 3 PM New York, same day
+    expect(await readDailyRange("RUN", now)).toBeCloseTo(4);
+  });
+});
+
+describe("live take-profit fills", () => {
+  it("records a filled take-profit once and tells the owner", async () => {
+    const rows: Record<string, unknown>[] = [];
+    let seen: Record<string, unknown>[] = [];
+    const sb = {
+      from: (table: string) => {
+        const b: Record<string, unknown> = {};
+        for (const m of ["select", "eq", "in", "order", "limit"]) b[m] = () => b;
+        b.maybeSingle = async () => ({ data: null, error: null });
+        b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: table === "paper_mirror_events" ? seen : [], error: null }).then(res);
+        b.insert = async (row: Record<string, unknown>) => (rows.push(row), { error: null });
+        return b;
+      },
+    } as unknown as SupabaseClient;
+    const now = Date.parse("2026-11-17T16:00:00Z");
+    const tp = { id: "tp1", side: "sell", symbol: "RUN261127C00022000", client_order_id: `gsps-plan-tp-${ID}-1-c`, status: "filled", filled_qty: "1", filled_avg_price: "0.15", filled_at: "2026-11-17T15:00:00Z" };
+    alpaca.listOrders.mockResolvedValue([tp]);
+    alpaca.getOpenOrdersNested.mockResolvedValue([]);
+    const creds = { key: "k", secret: "s", mode: "live" as const };
+    const account = { equity: "30", last_equity: "30", cash: "30", buying_power: "30", currency: "USD", daytrade_count: 0, options_trading_level: 2, options_approved_level: 2 };
+    await optionPlanPass(sb, creds, account, [], { isOpen: true, nextClose: Date.parse("2026-11-17T21:00:00Z") }, [], new Set(), Date.now() + 30_000, now);
+    expect(rows.filter((r) => r.action === "plan_tp_filled")).toEqual([expect.objectContaining({ broker_order_id: "tp1", position_id: ID, mode: "live", fill_price: 0.15 })]);
+    rows.length = 0;
+    seen = [{ broker_order_id: "tp1" }];
+    await optionPlanPass(sb, creds, account, [], { isOpen: true, nextClose: Date.parse("2026-11-17T21:00:00Z") }, [], new Set(), Date.now() + 30_000, now);
+    expect(rows.filter((r) => r.action === "plan_tp_filled")).toEqual([]);
   });
 });

@@ -13,6 +13,7 @@ describe("live trade notices (owner, 2026-12-09)", () => {
     expect(liveEventMessage({ symbol: "AAPL", action: "reduce", qty: 1, status: "filled", fill_price: 195 })?.title).toBe("Live: sold part of AAPL");
     expect(liveEventMessage({ symbol: "AAPL", action: "close", qty: 1, status: "filled" })?.body).toBe("Sold 1 AAPL in your live account.");
     expect(liveEventMessage({ symbol: "AAPL", action: "broker_stopped", status: "filled" })?.title).toBe("Live: AAPL stopped out");
+    expect(liveEventMessage({ symbol: "MSTR261218P00035000", action: "plan_tp_filled", qty: 1, status: "filled", fill_price: 0.4 })?.title).toBe("Live: sold MSTR $35 put (expires Dec 18, 2026)");
     const put = liveEventMessage({ symbol: "MSTR261218P00035000", action: "plan_close", qty: 1, status: "filled", fill_price: 0.14, note: "Your $9.00 loss cap was reached." });
     expect(put?.title).toBe("Live: sold MSTR $35 put (expires Dec 18, 2026)");
     expect(put?.body).toBe("Sold 1 MSTR $35 put (expires Dec 18, 2026) at $0.14 in your live account. Your $9.00 loss cap was reached.");

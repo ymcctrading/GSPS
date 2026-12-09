@@ -436,12 +436,20 @@ async function must(p: PromiseLike<{ error: { message: string } | null }>, what:
 async function logEvent(supabase: SupabaseClient, mode: MirrorMode, row: EventRow): Promise<void> {
   await must(supabase.from("paper_mirror_events").insert({ ...row, mode }), "paper_mirror_events");
   if (mode !== "live") return;
-  // A live fill reaches the account's owner at once: bell and phone (owner, 2026-12-09).
-  await noticeLiveEvent(supabase, row);
+  // A live fill reaches the account's owner at once: bell and phone (owner,
+  // 2026-12-09). Not awaited, so a slow push never holds the broker stop the
+  // caller sets next; neither call throws.
+  void noticeLiveEvent(supabase, row);
   // The soft limit on open positions: a warning at every fifth, never a refusal.
-  if (row.action === "open" && row.status === "filled") {
+  if (row.action === "open" && row.status === "filled") void warnOpenCount(supabase);
+}
+
+async function warnOpenCount(supabase: SupabaseClient): Promise<void> {
+  try {
     const { count } = await supabase.from("paper_mirror_lines").select("position_id", { count: "exact", head: true }).eq("mode", "live").eq("status", "open");
     if (typeof count === "number") await noticeOpenCount(supabase, count);
+  } catch (e) {
+    console.error(`paper-mirror: open count not read: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

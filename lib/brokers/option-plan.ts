@@ -79,7 +79,7 @@ import { averageDailyRange } from "@/lib/brokers/live-options";
 import { getMarketDataProvider } from "@/lib/data/provider";
 
 /** The mean true range of the last 14 sessions closed before `now`'s New York date. */
-async function readDailyRange(symbol: string, now: number): Promise<number | null> {
+export async function readDailyRange(symbol: string, now: number): Promise<number | null> {
   const from = new Date(now - 45 * 86_400_000);
   const bars = (await getMarketDataProvider().fetchBars(symbol, "1Day", from, null, "us_equity")) ?? [];
   const today = nyDate(now);
@@ -208,20 +208,24 @@ export interface OptionPrefs {
  * both directions (the plan's behaviour before the bias was read).
  */
 export async function readOptionPrefs(supabase: SupabaseClient, userId: string): Promise<OptionPrefs> {
-  const fallback: OptionPrefs = { fridayCloseOut: false, bias: "BOTH" };
-  try {
-    const { data, error } = await supabase
-      .from("user_automation_profiles")
-      .select("option_friday_close_out, directional_bias")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (error || !data) return fallback;
-    const row = data as { option_friday_close_out?: boolean | null; directional_bias?: string | null };
-    const bias = row.directional_bias === "BULLISH_ONLY" || row.directional_bias === "BEARISH_ONLY" ? row.directional_bias : "BOTH";
-    return { fridayCloseOut: row.option_friday_close_out === true, bias };
-  } catch {
-    return fallback;
-  }
+  // Read apart, so a missing Friday column never drops the bias.
+  const read = async (col: string): Promise<unknown> => {
+    try {
+      const { data, error } = await supabase.from("user_automation_profiles").select(col).eq("user_id", userId).maybeSingle();
+      if (error) {
+        console.error(`option-plan: ${col} not read: ${error.message}`);
+        return null;
+      }
+      return (data as Record<string, unknown> | null)?.[col] ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const [friday, bias] = await Promise.all([read("option_friday_close_out"), read("directional_bias")]);
+  return {
+    fridayCloseOut: friday === true,
+    bias: bias === "BULLISH_ONLY" || bias === "BEARISH_ONLY" ? bias : "BOTH",
+  };
 }
 
 /** Whether the bias lets a trade on `side` through (a call for a long, a put for a short). */
@@ -436,6 +440,28 @@ async function logEvent(supabase: SupabaseClient, row: EventRow, mode: "paper" |
   if (mode === "live") await noticeLiveEvent(supabase, row);
 }
 
+/**
+ * Each live take-profit limit that filled in the last two days and has no
+ * `plan_tp_filled` row yet gets one, and the owner a notice. Keyed by the
+ * broker's order id, so a fill is recorded once.
+ */
+async function recordTakeProfitFills(supabase: SupabaseClient, orders: AlpacaOrder[], now: number): Promise<void> {
+  const tps = orders.filter(
+    (o) => o.side === "sell" && (o.client_order_id ?? "").startsWith(`${CLIENT_PREFIX}tp-`) && o.status === "filled" && o.filled_at != null && now - Date.parse(o.filled_at) <= 2 * 86_400_000,
+  );
+  if (tps.length === 0) return;
+  const { data, error } = await supabase.from("paper_mirror_events").select("broker_order_id").eq("mode", "live").eq("action", "plan_tp_filled").in("broker_order_id", tps.map((o) => o.id));
+  if (error) throw new Error(error.message);
+  const seen = new Set((data ?? []).map((r) => r.broker_order_id as string));
+  for (const o of tps) {
+    if (seen.has(o.id)) continue;
+    await logEvent(supabase, {
+      position_id: planTradeId(o.client_order_id) ?? randomUUID(), symbol: o.symbol, side: "long", action: "plan_tp_filled", qty: num(o.filled_qty), sim_price: null, stop_price: null,
+      broker_order_id: o.id, status: "filled", note: "The take-profit limit filled.", ...fills(o),
+    }, "live");
+  }
+}
+
 const fills = (o: AlpacaOrder | null) =>
   o?.status === "filled" ? { fill_price: num(o.filled_avg_price), filled_qty: num(o.filled_qty), filled_at: o.filled_at ?? null } : {};
 
@@ -523,6 +549,9 @@ export async function optionPlanPass(
 
   const recent = await listOrders(creds, { since: new Date(now - 30 * 86_400_000), maxPages: 1 });
   const planBuys = recent.filter((o) => o.side === "buy" && (o.client_order_id ?? "").startsWith(CLIENT_PREFIX) && num(o.filled_qty) > 0);
+  // A resting take-profit that filled at the broker since the last run: on
+  // live, its own record and a notice to the owner (owner, 2026-12-09).
+  if (mode === "live") await recordTakeProfitFills(supabase, recent, now).catch((e) => result.errors.push(`plan take-profit record: ${e instanceof Error ? e.message : String(e)}`));
   const planSymbols = new Set(planBuys.map((o) => o.symbol));
   const held = positions.filter((p) => parseOccSymbol(p.symbol) && planSymbols.has(p.symbol) && !mirrorSymbols.has(p.symbol) && num(p.qty) > 0);
   const boughtAt = (o: AlpacaOrder) => o.filled_at ?? o.updated_at ?? o.submitted_at ?? o.created_at ?? null;

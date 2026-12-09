@@ -16,6 +16,10 @@
  * and a push to every device where push is on, quiet hours ignored, since his
  * own money is moving.
  *
+ * Freshness: these report a fill that has already happened, never a signal to
+ * act on, so `checkAlertFreshness` (AGENTS.md, "Equity data delay") does not
+ * apply, as for the simulator's own "Your trade" notices.
+ *
  * The recipient is the member whose connection the live account is
  * (`broker_connections`, `alpaca_live`, active): the account's own owner, and
  * nobody else. Best effort: a notice that fails is logged and never stops the
@@ -81,6 +85,7 @@ export function liveEventMessage(row: LiveEventRow): { title: string; body: stri
       if (!filled) return null;
       return { title: `Live: bought ${instrument(row.symbol)}`, body: `Bought ${n}${what}${at} in your live account.${why}` };
     case "plan_close":
+    case "plan_tp_filled":
       if (!filled) return null;
       return { title: `Live: sold ${instrument(row.symbol)}`, body: `Sold ${n}${what}${at} in your live account.${why}` };
     default:
