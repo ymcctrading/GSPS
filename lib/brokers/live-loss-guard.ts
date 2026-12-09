@@ -120,7 +120,7 @@ export async function guardLiveOptionLoss(supabase: SupabaseClient, now = Date.n
       }
       out.closed.push(sym);
       // The trade's own id (the plan's open row) links this sale to its open.
-      const { data: opened } = await supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").eq("action", "plan_open").eq("symbol", sym).order("created_at", { ascending: false }).limit(1);
+      const { data: opened } = await supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").eq("action", "plan_open").eq("symbol", sym).eq("status", "filled").order("created_at", { ascending: false }).limit(1);
       const tradeId = (opened?.[0]?.position_id as string | undefined) ?? crypto.randomUUID();
       const filled = sold.status === "filled" ? { fill_price: num(sold.filled_avg_price), filled_qty: num(sold.filled_qty), filled_at: sold.filled_at ?? null } : {};
       const { error: e } = await supabase.from("paper_mirror_events").insert({
