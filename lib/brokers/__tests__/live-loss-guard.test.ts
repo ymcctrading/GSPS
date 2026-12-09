@@ -23,6 +23,12 @@ describe("lossCapTrigger (the $9 cap on a $0.25 contract, one lot)", () => {
     expect(lossCapTrigger({ ...base, capDollars: 0, bid: 0.1, last: 0.1 })).toBeNull();
   });
 
+  it("the lower of the feed's bid and the broker's price decides (a delayed bid can't hold a contract past its cap)", () => {
+    expect(lossCapTrigger({ ...base, bid: 0.2, last: 0.15 })?.sell).toBe(true);
+    expect(lossCapTrigger({ ...base, bid: 0.15, last: 0.2 })?.sell).toBe(true);
+    expect(lossCapTrigger({ ...base, bid: 0.2, last: 0.19 })?.sell).toBe(false);
+  });
+
   it("scales the cap price with the number of contracts", () => {
     expect(lossCapTrigger({ avgEntry: 0.5, qty: 2, capDollars: 20, bid: 0.45, last: 0.45 })?.capPrice).toBe(0.4);
   });

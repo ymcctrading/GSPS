@@ -440,7 +440,7 @@ async function isMarketOpen(creds: AlpacaCreds): Promise<boolean> {
 }
 
 /** The broker's clock: open now, and when this session closes (unreadable reads as closed). */
-async function readClock(creds: AlpacaCreds): Promise<{ isOpen: boolean; nextClose: number }> {
+export async function readClock(creds: AlpacaCreds): Promise<{ isOpen: boolean; nextClose: number }> {
   try {
     const host = creds.mode === "live" ? "https://api.alpaca.markets" : "https://paper-api.alpaca.markets";
     const res = await fetch(`${host}/v2/clock`, {

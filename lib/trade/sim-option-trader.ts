@@ -259,7 +259,12 @@ export async function openSimOptions(
   if (!enabled() || !(await isOwnerUserId(userId))) return out;
   const profile = profileFor();
 
-  const { data: working } = await supabase.from("sim_option_exits").select("plan_id, underlying").eq("user_id", userId).eq("status", "working");
+  const { data: working, error: workingError } = await supabase.from("sim_option_exits").select("plan_id, underlying").eq("user_id", userId).eq("status", "working");
+  // Without the open contracts read, the count and the one-per-stock rule would pass anything: buy nothing.
+  if (workingError) {
+    out.errors.push(`open contracts: ${workingError.message}`);
+    return out;
+  }
   let open = (working ?? []).length;
   // One contract per underlying: two plans on one stock (a re-buy beside the first) must not double it.
   const carriedUnderlyings = new Set((working ?? []).map((r) => String((r as { underlying?: string }).underlying ?? "").toUpperCase()).filter(Boolean));
@@ -301,6 +306,7 @@ export async function openSimOptions(
 
   // The same-day lane: the most liquid funds, today's expiration.
   for (const symbol of SAME_DAY_ETFS) {
+    if (carriedUnderlyings.has(symbol)) continue;
     const hold = entryHold(now, open, profile);
     if (hold) {
       out.held.push(`${symbol}: ${hold}`);

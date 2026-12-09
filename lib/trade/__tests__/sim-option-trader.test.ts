@@ -200,6 +200,17 @@ describe("openSimOptions", () => {
     expect(placeSimulatedOrder).not.toHaveBeenCalled();
   });
 
+  it("holds one contract per stock: a second plan on the same stock, or a stock already carried, buys nothing", async () => {
+    const second = { ...plan, plan_id: "p10" };
+    let s = stub({ sim_option_exits: [] });
+    await openSimOptions(s.client, "u1", [plan, second], scores(8), TUE_11AM);
+    expect(placeSimulatedOrder).toHaveBeenCalledTimes(1);
+    placeSimulatedOrder.mockClear();
+    s = stub({ sim_option_exits: [{ plan_id: "p1", underlying: "NVDA", status: "working" }] });
+    await openSimOptions(s.client, "u1", [second], scores(8), TUE_11AM);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
   it("waits for the entry to confirm", async () => {
     confirmEntry.mockResolvedValue({ refusal: { status: 409, body: { error: "Waiting for the reaction." } }, atMarket: false });
     const { client } = stub({ sim_option_exits: [] });
