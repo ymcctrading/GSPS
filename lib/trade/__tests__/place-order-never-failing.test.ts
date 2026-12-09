@@ -37,10 +37,15 @@ vi.mock("@/lib/learning/record", async () => {
   const actual = await vi.importActual<typeof import("@/lib/learning/record")>("@/lib/learning/record");
   return { ...actual, recordOrderExecution: vi.fn() };
 });
+const tier = vi.hoisted(() => ({ value: "SYSTEM_MASTERY" as string, owner: false }));
 vi.mock("@/lib/entitlements/policy", async () => {
   const actual = await vi.importActual<typeof import("@/lib/entitlements/policy")>("@/lib/entitlements/policy");
-  return { ...actual, getUserEntitlementPolicy: vi.fn(async () => actual.getEntitlementPolicy("SYSTEM_MASTERY")) };
+  return {
+    ...actual,
+    getUserEntitlementPolicy: vi.fn(async () => actual.getEntitlementPolicy(tier.value as Parameters<typeof actual.getEntitlementPolicy>[0])),
+  };
 });
+vi.mock("@/lib/auth/owner-id", () => ({ isOwnerUserId: vi.fn(async () => tier.owner) }));
 // Isolate the tenth from the account's percent ceilings.
 vi.mock("@/lib/risk/position-limits", async () => {
   const actual = await vi.importActual<typeof import("@/lib/risk/position-limits")>("@/lib/risk/position-limits");
@@ -230,14 +235,14 @@ describe("the ceilings read the server's price (review finding F-01)", () => {
 
 describe("rule 1 on a bought option: the premium is the risk (review finding F-04)", () => {
   const option: OrderInput = {
-    symbol: "AAPL261120C00200000",
+    symbol: "AAPL301220C00200000",
     assetClass: "option",
     side: "buy",
     qty: 20,
     mode: "paper",
     entryMode: "now",
     intradaySourced: false,
-    optionDetail: { strike: 200, type: "call", expiration: "2026-11-20", premium: 6 },
+    optionDetail: { strike: 200, type: "call", expiration: "2030-12-20", premium: 6 },
   };
 
   it("refuses premium over a tenth of the trading unit", async () => {
@@ -255,5 +260,67 @@ describe("rule 1 on a bought option: the premium is the risk (review finding F-0
     const r = await placeSimulatedOrder(supabase, "u1", { ...option, qty: 16 });
     expect(r.status).toBe(200);
     expect(ordersInsert).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the tier's option term on placement (optionsPlanMode)", () => {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const occ = (ymd: string) => `AAPL${ymd.slice(2, 4)}${ymd.slice(5, 7)}${ymd.slice(8, 10)}C00200000`;
+  const addDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  const order = (expiration: string, extra: Partial<OrderInput> = {}): OrderInput => ({
+    symbol: occ(expiration),
+    assetClass: "option",
+    side: "buy",
+    qty: 1,
+    mode: "paper",
+    entryMode: "now",
+    intradaySourced: false,
+    optionDetail: { strike: 200, type: "call", expiration, premium: 2 },
+    ...extra,
+  });
+  beforeEach(() => {
+    tier.value = "SYSTEM_MASTERY";
+    tier.owner = false;
+  });
+
+  it("holds a Novice's same-day contract and places one 30 days out", async () => {
+    tier.value = "PRACTICE";
+    const { supabase, ordersInsert } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", order(today));
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "option_same_day" });
+    expect(ordersInsert).not.toHaveBeenCalled();
+    const short = await placeSimulatedOrder(supabase, "u1", order(addDays(today, 10)));
+    expect(short.body).toMatchObject({ code: "option_short_term" });
+    const ok = await placeSimulatedOrder(supabase, "u1", order(addDays(today, 30)));
+    expect(ok.status).toBe(200);
+  });
+
+  it("lets a Pro practise a same-day contract on paper", async () => {
+    tier.value = "STANDARD";
+    const { supabase } = stubSupabase();
+    expect((await placeSimulatedOrder(supabase, "u1", order(today))).status).toBe(200);
+  });
+
+  it("reads the expiration from the contract's own symbol, not the ticket's copy", async () => {
+    tier.value = "PRACTICE";
+    const { supabase } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", {
+      ...order(today),
+      optionDetail: { strike: 200, type: "call", expiration: addDays(today, 60), premium: 2 },
+    });
+    expect(r.body).toMatchObject({ code: "option_same_day" });
+  });
+
+  it("holds an expired contract on every tier", async () => {
+    const { supabase } = stubSupabase();
+    expect((await placeSimulatedOrder(supabase, "u1", order(addDays(today, -1)))).body).toMatchObject({ code: "option_expired" });
+  });
+
+  it("does not hold the owner's own accounts on the term", async () => {
+    tier.value = "PRACTICE";
+    tier.owner = true;
+    const { supabase } = stubSupabase();
+    expect((await placeSimulatedOrder(supabase, "u1", order(today))).status).toBe(200);
   });
 });

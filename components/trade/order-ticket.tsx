@@ -51,6 +51,9 @@ interface StrikeRow {
 interface ExpiryGroup {
   expiration: string;
   strikes: StrikeRow[];
+  /** False when the member's plan may not open this expiration (the server's call). */
+  open?: boolean;
+  heldReason?: string;
 }
 interface OptionChain {
   underlying: string;
@@ -430,10 +433,12 @@ export function OrderTicket({
         // Opens on the chain's default expiration, chosen on the server: the
         // nearest listed one at least 30 days out (ref: SRC-001 Ch. 19A), the
         // same default as the chart's options chain.
+        // An expiration the member's plan can't open is never preselected.
+        const openOnes = c.expirations.filter((e) => e.open !== false);
         const first =
-          (c.defaultExpiration && c.expirations.some((e) => e.expiration === c.defaultExpiration)
+          (c.defaultExpiration && openOnes.some((e) => e.expiration === c.defaultExpiration)
             ? c.defaultExpiration
-            : c.expirations[0]?.expiration) ?? "";
+            : openOnes[0]?.expiration) ?? "";
         setChain(c);
         setExpiration(first);
         setContractSymbol(pickAtm(c, first, type));
@@ -1726,11 +1731,15 @@ function OptionsPicker({
           className="rounded-lg border border-border bg-background px-3 py-2 text-sm"
         >
           {chain.expirations.map((e) => (
-            <option key={e.expiration} value={e.expiration}>
+            <option key={e.expiration} value={e.expiration} disabled={e.open === false} title={e.heldReason}>
               {e.expiration}
+              {e.open === false ? "  · not on your plan" : ""}
             </option>
           ))}
         </select>
+        {chain.expirations.some((e) => e.open === false) && (
+          <span className="text-xs text-muted">Expirations marked “not on your plan” are outside the contract term your plan trades.</span>
+        )}
       </label>
 
       <label className="flex flex-col gap-1 text-sm">
