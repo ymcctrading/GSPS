@@ -34,7 +34,7 @@
  *   in the last two runs of its expiration day, or of a Friday session when
  *   the owner's Friday switch is on (owner, 2026-12-09: the Friday sale
  *   "should have been a suggestion to toggle on", off by default; migration
- *   0167). A long contract is never left to expire: one that finishes in the
+ *   0169). A long contract is never left to expire: one that finishes in the
  *   money is exercised, which the account cannot pay for.
  * - **Brakes.** At most two open (one under $20 of equity); none under $15
  *   or once the account is down 10% on the day; none on the day of a second
@@ -196,7 +196,7 @@ export async function entriesPaused(supabase: SupabaseClient): Promise<boolean> 
 /** A stock trade the simulator holds, as the plan reads it. */
 /** The owner's option preferences, read from his automation profile. */
 export interface OptionPrefs {
-  /** Sell everything before the Friday close (migration 0167). Off by default: held to the expiration day. */
+  /** Sell everything before the Friday close (migration 0169). Off by default: held to the expiration day. */
   fridayCloseOut: boolean;
   /** The dial's directional bias: calls only, puts only, or both. */
   bias: "BULLISH_ONLY" | "BEARISH_ONLY" | "BOTH";
@@ -273,7 +273,7 @@ export function planExit(p: {
   weekday: number;
   /** A same-day test day (paper only): sold before the close on any weekday. */
   sameDay?: boolean;
-  /** The owner's Friday switch (migration 0167): sell everything before the Friday close. Off unless set. */
+  /** The owner's Friday switch (migration 0169): sell everything before the Friday close. Off unless set. */
   fridayCloseOut?: boolean;
   /** The contract expires today: sold before the close whatever the switch says. */
   expiresToday?: boolean;

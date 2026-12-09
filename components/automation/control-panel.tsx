@@ -25,9 +25,9 @@ export interface AutomationProfile {
   pivot_on_stop_out: boolean;
   /** Most one automated trade may cost, in dollars; null = no limit (migration 0140). */
   max_trade_dollars: number | null;
-  /** Sell every option contract before the Friday close; off = hold to the expiration day (migration 0167). */
+  /** Sell every option contract before the Friday close; off = hold to the expiration day (migration 0169). */
   option_friday_close_out: boolean;
-  /** The member's own exit pick, written when the dial moves; null = the plan's default (migration 0167). */
+  /** The member's own exit pick, written when the dial moves; null = the plan's default (migration 0169). */
   exit_profile: string | null;
 }
 

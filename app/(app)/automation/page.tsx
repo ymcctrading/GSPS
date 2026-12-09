@@ -433,7 +433,7 @@ const PROFILE_COLUMNS =
   "is_automation_enabled, risk_profile, directional_bias, volatility_trigger_type, volatility_trigger_value, execution_mode, pivot_on_stop_out, max_trade_dollars";
 
 /**
- * The member's saved settings. Reads the 0167 columns too, and falls back to
+ * The member's saved settings. Reads the 0169 columns too, and falls back to
  * the earlier list if they are not there yet, so a deploy ahead of the
  * migration never shows a member the defaults in place of their own settings.
  */
