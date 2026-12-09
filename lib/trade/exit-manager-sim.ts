@@ -35,7 +35,7 @@ import { handleAutomatedStopOut, reversalOffer } from "@/lib/automation/stop-out
 import type { ReversalCause } from "@/lib/gann/reverse";
 import { completedDailyBars, readLiveBadNews, readLiveBestSinceFill, readLiveGannExit, readLiveRebuy } from "@/lib/trade/gann-exit-live";
 import { planProfileSteps, readStoredProfile, stepTotals, withSteps, type StoredProfile } from "@/lib/trade/exit-profile-plan";
-import { firstPartialConfirmed } from "@/lib/trade/exit-profiles";
+import { firstPartialConfirmed, trailedStop } from "@/lib/trade/exit-profiles";
 import { badNewsOffer } from "@/lib/gann/badNews";
 import { laterOf, positionExitStyle, traderExitPrefs } from "@/lib/trade/exit-style";
 import type { TradeStyleChange } from "@/lib/gann/traderPrefs";
@@ -451,6 +451,23 @@ async function advance(
       patch.applied_stop = skipLevel;
       patch.applied_stop_reason = "trailing";
       run.notes.push(`${plan.symbol}: volume and volatility confirm, so the first reduction is skipped and the stop locks at ${skipLevel.toFixed(2)}.`);
+    }
+  }
+  // A profile's weekly trail (Balanced, aggressive; owner, 2026-12-08): once
+  // the stop in force is at or past the entry, it moves under the lowest low
+  // of the last completed sessions, as the replay's walker moves it. Only
+  // ever tighter; never on a pass that is already closing the position.
+  const trail = profile?.legs.trail;
+  if (trail && remainingQty > 1e-9 && (!stopAction || stopAction.kind !== "close_all")) {
+    const inForce = typeof patch.applied_stop === "number" ? patch.applied_stop : plan.applied_stop ?? plan.stop_loss;
+    try {
+      const next = trailedStop(plan.side === "long", plan.entry_price, inForce, (await completedDailyBars(plan.symbol, new Date())).bars, trail);
+      if (next != null) {
+        patch.applied_stop = next;
+        patch.applied_stop_reason = "trailing";
+      }
+    } catch {
+      // Unreadable sessions: the stop in force stays.
     }
   }
   if (profileAfter) {

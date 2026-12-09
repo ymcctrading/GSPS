@@ -68,6 +68,10 @@ export function readStoredProfile(raw: unknown): StoredProfile | null {
   }
   const p = legsRaw.protect as Record<string, unknown> | undefined;
   if (p && finite(p.tp1)) legs.protect = { tp1: p.tp1, mtp: finite(p.mtp) ? p.mtp : null };
+  const t = legsRaw.trail as Record<string, unknown> | undefined;
+  if (t && finite(t.offset) && t.offset > 0 && Number.isInteger(t.sessions) && (t.sessions as number) > 0) {
+    legs.trail = { offset: t.offset, sessions: t.sessions as number };
+  }
   const steps = (Array.isArray(r.steps) ? r.steps : [])
     .map((s) => s as Record<string, unknown>)
     .filter((s) => Number.isInteger(s.i) && finite(s.qty) && finite(s.price))
@@ -78,7 +82,7 @@ export function readStoredProfile(raw: unknown): StoredProfile | null {
       at: String(s.at ?? ""),
       ...(s.skipped === true ? { skipped: true as const } : {}),
     }));
-  if (!legs.scaleOuts?.length && !legs.protect) return null;
+  if (!legs.scaleOuts?.length && !legs.protect && !legs.trail) return null;
   return { id: r.id, legs, steps };
 }
 
@@ -88,7 +92,7 @@ export function buildStoredProfile(
   ctx: { long: boolean; entry: number; stop: number; tp1: number; mtp: number | null; tp2?: number | null; allTimeHigh?: number | null },
 ): StoredProfile | null {
   const legs = profileWalkLegs(getExitProfile(id), ctx);
-  if (!legs.scaleOuts?.length && !legs.protect) return null;
+  if (!legs.scaleOuts?.length && !legs.protect && !legs.trail) return null;
   return { id, legs, steps: [] };
 }
 

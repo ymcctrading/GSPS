@@ -2295,6 +2295,12 @@ export function walkGannExit(input: {
    * price has reached `tp1`. An `mtp` not beyond `tp1` is ignored.
    */
   protect?: { tp1: number; mtp: number | null };
+  /**
+   * An exit profile's weekly trail (`ProfileWalkLegs.trail`): once the stop is
+   * at or past the entry, at each new session it moves to `offset` beyond the
+   * extreme of the last `sessions` completed sessions, never loosening.
+   */
+  trail?: { offset: number; sessions: number };
 }): {
   /** The single price that gives the whole exit's P&L per first-lot unit (scale-outs and adds blended in): for R only. */
   exit: number;
@@ -2346,6 +2352,15 @@ export function walkGannExit(input: {
         stop = reading.stop;
         stopReason = reading.stopReason;
       }
+      const trail = input.trail;
+      if (trail && (long ? stop >= entry : stop <= entry) && prior.length > 0) {
+        const week = prior.slice(-trail.sessions);
+        const trailed = long ? Math.min(...week.map((d) => d.l)) - trail.offset : Math.max(...week.map((d) => d.h)) + trail.offset;
+        if (Number.isFinite(trailed) && (long ? trailed > stop : trailed < stop)) {
+          stop = trailed;
+          stopReason = "prior_week";
+        }
+      }
       pendingAdd = null;
       if (pyramid && prior.length > 0) {
         // Lots are fractions of the first lot here. Scale them to whole shares
@@ -2368,8 +2383,10 @@ export function walkGannExit(input: {
     }
     if (long ? b.l <= stop : b.h >= stop) return done(stopFill(long, stop, b.o), j - from + 1, stopReason);
     // Protect profits: the MTP's resting limit fills at the MTP, or at the
-    // open of a candle that gaps through it.
-    if (mtp != null && (long ? b.h >= mtp : b.l <= mtp)) {
+    // open of a candle that gaps through it. When the same candle also reaches
+    // a profile's nearer reduction, the reduction sells first (below).
+    const legPending = legIndex < scaleOuts.length && (long ? b.h >= scaleOuts[legIndex].price : b.l <= scaleOuts[legIndex].price);
+    if (!legPending && mtp != null && (long ? b.h >= mtp : b.l <= mtp)) {
       return done(long ? Math.max(mtp, b.o) : Math.min(mtp, b.o), j - from + 1, "master_target");
     }
     if (coverAt != null && (long ? b.h >= coverAt : b.l <= coverAt)) {
@@ -2419,6 +2436,10 @@ export function walkGannExit(input: {
       cost -= sold * avg;
       openQty -= sold;
       if (openQty <= 1e-12) return done(leg.price, j - from + 1, "master_target");
+    }
+    // The MTP on a candle that also reached a reduction: after the reduction.
+    if (mtp != null && (long ? b.h >= mtp : b.l <= mtp)) {
+      return done(long ? Math.max(mtp, b.o) : Math.min(mtp, b.o), j - from + 1, "master_target");
     }
     best = best === null ? (long ? b.h : b.l) : long ? Math.max(best, b.h) : Math.min(best, b.l);
     // Protect profits: TP1 reached locks the entry from the next candle on

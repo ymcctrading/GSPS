@@ -13,7 +13,9 @@ import {
   isExitProfileId,
   profileWalkLegs,
   resolveProfileLevel,
+  trailedStop,
 } from "@/lib/trade/exit-profiles";
+import { threePoints } from "@/lib/gann/pointScale";
 
 const bar = (t: string, o: number, h: number, l: number, c: number, v = 1000): Bar => ({ t, o, h, l, c, v });
 
@@ -60,11 +62,14 @@ describe("resolveProfileLevel", () => {
 
 describe("profileWalkLegs", () => {
   const ctx = { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 };
-  it("cautious (restored night setting): half at TP1, entry locked at TP1, the rest at the MTP, no skip and no TP2 step", () => {
+  it("cautious (the night's A-ref exactly): half halfway to TP1, the rest at TP1, entry locked at the nearer of 3 points and that first sale", () => {
+    // 3 points at $100 is about $4.98, so the first sale at 103 is the nearer lock.
     expect(profileWalkLegs(EXIT_PROFILES.cautious, ctx)).toEqual({
-      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
-      protect: { tp1: 106, mtp: 115 },
+      scaleOuts: [{ price: 103, fraction: 0.5, skipWhenConfirmed: false }],
+      protect: { tp1: 103, mtp: 106 },
     });
+    // A wide TP1: 3 points ahead locks first.
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp1: 120 }).protect).toEqual({ tp1: 100 + threePoints(100), mtp: 120 });
     expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp2: 110 }).scaleOuts).toHaveLength(1);
   });
   it("stepped: half at TP1 with the skip rule, the rest at the MTP while TP2 is not its own level", () => {
@@ -81,17 +86,24 @@ describe("profileWalkLegs", () => {
       { price: 110, fraction: 0.25, skipWhenConfirmed: false },
     ]);
   });
-  it("goldilocks: entry locked at 1R, half at 1.5R, no MTP", () => {
+  it("goldilocks: entry locked at 1R, half at 1.5R, the rest on the weekly trail", () => {
     expect(profileWalkLegs(EXIT_PROFILES.goldilocks, ctx)).toEqual({
       scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
       protect: { tp1: 104, mtp: null },
+      trail: { offset: threePoints(100), sessions: 5 },
     });
   });
-  it("aggressive: nothing on top of the live exit", () => {
-    expect(profileWalkLegs(EXIT_PROFILES.aggressive, ctx)).toEqual({});
+  it("aggressive: nothing sold, entry locked after 3 points, then the weekly trail", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.aggressive, ctx)).toEqual({
+      protect: { tp1: 100 + threePoints(100), mtp: null },
+      trail: { offset: threePoints(100), sessions: 5 },
+    });
   });
-  it("cautious with no MTP still locks the entry at TP1", () => {
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, mtp: null }).protect).toEqual({ tp1: 106, mtp: null });
+  it("cautious does not need the MTP: it closes at TP1", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, mtp: null }).protect).toEqual({ tp1: 103, mtp: 106 });
+  });
+  it("cautious with no usable TP1 locks after 3 points and sells nothing", () => {
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, tp1: Number.NaN })).toEqual({ protect: { tp1: 100 + threePoints(100), mtp: null } });
   });
 });
 
@@ -118,8 +130,15 @@ describe("walkGannExit with profile legs", () => {
     bar("2026-10-19T14:45:00Z", 101, 107, 100.5, 106),
     bar("2026-10-19T15:00:00Z", 106, 106, 98, 98.5),
   ];
-  it("banks half at TP1 and leaves the rest at the locked entry", () => {
+  it("cautious banks half halfway and the rest at TP1", () => {
     const legs = profileWalkLegs(EXIT_PROFILES.cautious, { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 });
+    const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: [], crossedLevel: null, ...legs });
+    expect(walked.reason).toBe("master_target");
+    // half at 103 (+3) and half at 106 (+6): +4.5 a unit.
+    expect(walked.exit).toBeCloseTo(104.5, 9);
+  });
+  it("stepped banks half at TP1 and leaves the rest at the locked entry", () => {
+    const legs = profileWalkLegs(EXIT_PROFILES.stepped, { long: true, entry: 100, stop: 96, tp1: 106, mtp: 115 });
     const walked = walkGannExit({ bars, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: [], crossedLevel: null, ...legs });
     expect(walked.reason).toBe("break_even");
     // half at 106 (+6) and half at 100 (0): +3 a unit.
@@ -187,16 +206,20 @@ describe("all-time highs (owner, 2026-12-08): the live exit decides", () => {
     expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 100 })).toEqual({});
   });
   it("drops only the levels above the prior high", () => {
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: 110 })).toEqual({
-      scaleOuts: [{ price: 106, fraction: 0.5, skipWhenConfirmed: false }],
-      protect: { tp1: 106, mtp: null },
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: 105 })).toEqual({
+      scaleOuts: [{ price: 103, fraction: 0.5, skipWhenConfirmed: false }],
+      protect: { tp1: 103, mtp: null },
     });
-    expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 105 })).toEqual({ protect: { tp1: 104, mtp: null } });
+    expect(profileWalkLegs(EXIT_PROFILES.goldilocks, { ...ctx, allTimeHigh: 105 })).toEqual({
+      protect: { tp1: 104, mtp: null },
+      trail: { offset: threePoints(100), sessions: 5 },
+    });
   });
   it("leaves shorts and an unknown high unchanged", () => {
     const short = { long: false, entry: 100, stop: 104, tp1: 94, mtp: 85, allTimeHigh: 90 };
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, short).scaleOuts?.[0].price).toBe(94);
-    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: null }).protect).toEqual({ tp1: 106, mtp: 115 });
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, short).scaleOuts?.[0].price).toBe(97);
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, short).protect).toEqual({ tp1: 97, mtp: 94 });
+    expect(profileWalkLegs(EXIT_PROFILES.cautious, { ...ctx, allTimeHigh: null }).protect).toEqual({ tp1: 103, mtp: 106 });
   });
   it("reads the highest finite high across the series it is given", () => {
     expect(allTimeHighBefore([{ h: 5 }, { h: Number.NaN }], [{ h: 9 }], null)).toBe(9);
@@ -207,5 +230,48 @@ describe("all-time highs (owner, 2026-12-08): the live exit decides", () => {
       expect(EXIT_PROFILES[id].deferAtAllTimeHigh).toBe(true);
       expect(EXIT_PROFILES[id].summary).not.toMatch(/target|take profit/i);
     }
+  });
+});
+
+describe("the weekly trail (Balanced and aggressive)", () => {
+  const daily = (d: string, h: number, l: number) => bar(`${d}T05:00:00Z`, (h + l) / 2, h, l, (h + l) / 2);
+  it("is not armed until the stop is at or past the entry, and only tightens", () => {
+    const week = [daily("2026-10-12", 110, 105), daily("2026-10-13", 112, 107), daily("2026-10-14", 113, 108)];
+    const trail = { offset: 2, sessions: 5 };
+    expect(trailedStop(true, 100, 96, week, trail)).toBeNull();
+    expect(trailedStop(true, 100, 100, week, trail)).toBe(103);
+    expect(trailedStop(true, 100, 104, week, trail)).toBeNull();
+    expect(trailedStop(true, 100, 100, week.slice(-1), trail)).toBe(106);
+    expect(trailedStop(false, 100, 100, [daily("2026-10-12", 95, 90)], trail)).toBe(97);
+    expect(trailedStop(true, 100, 100, [], trail)).toBeNull();
+    expect(trailedStop(true, Number.NaN, 100, week, trail)).toBeNull();
+  });
+  it("in the walker: locks after 3 points, then trails under the completed sessions and exits on the trail", () => {
+    const off = threePoints(100);
+    const days = ["2026-10-19", "2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23"];
+    // Daily execution bars: up 6 on day 1 (lock), up again, then a fall.
+    const exec = [
+      bar(`${days[0]}T05:00:00Z`, 100, 106, 99.5, 105.5),
+      bar(`${days[1]}T05:00:00Z`, 105.5, 112, 105, 111.5),
+      bar(`${days[2]}T05:00:00Z`, 111.5, 118, 111, 117.5),
+      bar(`${days[3]}T05:00:00Z`, 117.5, 118, 100, 101),
+    ];
+    const legs = profileWalkLegs(EXIT_PROFILES.aggressive, { long: true, entry: 100, stop: 96, tp1: 106, mtp: null });
+    const walked = walkGannExit({ bars: exec, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: exec, crossedLevel: null, ...legs });
+    // Locked at 100 after day 1; at day 3's open the trail reads days 1-2: min low 99.5 - off < 100, so it stays at the entry;
+    // at day 4's open it reads days 1-3: still 99.5 - off. The fall on day 4 stops at the entry.
+    expect(walked.reason).toBe("break_even");
+    expect(walked.exit).toBeCloseTo(100, 9);
+    // With higher lows the trail lifts the stop above the entry.
+    const exec2 = [
+      bar(`${days[0]}T05:00:00Z`, 100, 106, 99.5, 105.5),
+      bar(`${days[1]}T05:00:00Z`, 106, 112, 106 + off, 111.5),
+      bar(`${days[2]}T05:00:00Z`, 111.5, 118, 111, 117.5),
+      bar(`${days[3]}T05:00:00Z`, 117.5, 118, 100, 101),
+    ];
+    const w2 = walkGannExit({ bars: exec2, from: 0, maxBarsHeld: 10, long: true, entry: 100, stop: 96, dailyBars: exec2, crossedLevel: null, ...legs, trail: { offset: off, sessions: 1 } });
+    expect(w2.reason).toBe("prior_week");
+    // At day 4's open the last completed session is day 3: low 111 - off.
+    expect(w2.exit).toBeCloseTo(Math.min(117.5, 111 - off), 9);
   });
 });
