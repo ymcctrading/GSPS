@@ -153,10 +153,11 @@ export type EntitlementPolicy = {
    * the one it starts on (owner, 2026-12-08): cautious and risk-averse
    * members, and Novice and Pro, start on cautious; Expert and Wall Street on
    * aggressive; small accounts and anyone after the "goldilocks zone" may
-   * pick goldilocks ("Balanced") on any tier, and the stepped exit (TP1, TP2,
+   * pick goldilocks ("Goldilocks Zone") on any tier, and the stepped exit (TP1, TP2,
    * MTP) is an option on every tier (owner, 2026-12-08 12:29 PM ET, restoring
-   * the night's settings as the defaults). Shadow only while
-   * `EXIT_PROFILES_LIVE` is false: nothing manages a position by it yet.
+   * the night's settings as the defaults). A member's own pick comes from
+   * the automation dial (`exitProfileForDial`); the owner's two accounts
+   * start on cautious (`lib/trade/exit-profile-plan.ts`).
    */
   exitProfiles: { default: ExitProfileId; allowed: readonly ExitProfileId[] };
   /**

@@ -44,6 +44,9 @@ import { CircuitStateUnreadableError, evaluateLiveCircuitBreaker } from "@/lib/r
 import { canEnterNewIntradayPosition } from "@/lib/promotion/pro-intraday";
 import { loadProIntradayUsage, PRO_INTRADAY_DAILY_LOSS_LOCK_PCT } from "@/lib/promotion/intraday-gate-usage";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
+import { optionTermHold } from "@/lib/options/tierMode";
+import { parseOccSymbol } from "@/lib/portfolio/occ";
+import { extendedHoursActive, extendedHoursRefusal } from "@/lib/trade/extended-hours";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import {
   envCreds,
@@ -126,6 +129,13 @@ export const OrderSchema = z.object({
    */
   techniqueSource: z.string().min(1).max(80).optional(),
   mode: z.enum(["paper", "live"]).default("paper"),
+  /**
+   * Let a share order work in the premarket and after-hours sessions
+   * (lib/trade/extended-hours.ts): a limit is required, a person's own order
+   * only, and outside the regular session the live entry goes without its
+   * stop leg, which the exit manager places once the shares are held.
+   */
+  extendedHours: z.boolean().optional(),
   /**
    * True when the ticket's trade is an intraday one: the intraday plan chosen
    * (from the alerts panel's "Trade this" action, components/scan/intraday-alerts.tsx,
@@ -564,6 +574,9 @@ export async function placeSimulatedOrder(
   const studyRefused = studyOnlyShortRefusal({ ...input, automated }, opensShortHere);
   if (studyRefused) return studyRefused;
   const studyWarning = studyOnlyShortWarning({ ...input, automated }, opensShortHere);
+  // Premarket and after-hours: a person's own share limit only.
+  const extendedRefused = extendedHoursRefusal(input, automated);
+  if (extendedRefused) return { status: 400, body: { ...extendedRefused } };
 
   const halted = isProtective ? null : killSwitchRefusal();
   if (halted) return { status: 503, body: { ...halted } };
@@ -599,6 +612,17 @@ export async function placeSimulatedOrder(
     };
   }
 
+  // The tier's option term (`optionsPlanMode`, lib/options/tierMode.ts): a
+  // new contract opens only within it. Read from the contract's own symbol,
+  // never the ticket's copy of the expiration. Closing one is never held.
+  // A live option is refused outright on the live path today
+  // (`live_options_unsupported`), which answers first. The helper already
+  // reads the live account: drop the mode condition when that path opens.
+  if (!isProtective && input.assetClass === "option" && input.mode !== "live") {
+    const held = await optionTierRefusal(supabase, userId, input);
+    if (held) return held;
+  }
+
   // A sell on a paper position with a managed exit plan: a part can't be sold
   // on its own, since the plan exits the whole position (Q14), and a sale of
   // all of it retires the plan with it, as "Close position" does
@@ -629,6 +653,26 @@ export async function placeSimulatedOrder(
     ),
     studyWarning,
   );
+}
+
+/**
+ * The tier's option term, or null when the contract may open. The owner's own
+ * accounts are not held (their plan runs under its own rules); that read is
+ * made only when a hold would otherwise apply.
+ */
+async function optionTierRefusal(supabase: SupabaseClient, userId: string, input: OrderInput): Promise<PlacedOrder | null> {
+  const parsed = parseOccSymbol(input.symbol);
+  const policy = await getUserEntitlementPolicy(supabase, userId);
+  const q = {
+    mode: policy.optionsPlanMode,
+    account: input.mode === "live" ? ("live" as const) : ("paper" as const),
+    expiration: parsed?.expiration ?? "",
+    now: Date.now(),
+  };
+  const hold = optionTermHold(q);
+  if (!hold) return null;
+  if (hold.code !== "option_expired" && (await isOwnerUserId(userId))) return null;
+  return { status: 409, body: { error: hold.message, code: hold.code } };
 }
 
 /** What placement learns on the way that the response carries back. */
@@ -954,7 +998,9 @@ async function placeChecked(
       notes.shortWarning = hardToBorrowWarning(input.symbol, asset);
     }
   }
-  const atMarket = confirmed.atMarket;
+  // Outside the regular session an extended-hours order keeps its limit
+  // (lib/trade/extended-hours.ts): the broker takes nothing else then.
+  const atMarket = confirmed.atMarket && !extendedHoursActive(input);
 
   // ---- Price-increment validation -----------------------------------------
   // A price between two valid increments is refused by the broker with
@@ -1693,7 +1739,8 @@ async function placeLiveChecked(
   // the broker at the market.
   const confirmed = isProtective ? { refusal: null, atMarket: false } : await confirmEntry(supabase, userId, input);
   if (confirmed.refusal) return confirmed.refusal;
-  const atMarket = confirmed.atMarket;
+  const extended = extendedHoursActive(input);
+  const atMarket = confirmed.atMarket && !extended;
 
   let submittedLimitPrice = atMarket ? undefined : input.limitPrice;
   let priceCheck: ReturnType<typeof validateLimitPrice> | null = null;
@@ -1776,7 +1823,11 @@ async function placeLiveChecked(
       qty: input.qty,
       type: orderType,
       limitPrice: submittedLimitPrice,
-      bracket: stopLoss != null ? { stopLoss } : undefined,
+      // Outside the regular session the broker takes only a plain limit: the
+      // stop is placed by the exit manager once the shares are held (the
+      // plan row below), and stops don't trigger in those sessions anyway.
+      bracket: stopLoss != null && !extended ? { stopLoss } : undefined,
+      ...(extended ? { extendedHours: true } : {}),
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);

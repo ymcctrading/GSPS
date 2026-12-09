@@ -11,6 +11,10 @@ import { envCreds, listOptionContracts } from "@/lib/brokers/alpaca";
 import { fetchOptionSnapshots } from "@/lib/data/alpaca";
 import { chooseLiveContract, type ChainSnapshot, type LiveContractPick } from "@/lib/brokers/live-options";
 import { OPTION_PLAN } from "@/lib/brokers/option-plan";
+import { GANN_OPTION_DAYS, gannOptionStrike } from "@/lib/options/gannOptionPlan";
+
+/** Engineering choice: Gann's 30-day contract is searched up to this far out (the next monthly listing). */
+export const GANN_OPTION_MAX_DAYS = 60;
 
 export interface PickedContract {
   pick: LiveContractPick;
@@ -35,12 +39,22 @@ export async function pickOptionContract(q: {
    * sits at or in the money, which is not affordable on a small account).
    */
   minDelta?: number;
+  /**
+   * Gann's own contract (ref: SRC-001 Ch. 19A): about 30 days out ("good 30
+   * days", PDF 447) and a strike several points away, read as 3 points out
+   * of the money (`gannOptionStrike`), never further. Owner, 2026-12-09: the
+   * rule for Novice and Pro, tested on paper first.
+   */
+  rule?: "gann30";
 }): Promise<PickedContract | { reason: string }> {
   const creds = envCreds("paper");
   if (!creds) return { reason: "Options need the paper broker keys, which are not set here." };
   const now = q.now ?? new Date();
   const today = now.toISOString().slice(0, 10);
-  const last = new Date(now.getTime() + OPTION_PLAN.maxDays * 86_400_000).toISOString().slice(0, 10);
+  const gann = q.rule === "gann30" && !q.sameDay;
+  const minDays = q.sameDay ? 0 : gann ? GANN_OPTION_DAYS : OPTION_PLAN.minDays;
+  const maxDays = q.sameDay ? 0 : gann ? GANN_OPTION_MAX_DAYS : OPTION_PLAN.maxDays;
+  const last = new Date(now.getTime() + maxDays * 86_400_000).toISOString().slice(0, 10);
   let contracts;
   try {
     contracts = await listOptionContracts(creds, { underlying: q.underlying, price: q.price, pct: q.sameDay ? 0.05 : 0.15, type: q.type, expirationBefore: q.sameDay ? today : last });
@@ -62,13 +76,13 @@ export async function pickOptionContract(q: {
     underlyingPrice: q.price,
     budget: q.budget,
     today,
-    minDays: q.sameDay ? 0 : OPTION_PLAN.minDays,
-    maxDays: q.sameDay ? 0 : OPTION_PLAN.maxDays,
+    minDays,
+    maxDays,
     maxSpreadFrac: q.maxSpreadFrac ?? OPTION_PLAN.maxSpreadFrac,
     openInterest,
     minOpenInterest: q.minOpenInterest ?? OPTION_PLAN.minOpenInterest,
     ...(q.minDelta != null ? { minDelta: q.minDelta } : {}),
-    strikeTarget: q.tp1,
+    strikeTarget: gann ? gannOptionStrike(q.price, q.type) : q.tp1,
   });
   if ("reason" in pick) return pick;
   return { pick, delta: snaps[pick.symbol]?.greeks?.delta ?? null };

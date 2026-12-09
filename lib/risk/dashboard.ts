@@ -140,7 +140,8 @@ export interface RiskBookSummary {
   tenthPerTrade: number;
   capitalHeld: number;
   capitalRoom: number;
-  markets: { stocks: number; maxStocks: number; other: number; maxOther: number };
+  /** `maxStocks` is null when there is no count limit (the owner's accounts). */
+  markets: { stocks: number; maxStocks: number | null; other: number; maxOther: number };
   /** Lost if every working stop on the held shares fills. */
   openRiskUsd: number;
   openRiskPctOfUnit: number;
@@ -260,7 +261,7 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
     tenthPerTrade: tenth,
     capitalHeld: capital,
     capitalRoom: Math.max(Math.max(equity, 0) - capital, 0),
-    markets: { stocks: marketsOf(false), maxStocks: maxOpenStocksFor(input.ownerTest === true), other: marketsOf(true), maxOther: MAX_OPEN_OTHER_MARKETS },
+    markets: { stocks: marketsOf(false), maxStocks: Number.isFinite(maxOpenStocksFor(input.ownerTest === true)) ? maxOpenStocksFor(input.ownerTest === true) : null, other: marketsOf(true), maxOther: MAX_OPEN_OTHER_MARKETS },
     openRiskUsd,
     openRiskPctOfUnit: unit > 0 ? (openRiskUsd / unit) * 100 : 0,
     restingRiskUsd,

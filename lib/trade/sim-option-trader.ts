@@ -11,16 +11,18 @@
  *   (the same confirmation placement uses, `confirmEntry`). A call for a
  *   bullish plan, a put for a bearish one: stock shorts are forgone, so a put
  *   is the way to act on a fall (owner).
- * - **Contract.** `pickOptionContract` (7 to 45 days, open interest 100 or
- *   more, a small spread, strike nearest the setup's TP1; no delta floor, since
- *   a high delta sits at or in the money, which a small account can't afford).
+ * - **Contract.** `pickOptionContract` with Gann's rule (owner, 2026-12-09:
+ *   "Test the 30 day rule on paper"): 30 to 60 days out, nearest 30, the
+ *   strike 3 points out of the money and never further, open interest of 100
+ *   or more, a small spread. The same-day lane keeps today's expiration.
  * - **Entry gates.** `planEntryHold` (Monday to Thursday, not in the last 15
  *   minutes, two open at most, halted, loss streak, floor) and the away and
  *   rest windows the manager already holds.
  * - **Exit watch.** Each pass: sold at +100% (+50% while the budget is small),
  *   at half its cost, back at its cost once it has been up 50%, when the
  *   stock breaks the plan's stop or reaches its TP1, and in the last 55
- *   minutes of a Friday (`planExit`, the same rules as the Alpaca plan). The
+ *   minutes of its expiration day, or of a Friday when the owner's Friday
+ *   switch is on (`planExit`, the same rules as the Alpaca plan). The
  *   reason an open contract is held is stored on its row.
  *
  * Two lanes, one watch. The plan lane above; and a same-day lane for the
@@ -45,7 +47,8 @@ import { quotePrice, quoteOptionPrice, getOpenPosition } from "@/lib/brokers/sim
 import { MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWeekday } from "@/lib/brokers/live-momentum";
 import { scanTicker } from "@/lib/scanTicker";
 import type { ScanResult } from "@/lib/types";
-import { OPTION_PLAN, planEntryHold, planExit, planTakeProfitGain, type PlanExitReason } from "@/lib/brokers/option-plan";
+import { OPTION_PLAN, planEntryHold, readOptionPrefs, planExit, planTakeProfitGain, type PlanExitReason } from "@/lib/brokers/option-plan";
+import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import { confirmEntry, placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
@@ -54,6 +57,9 @@ import { pickOptionContract } from "@/lib/trade/option-pick";
 import { getTradePlan } from "@/lib/lifecycle/store";
 import { ledgerWriter } from "@/lib/supabase/ledger";
 import { logOption, noticeOption } from "@/lib/trade/sim-option-log";
+import { SURGE_SIGNAL, readMinuteBars, surgeEnabled, surgeEntryHold, surgeFaded } from "@/lib/trade/sim-option-surge";
+import { WATCH_SCORE_THRESHOLD } from "@/lib/scoring/weights";
+import type { Bar } from "@/lib/types";
 
 /**
  * Engineering choices, labelled. The baseline is the general rule; the lenient
@@ -100,14 +106,15 @@ function marketOpenAt(ms: number): boolean {
   return day >= 1 && day <= 5 && m >= 9 * 60 + 30 && m < 16 * 60;
 }
 
-const EXIT_WORDS: Record<PlanExitReason | "take_profit", string> = {
+const EXIT_WORDS: Record<PlanExitReason | "take_profit" | "fade", string> = {
   trade_closed: "The stock trade was closed.",
   stock_stop: "The stock broke the plan's stop.",
   cut: "Worth half its cost.",
   break_even: "Back to its cost after a 50% gain.",
   tp1: "The stock reached the plan's first level.",
-  close_out: "Closing out before the Friday bell.",
+  close_out: "Closing out before the bell (its expiration day, or a Friday with the Friday switch on).",
   take_profit: "Reached its profit target.",
+  fade: "Volume faded after the surge.",
 };
 
 interface OptionExitRow {
@@ -123,10 +130,13 @@ interface OptionExitRow {
   armed: boolean;
   plan_id: string | null;
   same_day: boolean;
+  /** "surge" for the surge lane (`sim-option-surge.ts`, migration 0168); null for the others. */
+  entry_signal: string | null;
+  opened_at: string | null;
 }
 
 /** The exit watch: one pass over every working option the trader holds. */
-export async function watchSimOptions(supabase: SupabaseClient, userId: string, now = Date.now()): Promise<OptionPassResult> {
+export async function watchSimOptions(supabase: SupabaseClient, userId: string, now = Date.now(), deps: WatchDeps = {}): Promise<OptionPassResult> {
   const out = empty();
   if (!enabled() || !(await isOwnerUserId(userId))) return out;
   const { data, error } = await supabase.from("sim_option_exits").select("*").eq("user_id", userId).eq("status", "working");
@@ -134,6 +144,7 @@ export async function watchSimOptions(supabase: SupabaseClient, userId: string, 
     out.errors.push(`Could not read the option exits: ${error.message}`);
     return out;
   }
+  const fridayCloseOut = (data ?? []).length > 0 ? (await readOptionPrefs(supabase, userId)).fridayCloseOut : false;
   for (const r of (data ?? []) as Record<string, unknown>[]) {
     const row: OptionExitRow = {
       id: String(r.id),
@@ -148,9 +159,11 @@ export async function watchSimOptions(supabase: SupabaseClient, userId: string, 
       armed: r.armed === true,
       plan_id: (r.plan_id as string | null) ?? null,
       same_day: r.same_day === true,
+      entry_signal: typeof r.entry_signal === "string" ? r.entry_signal : null,
+      opened_at: typeof r.opened_at === "string" ? r.opened_at : null,
     };
     try {
-      await watchOne(supabase, userId, row, now, out);
+      await watchOne(supabase, userId, row, now, out, fridayCloseOut, deps);
     } catch (e) {
       out.errors.push(`${row.symbol}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -158,7 +171,12 @@ export async function watchSimOptions(supabase: SupabaseClient, userId: string, 
   return out;
 }
 
-async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExitRow, now: number, out: OptionPassResult): Promise<void> {
+/** Deps the watch reads, replaceable in tests. */
+export interface WatchDeps {
+  minuteBars?: (symbols: readonly string[], now: Date) => Promise<Map<string, Bar[]>>;
+}
+
+async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExitRow, now: number, out: OptionPassResult, fridayCloseOut = false, deps: WatchDeps = {}): Promise<void> {
   const writer = ledgerWriter(supabase);
   const held = await getOpenPosition(supabase, userId, row.symbol);
   if (!held) {
@@ -171,21 +189,34 @@ async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExi
   const priced = premium != null && Number.isFinite(premium) && premium > 0;
   const armed = row.armed || (priced && premium >= row.entry_premium * (1 + OPTION_PLAN.breakEvenAfter));
   const closeMin = minutesToClose(now);
-  const reason: PlanExitReason | "take_profit" | null =
+  // A surge trade is an intraday trade: it closes out before the bell like a
+  // same-day contract, and it is sold once the surge's volume fades.
+  const surge = row.entry_signal === SURGE_SIGNAL;
+  const openedMs = row.opened_at ? Date.parse(row.opened_at) : NaN;
+  let faded = false;
+  if (surge && Number.isFinite(openedMs)) {
+    const bars = (await (deps.minuteBars ?? readMinuteBars)([row.underlying], new Date(now)).catch(() => new Map<string, Bar[]>())).get(row.underlying.toUpperCase()) ?? [];
+    faded = surgeFaded(bars, row.stock_side, openedMs);
+  }
+  const reason: PlanExitReason | "take_profit" | "fade" | null =
     priced && premium >= row.entry_premium * (1 + row.take_profit_gain) - 1e-9
       ? "take_profit"
-      : planExit({
+      : (planExit({
           avgEntry: row.entry_premium,
           current: priced ? premium : NaN,
           armed,
           stock: { side: row.stock_side, price: stockPrice ?? NaN, stop: row.stock_stop, tp1: row.stock_tp1 },
           toClose: closeMin,
           weekday: nyWeekday(now),
-          sameDay: row.same_day,
-        });
+          sameDay: row.same_day || surge,
+          fridayCloseOut,
+          expiresToday: parseOccSymbol(row.symbol)?.expiration === nyDate(now),
+        }) ?? (faded ? "fade" : null));
+  // A same-day or surge contract closes out before the bell on any weekday.
+  const words = reason === "close_out" && (row.same_day || surge) ? "Closing out before the bell." : reason ? EXIT_WORDS[reason] : "";
   const nowIso = new Date(now).toISOString();
   if (reason == null || (reason !== "close_out" && !marketOpenAt(now))) {
-    const why = reason == null ? `Holding: ${priced ? `premium ${premium}` : "no premium quote"}, ${armed ? "break-even sell armed" : "not yet up 50%"}.` : `Held: market closed (${EXIT_WORDS[reason]}).`;
+    const why = reason == null ? `Holding: ${priced ? `premium ${premium}` : "no premium quote"}, ${armed ? "break-even sell armed" : "not yet up 50%"}.` : `Held: market closed (${words}).`;
     await writer.from("sim_option_exits").update({ armed, held_reason: why, last_checked_at: nowIso }).eq("id", row.id).eq("status", "working");
     out.held.push(`${row.symbol}: ${why}`);
     // One record line a day per reason; the premium's change is not a new reason.
@@ -204,17 +235,17 @@ async function watchOne(supabase: SupabaseClient, userId: string, row: OptionExi
       armed,
       closed_at: nowIso,
       last_checked_at: nowIso,
-      close_reason: EXIT_WORDS[reason],
+      close_reason: words,
       exit_premium: closed.order?.filled_avg_price ?? (priced ? premium : null),
       held_reason: null,
     })
     .eq("id", row.id)
     .eq("status", "working");
-  out.closed.push(`${row.symbol}: ${EXIT_WORDS[reason]}`);
+  out.closed.push(`${row.symbol}: ${words}`);
   const sold = closed.order?.filled_avg_price ?? (priced ? premium : null);
   const result = sold != null ? ` Paid $${row.entry_premium.toFixed(2)}, sold at $${Number(sold).toFixed(2)} a share (${(((Number(sold) - row.entry_premium) / row.entry_premium) * 100).toFixed(0)}%).` : "";
-  await logOption(supabase, userId, "sold", row.symbol, `${EXIT_WORDS[reason]}${result}`, now);
-  await noticeOption(supabase, userId, row.underlying, `Sold ${row.underlying} option`, `${row.symbol}: ${EXIT_WORDS[reason]}${result}`);
+  await logOption(supabase, userId, "sold", row.symbol, `${words}${result}`, now);
+  await noticeOption(supabase, userId, row.underlying, `Sold ${row.underlying} option`, `${row.symbol}: ${words}${result}`);
 }
 
 /** The owner runs the lenient profile for the run to $15,000; the baseline is what a member would get. */
@@ -382,7 +413,7 @@ async function openSameDayFund(
 async function buyContract(
   supabase: SupabaseClient,
   userId: string,
-  q: { underlying: string; long: boolean; planId: string | null; stop: number; tp1: number | null; sameDay: boolean; now: number; profile: SimOptionProfile; price?: number },
+  q: { underlying: string; long: boolean; planId: string | null; stop: number; tp1: number | null; sameDay: boolean; now: number; profile: SimOptionProfile; price?: number; entrySignal?: typeof SURGE_SIGNAL },
 ): Promise<string | { symbol: string }> {
   const price = q.price ?? (await quotePrice(q.underlying, "us_equity"));
   if (price == null || !(price > 0)) return "No live price for the underlying.";
@@ -396,6 +427,8 @@ async function buyContract(
     now: new Date(q.now),
     sameDay: q.sameDay,
     maxSpreadFrac: q.sameDay ? q.profile.etfSpread : q.profile.spread,
+    // The plan lane tests Gann's 30-day contract on paper (owner, 2026-12-09).
+    ...(q.sameDay ? {} : { rule: "gann30" as const }),
   });
   if ("reason" in got) return got.reason;
   const { pick, delta } = got;
@@ -429,12 +462,116 @@ async function buyContract(
     stock_tp1: q.tp1,
     take_profit_gain: planTakeProfitGain(pick.ask * 100 * qty),
     same_day: q.sameDay,
+    // Only the surge lane writes the column, so the other lanes keep working
+    // on a database without migration 0168.
+    ...(q.entrySignal ? { entry_signal: q.entrySignal } : {}),
   });
   // The contract is held either way; without its row nothing would watch it,
   // so say so loudly instead of dropping the error.
   if (error) throw new Error(`Bought ${pick.symbol} but its exit watch could not be saved: ${error.message}`);
-  const what = `Bought 1 ${q.underlying.toUpperCase()} ${type} (${pick.symbol}), strike ${pick.strike}, expires ${pick.expiration}, at about $${paid.toFixed(2)} a share ($${(paid * 100).toFixed(0)} a contract)${q.sameDay ? ", a same-day contract sold before the bell" : ""}.`;
+  const what = `Bought 1 ${q.underlying.toUpperCase()} ${type} (${pick.symbol}), strike ${pick.strike}, expires ${pick.expiration}, at about $${paid.toFixed(2)} a share ($${(paid * 100).toFixed(0)} a contract)${q.sameDay ? ", a same-day contract sold before the bell" : ""}${q.entrySignal === SURGE_SIGNAL ? ", on a volume surge; sold when the volume fades or before the bell" : ""}.`;
   await logOption(supabase, userId, "bought", pick.symbol, what, q.now);
   await noticeOption(supabase, userId, q.underlying.toUpperCase(), `Bought ${q.underlying.toUpperCase()} option`, what);
   return { symbol: pick.symbol };
+}
+
+/**
+ * The surge lane's entries (`sim-option-surge.ts`): for each armed plan of
+ * Watch grade or better, a contract when the minute bars show a surge in the
+ * plan's direction. Run from the five-minute options watch. `plans` are the
+ * trader's armed share plans; `scores` keyed `SYMBOL:direction`.
+ */
+export async function openSurgeOptions(
+  supabase: SupabaseClient,
+  userId: string,
+  plans: readonly OptionCandidate[],
+  scores: ReadonlyMap<string, number>,
+  now = Date.now(),
+  deps: WatchDeps = {},
+): Promise<OptionPassResult> {
+  const out = empty();
+  if (!surgeEnabled() || !(await isOwnerUserId(userId))) return out;
+  if (!marketOpenAt(now)) return out;
+  const profile = profileFor();
+
+  // The lane's column (migration 0168). Until it exists nothing is bought:
+  // without it a surge contract could not be told from a plan contract, and
+  // its fade exit would never run.
+  const probe = await supabase.from("sim_option_exits").select("entry_signal").limit(1);
+  if (probe.error) {
+    out.held.push("surge: waiting for the option exits table to gain its entry-signal column (migration 0168).");
+    return out;
+  }
+  const { data: working, error: workingError } = await supabase.from("sim_option_exits").select("underlying").eq("user_id", userId).eq("status", "working");
+  if (workingError) {
+    out.errors.push(`open contracts: ${workingError.message}`);
+    return out;
+  }
+  let open = (working ?? []).length;
+  const carried = new Set((working ?? []).map((r) => String((r as { underlying?: string }).underlying ?? "").toUpperCase()).filter(Boolean));
+  // One surge contract per stock a session.
+  const since = new Date(now - 10 * 3_600_000).toISOString();
+  const { data: surgedToday, error: surgedError } = await supabase
+    .from("sim_option_exits")
+    .select("underlying")
+    .eq("user_id", userId)
+    .eq("entry_signal", SURGE_SIGNAL)
+    .gte("opened_at", since);
+  if (surgedError) {
+    out.errors.push(`today's surge contracts: ${surgedError.message}`);
+    return out;
+  }
+  for (const r of surgedToday ?? []) carried.add(String((r as { underlying?: string }).underlying ?? "").toUpperCase());
+
+  const ready = plans
+    .filter((p) => (scores.get(`${p.instrument.toUpperCase()}:${p.direction}`) ?? -1) >= WATCH_SCORE_THRESHOLD)
+    .filter((p) => !carried.has(p.instrument.toUpperCase()));
+  if (ready.length === 0) return out;
+  const symbols = [...new Set(ready.map((p) => p.instrument.toUpperCase()))];
+  const bars = await (deps.minuteBars ?? readMinuteBars)(symbols, new Date(now));
+
+  for (const p of ready) {
+    const symbol = p.instrument.toUpperCase();
+    if (carried.has(symbol)) continue;
+    const long = p.direction === "bullish";
+    const stop = Number(p.invalidation);
+    const why = surgeEntryHold(bars.get(symbol) ?? [], long ? "long" : "short", Number.isFinite(stop) ? stop : null);
+    if (why) {
+      out.held.push(`${symbol}: ${why}`);
+      continue;
+    }
+    const hold = entryHold(now, open, profile);
+    if (hold) {
+      out.held.push(`${symbol}: ${hold}`);
+      await logOption(supabase, userId, "held", symbol, hold, now);
+      break;
+    }
+    try {
+      const plan = await getTradePlan(supabase, userId, p.plan_id).catch(() => null);
+      const last = bars.get(symbol)?.at(-1)?.c;
+      const bought = await buyContract(supabase, userId, {
+        underlying: symbol,
+        long,
+        planId: p.plan_id,
+        stop,
+        tp1: plan?.coordinates?.takeProfit1 ?? null,
+        sameDay: false,
+        now,
+        profile,
+        ...(last != null && last > 0 ? { price: last } : {}),
+        entrySignal: SURGE_SIGNAL,
+      });
+      if (typeof bought === "string") {
+        out.held.push(`${symbol}: ${bought}`);
+        await logOption(supabase, userId, "held", symbol, bought, now);
+      } else {
+        open += 1;
+        carried.add(symbol);
+        out.opened.push(bought.symbol);
+      }
+    } catch (e) {
+      out.errors.push(`${symbol}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return out;
 }

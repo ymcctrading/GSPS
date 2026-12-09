@@ -14,6 +14,9 @@ import {
   toDateInput,
 } from "@/lib/options/contracts";
 import { gannOptionExpiration } from "@/lib/options/gannOptionPlan";
+import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
+import { optionTermHold } from "@/lib/options/tierMode";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 
 interface StrikeRow {
   strike: number;
@@ -23,6 +26,13 @@ interface StrikeRow {
 interface ExpiryGroup {
   expiration: string;
   strikes: StrikeRow[];
+  /**
+   * False when the member's tier may not open a contract on this expiration
+   * in the paper book (`optionsPlanMode`, lib/options/tierMode.ts); the
+   * ticket greys it out with `heldReason`. The order route holds it either way.
+   */
+  open?: boolean;
+  heldReason?: string;
 }
 
 // Enough to reach Gann's 30-day term on a daily-expiry name (SPY lists one a
@@ -70,7 +80,14 @@ export async function GET(req: NextRequest) {
       expirationBefore: maxDate,
     });
 
-    const expirations = groupByExpiration(contracts).slice(0, MAX_EXPIRATIONS);
+    const [policy, owner] = await Promise.all([getUserEntitlementPolicy(supabase, user.id), isOwnerUserId(user.id)]);
+    const now = Date.now();
+    const expirations = groupByExpiration(contracts)
+      .slice(0, MAX_EXPIRATIONS)
+      .map((g) => {
+        const hold = optionTermHold({ mode: policy.optionsPlanMode, account: "paper", expiration: g.expiration, now, owner });
+        return hold ? { ...g, open: false, heldReason: hold.message.replace(/ Nothing was placed\.$/, "") } : { ...g, open: true };
+      });
 
     return NextResponse.json({
       underlying: symbol.toUpperCase(),

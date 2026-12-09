@@ -46,7 +46,15 @@ export interface ShadowSignalInsert {
   scannedAt: string;
   /** The New York session the signal trades (`shadowTradeSession`). */
   sessionDate: string;
+  /**
+   * Which score called it Execute: "current" (the live score) or "early"
+   * (three points at their early buying point, recorded for the shadow only;
+   * owner, 2026-12-08). Every reader of the live record filters on "current".
+   */
+  scoreRule: ShadowScoreRule;
 }
+
+export type ShadowScoreRule = "current" | "early";
 
 /**
  * Builds the row to record for one scan result, or `null` when there is
@@ -75,7 +83,26 @@ export function buildShadowSignal(result: ScanResult, source: string): ShadowSig
     source,
     scannedAt: result.scannedAt,
     sessionDate: shadowTradeSession(result.scannedAt, result.symbol),
+    scoreRule: "current",
   };
+}
+
+/**
+ * Every row one scan result records: the live call (`buildShadowSignal`) and,
+ * when the early-entry score also calls the same plan Execute, its shadow row
+ * (`score_rule` "early", migration 0167). Same plan, same levels: only the
+ * verdict that recorded it differs, so the forward test walks both alike.
+ */
+export function buildShadowSignals(result: ScanResult, source: string): ShadowSignalInsert[] {
+  const out: ShadowSignalInsert[] = [];
+  const live = buildShadowSignal(result, source);
+  if (live) out.push(live);
+  const early = result.shadowEarly;
+  if (early && early.outputState === "Execute") {
+    const asEarly = buildShadowSignal({ ...result, decision: { ...result.decision, outputState: "Execute", score: early.score } }, source);
+    if (asEarly) out.push({ ...asEarly, scoreRule: "early" });
+  }
+  return out;
 }
 
 /**
@@ -97,8 +124,7 @@ export async function recordShadowSignals(
   now: Date = new Date(),
 ): Promise<{ recorded: number }> {
   const rows = results
-    .map((r) => buildShadowSignal(r, source))
-    .filter((r): r is ShadowSignalInsert => r !== null)
+    .flatMap((r) => buildShadowSignals(r, source))
     .map((r) => ({
       symbol: r.symbol,
       direction: r.direction,
@@ -112,6 +138,7 @@ export async function recordShadowSignals(
       source: r.source,
       scanned_at: r.scannedAt,
       session_date: r.sessionDate,
+      score_rule: r.scoreRule,
     }));
 
   if (rows.length === 0) return { recorded: 0 };
@@ -125,14 +152,14 @@ export async function recordShadowSignals(
   // can't be read is taken as the same trade, so a fill is never counted
   // twice. Best effort: if the read fails, the unique index still holds a
   // session to one row.
-  type OpenRow = PendingShadowRow & { session_date: string | null; checked_at: string | null };
+  type OpenRow = PendingShadowRow & { session_date: string | null; checked_at: string | null; score_rule?: string | null };
   const open = new Map<string, OpenRow[]>();
-  const key = (r: { symbol: string; direction: string; entry: number; stop_loss: number }) =>
-    `${r.symbol}|${r.direction}|${Number(r.entry)}|${Number(r.stop_loss)}`;
+  const key = (r: { symbol: string; direction: string; entry: number; stop_loss: number; score_rule?: string | null }) =>
+    `${r.score_rule ?? "current"}|${r.symbol}|${r.direction}|${Number(r.entry)}|${Number(r.stop_loss)}`;
   try {
     const { data } = await supabase
       .from("shadow_signals")
-      .select("id, symbol, direction, entry, stop_loss, scanned_at, session_date, fill_price, tp1, call_outcome, checked_at")
+      .select("id, symbol, direction, entry, stop_loss, scanned_at, session_date, fill_price, tp1, call_outcome, checked_at, score_rule")
       .eq("strategy_version", STRATEGY_VERSION)
       .is("outcome", null)
       .in("symbol", [...new Set(rows.map((r) => r.symbol))]);
@@ -194,7 +221,7 @@ export async function recordShadowSignals(
   const { data: inserted, error } = await supabase
     .from("shadow_signals")
     .upsert(fresh, {
-      onConflict: "strategy_version,symbol,direction,entry,stop_loss,session_date",
+      onConflict: "strategy_version,score_rule,symbol,direction,entry,stop_loss,session_date",
       ignoreDuplicates: true,
     })
     .select("id");

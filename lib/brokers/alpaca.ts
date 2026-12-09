@@ -229,6 +229,11 @@ export interface PlaceOrderInput {
    * broker can't express as a static order.
    */
   bracket?: { stopLoss: number; takeProfit?: number | null };
+  /**
+   * Work in the premarket and after-hours sessions. The broker takes it only
+   * on a plain day limit (no bracket or OTO).
+   */
+  extendedHours?: boolean;
   /** Rides through to the fill record; used to label a tranche. */
   clientOrderId?: string;
   /** Default `day`. Crypto takes only `gtc` or `ioc`. */
@@ -245,6 +250,12 @@ export async function placeOrder(creds: AlpacaCreds, input: PlaceOrderInput) {
   };
   if (input.type === "limit") body.limit_price = String(input.limitPrice);
   if (input.clientOrderId) body.client_order_id = input.clientOrderId;
+  if (input.extendedHours) {
+    if (input.type !== "limit" || input.bracket || (input.timeInForce ?? "day") !== "day") {
+      throw new Error("An extended-hours order must be a plain day limit.");
+    }
+    body.extended_hours = true;
+  }
   if (input.bracket) {
     const { stopLoss, takeProfit } = input.bracket;
     body.stop_loss = { stop_price: String(stopLoss) };

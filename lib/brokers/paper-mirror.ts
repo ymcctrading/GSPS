@@ -42,7 +42,8 @@
  * - `TRADING_DISABLED=true` (`lib/trade/kill-switch.ts`) stops new opens and
  *   adds; reductions and closes still go, so a halt never strands a position.
  * - No opens once the paper account is down `DAILY_LOSS_HOLD_PCT` on the day.
- * - At most `MAX_OPEN_LINES` mirrored lines at once.
+ * - At most `MAX_OPEN_LINES` mirrored lines at once (no count limit since
+ *   2026-12-09, owner: "Paper stocks should be unlimited").
  * - An open more than `MAX_OPEN_LAG_MS` after the simulator's fill is not
  *   chased; the line is marked `missed` and never opened.
  * - Market orders only while the market is open (Alpaca's clock).
@@ -88,8 +89,9 @@ import {
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import { OWNER_EMAILS } from "@/lib/auth/owner";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
+import { noticeLiveEvent, noticeOpenCount } from "@/lib/brokers/live-notice";
 import { momentumPass } from "@/lib/brokers/live-momentum";
-import { LIVE_SAME_DAY_DAYS, PAPER_TEST_DAYS, optionPlanPass, type PlanStockLine } from "@/lib/brokers/option-plan";
+import { LIVE_SAME_DAY_DAYS, PAPER_TEST_DAYS, optionPlanPass, readOptionPrefs, type PlanStockLine } from "@/lib/brokers/option-plan";
 import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
 import { OWNER_TEST_MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
 import { nyDate } from "@/lib/brokers/live-momentum";
@@ -433,6 +435,22 @@ async function must(p: PromiseLike<{ error: { message: string } | null }>, what:
 /** Every event is written the moment its order is placed, so a cut-off run still leaves its record. */
 async function logEvent(supabase: SupabaseClient, mode: MirrorMode, row: EventRow): Promise<void> {
   await must(supabase.from("paper_mirror_events").insert({ ...row, mode }), "paper_mirror_events");
+  if (mode !== "live") return;
+  // A live fill reaches the account's owner at once: bell and phone (owner,
+  // 2026-12-09). Not awaited, so a slow push never holds the broker stop the
+  // caller sets next; neither call throws.
+  void noticeLiveEvent(supabase, row);
+  // The soft limit on open positions: a warning at every fifth, never a refusal.
+  if (row.action === "open" && row.status === "filled") void warnOpenCount(supabase);
+}
+
+async function warnOpenCount(supabase: SupabaseClient): Promise<void> {
+  try {
+    const { count } = await supabase.from("paper_mirror_lines").select("position_id", { count: "exact", head: true }).eq("mode", "live").eq("status", "open");
+    if (typeof count === "number") await noticeOpenCount(supabase, count);
+  } catch (e) {
+    console.error(`paper-mirror: open count not read: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 async function isMarketOpen(creds: AlpacaCreds): Promise<boolean> {
@@ -722,7 +740,8 @@ export const OPTION_PLAN_AUTHORIZED = { by: "owner", on: "2026-11-13" } as const
  * Small-account rules, each fails closed:
  * - Long only (an account under $2,000 cannot borrow shares).
  * - Whole shares, or a coin's own lot, so every line carries a broker stop.
- * - No adds (no capital for them), at most `LIVE_MAX_OPEN_LINES` lines.
+ * - No adds (no capital for them). No count limit on lines
+ *   (`LIVE_MAX_OPEN_LINES`); a warning at every fifth open line.
  * - No opens once the account is down `LIVE_DAY_LOSS_HOLD_PCT` on the day,
  *   or below `LIVE_EQUITY_FLOOR`.
  * Every open the account can't take is logged with its reason, as a record
@@ -778,8 +797,14 @@ export const CRYPTO_FEE_RATE = 0.0025;
 export const LIVE_DAY_LOSS_HOLD_PCT = 0.1;
 /** Owner, 2026-12-07: the account is never to go below $18. */
 export const LIVE_EQUITY_FLOOR = LIVE_ACCOUNT_RESERVE;
-/** Engineering choice: a $30 account holds one line at a time in practice; two leaves room for a cheap second. */
-export const LIVE_MAX_OPEN_LINES = 2;
+/**
+ * No hard count on the live account's lines (owner, 2026-12-09: "Live should
+ * have the (soft) limits, with warnings for every 5 positions opened ...
+ * Restricting one (especially one who is qualified) from doing so, is not
+ * advised"). The owner is warned at every fifth open line
+ * (`noticeOpenCount`); the cash above the $18 floor still limits what opens.
+ */
+export const LIVE_MAX_OPEN_LINES = Number.POSITIVE_INFINITY;
 
 /** Under this equity a fourth day trade in five sessions is refused (the pattern day trader rule). */
 export const PDT_EQUITY = 25_000;
@@ -1013,7 +1038,7 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       const [account2, positions2] = m.placed > 0 ? await Promise.all([getAccount(planCreds), getPositions(planCreds)]) : [account, positions];
       const testDay = mode === "paper" && PAPER_TEST_DAYS.includes(nyDate(Date.now()));
       const planBudget = testDay ? { fixedBudget: PAPER_TEST_BUDGET } : budget;
-      const p = await optionPlanPass(supabase, planCreds, account2, positions2, clock, lines, mirrorSymbols, started + MIRROR_BUDGET_MS * 2, Date.now(), { mode, ...planBudget });
+      const p = await optionPlanPass(supabase, planCreds, account2, positions2, clock, lines, mirrorSymbols, started + MIRROR_BUDGET_MS * 2, Date.now(), { mode, ...planBudget, prefs: await readOptionPrefs(supabase, userId), contractRule: "expected_move" });
       result.placed += p.placed;
       result.held.push(...p.held);
       result.errors.push(...p.errors);

@@ -33,6 +33,8 @@ const DEFAULT_PROFILE: AutomationProfile = {
   execution_mode: "paper",
   pivot_on_stop_out: false,
   max_trade_dollars: null,
+  option_friday_close_out: false,
+  exit_profile: null,
 };
 
 export default async function AutomationPage() {
@@ -257,13 +259,7 @@ async function AutomationHub({
   supabase: Awaited<ReturnType<typeof createClient>>;
 }) {
   const [{ data }, trades, { rows: deployments, error: deploymentsError }, liveEngine] = await Promise.all([
-    supabase
-      .from("user_automation_profiles")
-      .select(
-        "is_automation_enabled, risk_profile, directional_bias, volatility_trigger_type, volatility_trigger_value, execution_mode, pivot_on_stop_out, max_trade_dollars",
-      )
-      .eq("user_id", userId)
-      .maybeSingle(),
+    readAutomationProfile(supabase, userId),
     recentCritiquedTrades(supabase, userId),
     loadDeployments(supabase, userId),
     liveEngineStatusFor(supabase, { id: userId, email, email_confirmed_at: emailConfirmedAt }),
@@ -431,4 +427,22 @@ function DeploymentGroup({ title, rows, empty }: { title?: string; rows: Deploym
       </ul>
     </div>
   );
+}
+
+const PROFILE_COLUMNS =
+  "is_automation_enabled, risk_profile, directional_bias, volatility_trigger_type, volatility_trigger_value, execution_mode, pivot_on_stop_out, max_trade_dollars";
+
+/**
+ * The member's saved settings. Reads the 0169 columns too, and falls back to
+ * the earlier list if they are not there yet, so a deploy ahead of the
+ * migration never shows a member the defaults in place of their own settings.
+ */
+async function readAutomationProfile(supabase: Awaited<ReturnType<typeof createClient>>, userId: string) {
+  const full = await supabase
+    .from("user_automation_profiles")
+    .select(`${PROFILE_COLUMNS}, option_friday_close_out, exit_profile`)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (!full.error) return full;
+  return supabase.from("user_automation_profiles").select(PROFILE_COLUMNS).eq("user_id", userId).maybeSingle();
 }
