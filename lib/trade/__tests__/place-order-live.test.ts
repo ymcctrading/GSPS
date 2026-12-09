@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 const getOpenPosition = vi.fn();
@@ -556,5 +556,79 @@ describe("placeSimulatedOrder — live branch", () => {
       connection.creds,
       expect.objectContaining({ type: "market", limitPrice: undefined, bracket: { stopLoss: 95 } }),
     );
+  });
+});
+
+describe("premarket and after-hours orders (extendedHours)", () => {
+  const ready = () => {
+    readLiveAlpacaConnection.mockResolvedValue(connection);
+    getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
+    evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
+    placeOrder.mockResolvedValue({ id: "alpaca-order-ext", status: "accepted" });
+  };
+  const order: OrderInput = {
+    ...baseInput,
+    entryMode: "advised",
+    limitPrice: 100,
+    referencePrice: 100,
+    entryStop: 95,
+    attachLevels: { stopLoss: 95, takeProfit: 110 },
+    extendedHours: true,
+  };
+  // The mocks are shared with the describe above, whose beforeEach doesn't run here.
+  beforeEach(() => {
+    getOpenPosition.mockReset().mockResolvedValue(null);
+    readLiveAlpacaConnection.mockReset();
+    getAccount.mockReset();
+    getAsset.mockReset().mockResolvedValue({ symbol: "AAPL", tradable: true, shortable: true, easy_to_borrow: true });
+    placeOrder.mockReset();
+    getPositions.mockReset().mockResolvedValue([]);
+    evaluateLiveCircuitBreaker.mockReset();
+    recordOrderExecution.mockReset();
+    killSwitchRefusal.mockReset().mockReturnValue(null);
+    quotePrice.mockReset().mockResolvedValue(100);
+    limits.bypass = false;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("in the premarket, sends a plain day limit with the extended-hours flag and keeps the exit plan for the stop", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T13:00:00Z")); // 8:00 AM ET, Tuesday
+    ready();
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", order);
+    expect(result.status).toBe(200);
+    const sent = placeOrder.mock.calls[0][1] as Record<string, unknown>;
+    // The confirmed entry keeps its limit: the broker takes nothing else then.
+    expect(sent).toMatchObject({ type: "limit", limitPrice: 100, extendedHours: true });
+    expect(sent.bracket).toBeUndefined();
+  });
+
+  it("after the close, the same", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T22:30:00Z")); // 5:30 PM ET
+    ready();
+    await placeSimulatedOrder(stubSupabase(), "u1", order);
+    expect(placeOrder.mock.calls[0][1]).toMatchObject({ type: "limit", extendedHours: true });
+  });
+
+  it("in the regular session, the ordinary order, bracket and all", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T16:00:00Z")); // 11:00 AM ET
+    ready();
+    await placeSimulatedOrder(stubSupabase(), "u1", order);
+    const sent = placeOrder.mock.calls[0][1] as Record<string, unknown>;
+    expect(sent).toMatchObject({ type: "market", bracket: { stopLoss: 95 } });
+    expect(sent.extendedHours).toBeUndefined();
+  });
+
+  it("refuses without a limit, for an option, and for an automated order", async () => {
+    ready();
+    const noLimit = await placeSimulatedOrder(stubSupabase(), "u1", { ...order, entryMode: "now", limitPrice: undefined });
+    expect(noLimit.body).toMatchObject({ code: "extended_hours_limit_required" });
+    const option = await placeSimulatedOrder(stubSupabase(), "u1", { ...order, symbol: "AAPL301220C00200000", assetClass: "option" });
+    expect(option.body).toMatchObject({ code: "extended_hours_options" });
+    const automated = await placeSimulatedOrder(stubSupabase(), "u1", { ...order, sourcePlanId: "00000000-0000-4000-8000-000000000001" });
+    expect(automated.body).toMatchObject({ code: "extended_hours_automated" });
+    expect(placeOrder).not.toHaveBeenCalled();
   });
 });

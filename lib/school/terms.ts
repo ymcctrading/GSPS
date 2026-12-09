@@ -31,6 +31,7 @@ export type TermId =
   | "sellStop"
   | "buyAtOpen"
   | "buyLimit"
+  | "extendedHours"
   | "stopLoss"
   | "tp1"
   | "tp2"
@@ -82,6 +83,12 @@ export const TERMS: Record<TermId, TermEntry> = {
     introducedIn: "PRACTICE",
     introduced: "Entry (buy limit)",
     plain: "Buy limit",
+  },
+  extendedHours: {
+    lessonId: ORDER_TYPES,
+    introducedIn: "PRACTICE",
+    introduced: "Extended hours (premarket and after-hours, limit orders only)",
+    plain: "Extended hours",
   },
   stopLoss: {
     lessonId: TRADE_LEVELS,
