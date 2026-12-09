@@ -44,6 +44,8 @@ import { CircuitStateUnreadableError, evaluateLiveCircuitBreaker } from "@/lib/r
 import { canEnterNewIntradayPosition } from "@/lib/promotion/pro-intraday";
 import { loadProIntradayUsage, PRO_INTRADAY_DAILY_LOSS_LOCK_PCT } from "@/lib/promotion/intraday-gate-usage";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
+import { optionTermHold } from "@/lib/options/tierMode";
+import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import {
   envCreds,
@@ -599,6 +601,17 @@ export async function placeSimulatedOrder(
     };
   }
 
+  // The tier's option term (`optionsPlanMode`, lib/options/tierMode.ts): a
+  // new contract opens only within it. Read from the contract's own symbol,
+  // never the ticket's copy of the expiration. Closing one is never held.
+  // A live option is refused outright on the live path today
+  // (`live_options_unsupported`), which answers first. The helper already
+  // reads the live account: drop the mode condition when that path opens.
+  if (!isProtective && input.assetClass === "option" && input.mode !== "live") {
+    const held = await optionTierRefusal(supabase, userId, input);
+    if (held) return held;
+  }
+
   // A sell on a paper position with a managed exit plan: a part can't be sold
   // on its own, since the plan exits the whole position (Q14), and a sale of
   // all of it retires the plan with it, as "Close position" does
@@ -629,6 +642,26 @@ export async function placeSimulatedOrder(
     ),
     studyWarning,
   );
+}
+
+/**
+ * The tier's option term, or null when the contract may open. The owner's own
+ * accounts are not held (their plan runs under its own rules); that read is
+ * made only when a hold would otherwise apply.
+ */
+async function optionTierRefusal(supabase: SupabaseClient, userId: string, input: OrderInput): Promise<PlacedOrder | null> {
+  const parsed = parseOccSymbol(input.symbol);
+  const policy = await getUserEntitlementPolicy(supabase, userId);
+  const q = {
+    mode: policy.optionsPlanMode,
+    account: input.mode === "live" ? ("live" as const) : ("paper" as const),
+    expiration: parsed?.expiration ?? "",
+    now: Date.now(),
+  };
+  const hold = optionTermHold(q);
+  if (!hold) return null;
+  if (hold.code !== "option_expired" && (await isOwnerUserId(userId))) return null;
+  return { status: 409, body: { error: hold.message, code: hold.code } };
 }
 
 /** What placement learns on the way that the response carries back. */

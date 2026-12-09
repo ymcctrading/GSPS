@@ -370,6 +370,8 @@ type SpreadType = "custom" | "call_spread" | "put_spread" | "iron_condor";
 interface ChainResponse extends OptionChain {
   source?: string;
   horizon?: { months: number; maxDate: string; expirations: string[] };
+  /** Why the member's plan may not open this expiration, or null (the server's call). */
+  termHold?: string | null;
 }
 
 function OptionsPanel({
@@ -469,6 +471,7 @@ function OptionsPanel({
       underlying: chain.symbol,
       underlyingPrice: spot,
       simulated: chain.simulated,
+      termHold: chain.termHold ?? null,
     });
   };
 

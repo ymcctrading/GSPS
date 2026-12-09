@@ -29,6 +29,12 @@ export interface StrikeSelection {
    * (`OptionChain.simulated`). The ticket says so beside the IV, as the chain does.
    */
   simulated?: boolean;
+  /**
+   * Why the member's plan may not open a contract on this expiration (the
+   * server's reading of their tier's contract term), or null. Buying is
+   * disabled with this note; selling to close is not.
+   */
+  termHold?: string | null;
 }
 
 /**
@@ -148,8 +154,10 @@ export function StrikeOrderModal({
   const contractSymbol = contract?.contractSymbol;
   const notTradable = Boolean(active?.simulated) || !contractSymbol;
 
+  const termHeld = action === "buy" ? (active?.termHold ?? null) : null;
   const invalid =
     notTradable ||
+    termHeld != null ||
     !contract ||
     !Number.isInteger(quantity) ||
     quantity < 1 ||
@@ -237,6 +245,7 @@ export function StrikeOrderModal({
             {feedback && (
               <p className={cn("text-sm", feedback.ok ? "text-bull" : "text-bear")}>{feedback.text}</p>
             )}
+            {termHeld && <p className="text-xs text-bear">{termHeld}</p>}
             {notTradable ? (
               <p className="text-xs text-muted">
                 Ordering is off here while this chain is simulated: its quotes are modelled, not
