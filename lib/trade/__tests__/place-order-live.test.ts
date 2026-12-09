@@ -165,6 +165,14 @@ describe("placeSimulatedOrder — live branch", () => {
     expect((result.body as { code: string }).code).toBe("no_live_connection");
   });
 
+  it("places nothing through a shared owner connection (view, cancel and close only)", async () => {
+    readLiveAlpacaConnection.mockResolvedValue({ ...connection, shared: true });
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", baseInput);
+    expect(result.status).toBe(403);
+    expect((result.body as { code: string }).code).toBe("shared_live_view_only");
+    expect(getAccount).not.toHaveBeenCalled();
+  });
+
   it("fails closed with 502 when the broker's equity can't be read", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
     getAccount.mockRejectedValue(new Error("network error"));
