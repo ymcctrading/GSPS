@@ -22,6 +22,7 @@ import { isTradingDay } from "@/lib/market/calendar";
 import { fromHeader, sandboxBlockReason } from "@/lib/notifications/resend-handler";
 import { emailBudgetHold } from "@/lib/notifications/email-budget";
 import { optionRecordText, type OptionLogLine } from "@/lib/trade/sim-option-record";
+import { buildScorecard, scorecardText, type ClosedOptionRow, type ClosedPlanRow, type PlanLegRow } from "@/lib/reports/exitProfileScorecard";
 import {
   automationReportEmail,
   buildAccountSections,
@@ -137,11 +138,27 @@ export async function GET(req: NextRequest) {
         same_day: o.same_day === true,
       })),
     );
+    // The exit-style scorecard (owner, 2026-12-09: measure Passive on paper daily).
+    const since31 = new Date(now.getTime() - 31 * 86_400_000).toISOString();
+    const plans = ids.length
+      ? await readAll<ClosedPlanRow>((f, t) =>
+          service.from("protocol_exits").select("id, exit_profile, entry_price, stop_loss, qty, closed_at").in("user_id", ids).eq("mode", "paper").eq("status", "closed").gte("closed_at", since31).range(f, t),
+        )
+      : [];
+    const legs: PlanLegRow[] = [];
+    for (let i = 0; i < plans.length; i += 100) {
+      const chunk = plans.slice(i, i + 100).map((p) => p.id);
+      legs.push(...(await readAll<PlanLegRow>((f, t) => service.from("trade_logs").select("exit_plan_id, profit_loss_dollars").in("exit_plan_id", chunk).range(f, t))));
+    }
+    const closedOptions = !ids.length ? [] : await readAll<ClosedOptionRow>((f, t) =>
+      service.from("sim_option_exits").select("entry_premium, exit_premium, qty, closed_at").in("user_id", ids).eq("status", "closed").gte("closed_at", since31).range(f, t),
+    );
+    const cardText = scorecardText(day, buildScorecard({ day, plans, legs, options: closedOptions }));
     const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const mail = {
       ...baseMail,
-      text: `${baseMail.text}\n\n${optionText}`,
-      html: `${baseMail.html}<pre style="font-family:inherit;white-space:pre-wrap">${escapeHtml(optionText)}</pre>`,
+      text: `${baseMail.text}\n\n${cardText}\n\n${optionText}`,
+      html: `${baseMail.html}<pre style="font-family:inherit;white-space:pre-wrap">${escapeHtml(cardText)}</pre><pre style="font-family:inherit;white-space:pre-wrap">${escapeHtml(optionText)}</pre>`,
     };
     if (dry) return NextResponse.json({ day, accounts: sections.length, text: mail.text }, { headers: { "cache-control": "private, no-store" } });
 
