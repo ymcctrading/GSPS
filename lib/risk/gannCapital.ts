@@ -51,11 +51,13 @@ export const CAPITAL_POINTS_PER_SHARE = 30;
 /** "Spread risk over 4 or 5 stocks": the upper end (owner, 2026-10-16). */
 export const MAX_OPEN_STOCKS = 5;
 /**
- * The owner's own accounts hold up to this many stocks while he tests
- * (owner, 2026-12-08: "your accounts only, to 10"). Members keep
- * `MAX_OPEN_STOCKS`; the other capital rules still apply to him.
+ * The owner's own accounts hold any number of stocks while he tests (owner,
+ * 2026-12-09: "Paper stocks should be unlimited", after "your accounts only,
+ * to 10" on 2026-12-08). Members keep `MAX_OPEN_STOCKS`; the capital per
+ * share and the tenth-of-capital rules still apply to him, so the account's
+ * capital is still what limits it.
  */
-export const OWNER_TEST_MAX_OPEN_STOCKS = 10;
+export const OWNER_TEST_MAX_OPEN_STOCKS = Number.POSITIVE_INFINITY;
 /** "Two or three markets" for everything else: the upper end, so a third is allowed. */
 export const MAX_OPEN_OTHER_MARKETS = 3;
 /** "Never risk more than one-tenth of your capital on any one trade." */

@@ -42,7 +42,7 @@ interface RiskData {
   tenthPerTrade: number;
   capitalHeld: number;
   capitalRoom: number;
-  markets: { stocks: number; maxStocks: number; other: number; maxOther: number };
+  markets: { stocks: number; maxStocks: number | null; other: number; maxOther: number };
   openRiskUsd: number;
   openRiskPctOfUnit: number;
   restingRiskUsd: number;
@@ -155,10 +155,10 @@ export function RiskPanel({ refreshKey }: { refreshKey?: unknown }) {
               ) : (
                 <Figure
                   label="Markets open"
-                  value={`${data.markets.stocks} of ${data.markets.maxStocks} stocks`}
+                  value={data.markets.maxStocks == null ? `${data.markets.stocks} stocks (no limit)` : `${data.markets.stocks} of ${data.markets.maxStocks} stocks`}
                   note={`${data.markets.other} of ${data.markets.maxOther} other markets (crypto and funds)`}
                   tone={
-                    data.markets.stocks >= data.markets.maxStocks || data.markets.other >= data.markets.maxOther
+                    (data.markets.maxStocks != null && data.markets.stocks >= data.markets.maxStocks) || data.markets.other >= data.markets.maxOther
                       ? "warn"
                       : undefined
                   }

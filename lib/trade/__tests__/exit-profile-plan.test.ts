@@ -3,6 +3,7 @@ import {
   buildStoredProfile,
   planProfileSteps,
   profileColumnsFor,
+  profileIdFor,
   readStoredProfile,
   stepTotals,
   withSteps,
@@ -134,6 +135,26 @@ describe("profileColumnsFor", () => {
     });
     expect(out.exit_profile?.id).toBe("cautious");
   });
+  it("takes the member's own pick when the tier allows it, else the tier default", async () => {
+    const bars = async () => ({ bars: [{ h: 130 }], monthly: [] });
+    const no = async () => false;
+    // An Expert (aggressive by default) who picked Passive gets the cautious exit.
+    expect((await profileColumnsFor(sb, "u", input, { tier: async () => "INVESTOR_MODE", bars, pick: async () => "cautious", owner: no })).exit_profile?.id).toBe("cautious");
+    expect((await profileColumnsFor(sb, "u", input, { tier: async () => "INVESTOR_MODE", bars, pick: async () => "goldilocks", owner: no })).exit_profile?.id).toBe("goldilocks");
+    // A Novice may not pick aggressive: the tier default (cautious) stands.
+    expect((await profileColumnsFor(sb, "u", input, { tier: async () => "STANDARD", bars, pick: async () => "aggressive", owner: no })).exit_profile?.id).toBe("cautious");
+    // An unreadable pick falls back to the tier default.
+    expect((await profileColumnsFor(sb, "u", input, { tier: async () => "INVESTOR_MODE", bars, pick: async () => { throw new Error("x"); }, owner: no })).exit_profile?.id).toBe("aggressive");
+  });
+
+  it("the owner's accounts start on cautious, and his own pick still decides; no pick leaves members on their tier default", () => {
+    expect(profileIdFor("INVESTOR_MODE", null, true)).toBe("cautious");
+    expect(profileIdFor("INVESTOR_MODE", null, false)).toBe("aggressive");
+    expect(profileIdFor("INVESTOR_MODE", "aggressive", true)).toBe("aggressive");
+    expect(profileIdFor("INVESTOR_MODE", "goldilocks", true)).toBe("goldilocks");
+    expect(profileIdFor("INVESTOR_MODE", "nonsense", false)).toBe("aggressive");
+  });
+
   it("never throws: an unreadable tier leaves the plan on the structure exit", async () => {
     const out = await profileColumnsFor(sb, "u", input, { tier: async () => { throw new Error("db down"); } });
     expect(out).toEqual({});

@@ -69,19 +69,28 @@
  * +0.093R; the live exit 32.5%/2.41/+0.047R then 31.6%/2.50/+0.050R. The
  * entry is the open work.
  *
- * Status: shadow. `EXIT_PROFILES_LIVE` is false. The replay measures the
- * profiles (`ReplayOptions.exitProfile`); the exit manager reads them only
- * once its own thread wires them and paper has run first. Which tier gets
- * which profile is drafted in `lib/entitlements/policy.ts` (`exitProfiles`)
- * and is the owner's call.
+ * Status: live on paper and on the owner's live account (2026-12-09). Each
+ * new plan carries the member's own pick, read from the automation dial
+ * (`exitProfileForDial`), when the tier allows it, else the tier's default
+ * (`lib/entitlements/policy.ts`, `exitProfiles`); the owner's two accounts
+ * start on cautious (owner, 2026-12-09: "switch my tier default to passive,
+ * or at least moderate (which should be named Goldilocks Zone). so that we
+ * can take partial profit").
  *
  * Pure and client-safe: no method names in any string here.
  */
 
 import { pricePoint } from "@/lib/gann/pointScale";
 
-/** Whether any live or paper position is managed by a profile yet. Shadow until the owner says. */
-export const EXIT_PROFILES_LIVE = false;
+/**
+ * Whether the owner's live account trades by a profile (owner, 2026-12-09:
+ * "I just moved my default exit to passive for live. More wins to steadily
+ * build the account"). The live account copies the simulator's positions
+ * (`lib/brokers/paper-mirror.ts`), reductions included, so the profile on the
+ * simulator's plan is the profile the live account trades by. Members' own
+ * live path stays on paper (`AUTONOMOUS_PROVING_PERIOD`).
+ */
+export const EXIT_PROFILES_LIVE = true;
 
 export type ExitProfileId = "cautious" | "goldilocks" | "aggressive" | "stepped";
 
@@ -142,6 +151,21 @@ export interface ExitProfile {
   deferAtAllTimeHigh: boolean;
 }
 
+/** The automation dial's three positions (`user_automation_profiles.risk_profile`). */
+export type AutomationDial = "PASSIVE" | "MODERATE" | "AGGRESSIVE";
+
+/**
+ * The exit profile each dial position picks (owner, 2026-12-09): Passive is
+ * the cautious exit, the middle position is the Goldilocks Zone, Aggressive
+ * the aggressive exit. Null for anything else.
+ */
+export function exitProfileForDial(dial: string | null | undefined): ExitProfileId | null {
+  return dial === "PASSIVE" ? "cautious" : dial === "MODERATE" ? "goldilocks" : dial === "AGGRESSIVE" ? "aggressive" : null;
+}
+
+/** The dial's member-facing names. */
+export const DIAL_LABEL: Readonly<Record<AutomationDial, string>> = { PASSIVE: "Passive", MODERATE: "Goldilocks Zone", AGGRESSIVE: "Aggressive" };
+
 export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
   // EXP-006 A-ref, exactly (EXP-005 X1): half at half the range, the entry
   // locked after 3 points of profit (or at that first sale), the rest at the
@@ -161,7 +185,7 @@ export const EXIT_PROFILES: Readonly<Record<ExitProfileId, ExitProfile>> = {
   // on the weekly trail (3 points under the lowest low of the last 5 sessions).
   goldilocks: {
     id: "goldilocks",
-    label: "Balanced",
+    label: "Goldilocks Zone",
     summary: "Locks the entry once the trade is one risk ahead, reduces the position by half at one and a half times the risk, and lets the rest run on a stop that trails under the past week's low.",
     partials: [{ at: { kind: "risk_multiple", r: 1.5 }, fraction: 0.5 }],
     breakEvenAt: { kind: "risk_multiple", r: 1 },

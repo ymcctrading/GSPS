@@ -25,6 +25,7 @@
  * same shape with action 'plan_entries_paused' (lifted by 'plan_entries_resumed').
  */
 
+import { noticeLiveEvent } from "@/lib/brokers/live-notice";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cancelOrder, closePosition, getOpenOrdersNested, getPositions, getOrder, type AlpacaCreds, type AlpacaOrder } from "@/lib/brokers/alpaca";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
@@ -123,12 +124,14 @@ export async function guardLiveOptionLoss(supabase: SupabaseClient, now = Date.n
       const { data: opened } = await supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").eq("action", "plan_open").eq("symbol", sym).eq("status", "filled").order("created_at", { ascending: false }).limit(1);
       const tradeId = (opened?.[0]?.position_id as string | undefined) ?? crypto.randomUUID();
       const filled = sold.status === "filled" ? { fill_price: num(sold.filled_avg_price), filled_qty: num(sold.filled_qty), filled_at: sold.filled_at ?? null } : {};
-      const { error: e } = await supabase.from("paper_mirror_events").insert({
+      const closeRow: Record<string, unknown> & { symbol: string; action: string } = {
         mode: "live", position_id: tradeId, symbol: sym, side: "long", action: "plan_close", qty: num(p.qty), sim_price: null, stop_price: null,
         broker_order_id: sold.id, status: sold.status, ...filled,
         note: `Loss cap: the contract had lost its $${capOf.get(sym)!.toFixed(2)} limit (cap price ${trig.capPrice}, cost ${num(p.avg_entry_price)}); sold at market at ${new Date(now).toISOString()}.`,
-      });
+      };
+      const { error: e } = await supabase.from("paper_mirror_events").insert(closeRow as Record<string, unknown>);
       if (e) out.errors.push(`${sym}: sold, but the record failed: ${e.message}`);
+      await noticeLiveEvent(supabase, { ...closeRow, note: `Your $${capOf.get(sym)!.toFixed(2)} loss cap was reached.` });
     } catch (err) {
       out.errors.push(`${sym}: loss-cap sale failed: ${err instanceof Error ? err.message : String(err)}`);
     }

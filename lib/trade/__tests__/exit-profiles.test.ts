@@ -9,6 +9,8 @@ import {
   allTimeHighBefore,
   EXIT_PROFILE_IDS,
   EXIT_PROFILES_LIVE,
+  exitProfileForDial,
+  DIAL_LABEL,
   firstPartialConfirmed,
   isExitProfileId,
   profileWalkLegs,
@@ -20,8 +22,18 @@ import { threePoints } from "@/lib/gann/pointScale";
 const bar = (t: string, o: number, h: number, l: number, c: number, v = 1000): Bar => ({ t, o, h, l, c, v });
 
 describe("exit profiles", () => {
-  it("stay shadow-only", () => {
-    expect(EXIT_PROFILES_LIVE).toBe(false);
+  it("are on for the owner's live account (it copies the simulator's plans)", () => {
+    expect(EXIT_PROFILES_LIVE).toBe(true);
+  });
+
+  it("the automation dial picks the exit: Passive is cautious, the middle is the Goldilocks Zone", () => {
+    expect(exitProfileForDial("PASSIVE")).toBe("cautious");
+    expect(exitProfileForDial("MODERATE")).toBe("goldilocks");
+    expect(exitProfileForDial("AGGRESSIVE")).toBe("aggressive");
+    expect(exitProfileForDial(null)).toBeNull();
+    expect(exitProfileForDial("other")).toBeNull();
+    expect(EXIT_PROFILES.goldilocks.label).toBe("Goldilocks Zone");
+    expect(DIAL_LABEL.MODERATE).toBe("Goldilocks Zone");
   });
 
   it("partials never sell more than the position", () => {
