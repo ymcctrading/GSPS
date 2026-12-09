@@ -950,7 +950,7 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
     if (!creds || creds.mode !== "paper") return { ...result, reason: "No paper Alpaca key." };
   } else {
     // The owner's own connected live account, or nothing: never env keys.
-    const conn = await readLiveAlpacaConnection(supabase, userId);
+    const conn = await readLiveAlpacaConnection(supabase, userId, { sharedOwnerRow: async () => null });
     creds = conn && conn.creds.mode === "live" ? conn.creds : null;
     if (!creds) return { ...result, reason: "No live account connected (or paused) in Settings." };
   }

@@ -1431,7 +1431,7 @@ async function placeLiveChecked(
   if (connection.shared) {
     return {
       status: 403,
-      body: { error: "Live orders on this account are placed from the account that connected it. From here you can view, cancel and close.", code: "shared_live_view_only" },
+      body: { error: "Live orders on this account are placed from the account that connected it. From here you can view and close.", code: "shared_live_view_only" },
     };
   }
 
