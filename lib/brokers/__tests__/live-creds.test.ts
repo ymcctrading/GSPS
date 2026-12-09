@@ -63,4 +63,21 @@ describe("readLiveAlpacaConnection", () => {
     );
     expect(conn).toBeNull();
   });
+
+  it("an account with no connection of its own gets the shared owner row only when one is given (owner accounts)", async () => {
+    decryptJson.mockReturnValue({ key: "AK", secret: "SE" });
+    const shared = vi.fn(async () => ({ id: "owner-conn", credentials: { enc: "x" } }));
+    const conn = await readLiveAlpacaConnection(stubSupabase(null), "second-owner", { sharedOwnerRow: shared });
+    expect(shared).toHaveBeenCalledWith("second-owner");
+    expect(conn?.connectionId).toBe("owner-conn");
+    expect(conn?.shared).toBe(true);
+    // A member: the shared lookup answers null, so no connection.
+    const none = await readLiveAlpacaConnection(stubSupabase(null), "member", { sharedOwnerRow: async () => null });
+    expect(none).toBeNull();
+    // An account's own row always wins; the shared lookup is not asked.
+    const own = vi.fn();
+    const mine = await readLiveAlpacaConnection(stubSupabase({ id: "mine", credentials: { enc: "x" } }), "u1", { sharedOwnerRow: own });
+    expect(mine?.connectionId).toBe("mine");
+    expect(own).not.toHaveBeenCalled();
+  });
 });
