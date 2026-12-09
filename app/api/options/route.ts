@@ -19,6 +19,32 @@ import {
   generateExpirations,
   toDateInput,
 } from "@/lib/options/contracts";
+import { createClient } from "@/lib/supabase/server";
+import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
+import { optionTermHold } from "@/lib/options/tierMode";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
+
+/**
+ * Why the signed-in member's plan may not open a paper contract on this
+ * expiration (`optionsPlanMode`, lib/options/tierMode.ts), or null. The chain
+ * stays readable to anyone; the order route holds the order either way.
+ */
+async function termHoldFor(expiration: string | undefined): Promise<string | null> {
+  if (!expiration) return null;
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return null;
+    const policy = await getUserEntitlementPolicy(supabase, user.id);
+    const hold = optionTermHold({ mode: policy.optionsPlanMode, account: "paper", expiration, now: Date.now() });
+    if (!hold || (hold.code !== "option_expired" && (await isOwnerUserId(user.id)))) return null;
+    return hold.message.replace(/ Nothing was placed\.$/, "");
+  } catch {
+    return null; // a note only: the order route is the gate
+  }
+}
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -48,6 +74,7 @@ export async function GET(req: NextRequest) {
       const chain = await provider.fetchOptionChain(symbol, assetClass, expiration);
       return NextResponse.json({
         ...chain,
+        termHold: await termHoldFor(chain.expiration),
         horizon: { ...horizon, expirations: chain.expirations ?? horizon.expirations },
         source: provider.name,
       });
