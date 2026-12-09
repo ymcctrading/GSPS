@@ -26,6 +26,13 @@ import { parseOccSymbol } from "@/lib/portfolio/occ";
  * held went to nothing, the account would still hold it in cash.
  */
 export const LIVE_ACCOUNT_RESERVE = 18;
+
+/**
+ * Engineering choice (owner, 2026-12-09, after a $35 put was bought on a $64
+ * stock whose target was $58): with no usable target, a strike may sit no
+ * further out of the money than this fraction of the stock's price.
+ */
+export const MAX_OTM_FRACTION = 0.1;
 /** Engineering choice: no contract that expires inside a week (time decay eats a week's hold). */
 export const LIVE_OPTION_MIN_DAYS = 7;
 /** Engineering choice: the search reaches a little past the method's 30 days. */
@@ -160,6 +167,19 @@ export function chooseLiveContract(
     if (Math.abs(near) > 1e-9) return near;
     return Math.abs(a.days - PREFERRED_DAYS) - Math.abs(b.days - PREFERRED_DAYS);
   });
-  const { symbol, expiration, strike, ask, qty, limitPrice } = cands[0];
+  // The strike must lie within reach of the plan: no further out of the money
+  // than the setup's target (a contract that pays only if the stock goes past
+  // the target is a lottery ticket, not the trade). With no target on the
+  // trade's side of the price, no further than MAX_OTM_FRACTION of the price.
+  const reach = aimed ? (t as number) : q.type === "call" ? q.underlyingPrice * (1 + MAX_OTM_FRACTION) : q.underlyingPrice * (1 - MAX_OTM_FRACTION);
+  // Callers that name a target (the plan's) get the rule; the legacy momentum buy names none and keeps its choice.
+  const within = q.strikeTarget === undefined ? cands : cands.filter((c) => (q.type === "call" ? c.strike <= reach + 1e-9 : c.strike >= reach - 1e-9));
+  if (within.length === 0) {
+    const nearest = cands.reduce((a, b) => (out(a) <= out(b) ? a : b));
+    return {
+      reason: `No contract in budget within reach of the plan: a ${q.type} on ${q.underlying} must have a strike ${q.type === "call" ? "at or below" : "at or above"} $${reach.toFixed(2)} (${aimed ? "the first target" : `${Math.round(MAX_OTM_FRACTION * 100)}% from the price`}); the nearest affordable one is $${nearest.strike} (stock $${q.underlyingPrice}).`,
+    };
+  }
+  const { symbol, expiration, strike, ask, qty, limitPrice } = within[0];
   return { symbol, expiration, strike, ask, qty, limitPrice };
 }

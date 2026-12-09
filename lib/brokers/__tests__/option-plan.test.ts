@@ -75,11 +75,25 @@ describe("the plan's contract filter", () => {
       AAA261127C00060000: quote(0.03, 0.025, 0.08),
     };
     const all = new Map(Object.keys(chain).map((k) => [k, 500]));
-    expect(chooseLiveContract(chain, { ...q, openInterest: all, strikeTarget: 54 })).toMatchObject({ symbol: "AAA261127C00055000" });
+    expect(chooseLiveContract(chain, { ...q, openInterest: all, strikeTarget: 54 })).toMatchObject({ symbol: "AAA261127C00051000" });
+    expect(chooseLiveContract(chain, { ...q, openInterest: all, strikeTarget: 56 })).toMatchObject({ symbol: "AAA261127C00055000" });
     expect(chooseLiveContract(chain, { ...q, openInterest: all, strikeTarget: 61 })).toMatchObject({ symbol: "AAA261127C00060000" });
     // A target on the wrong side of the price is ignored: closest to the money.
     expect(chooseLiveContract(chain, { ...q, openInterest: all, strikeTarget: 45 })).toMatchObject({ symbol: "AAA261127C00051000" });
     expect(chooseLiveContract(chain, { ...q, openInterest: all, strikeTarget: null })).toMatchObject({ symbol: "AAA261127C00051000" });
+  });
+
+  it("never buys a strike past the target: no contract within reach is no trade", () => {
+    // A $35 put on a $64 stock whose target is $58 (owner, 2026-12-09).
+    const chain = { MSTR261218P00035000: quote(0.18, 0.16, -0.05), MSTR261218P00050000: quote(0.6, 0.55, -0.1) };
+    const all = new Map(Object.keys(chain).map((k) => [k, 500]));
+    const put = { ...q, underlying: "MSTR", type: "put" as const, underlyingPrice: 64.39, budget: 32, today: "2026-12-09", openInterest: all, maxDays: 45 };
+    const r = chooseLiveContract(chain, { ...put, strikeTarget: 58.1 });
+    expect(r).toEqual({ reason: expect.stringMatching(/No contract in budget within reach of the plan.*at or above \$58\.10/) });
+    // With no target, a strike more than 10% out of the money is refused too.
+    expect(chooseLiveContract(chain, { ...put, strikeTarget: null })).toEqual({ reason: expect.stringMatching(/within reach of the plan.*10% from the price/) });
+    // A put whose strike is at or above the target is taken.
+    expect(chooseLiveContract({ MSTR261218P00060000: quote(0.3, 0.28, -0.3) }, { ...put, openInterest: new Map([["MSTR261218P00060000", 500]]), strikeTarget: 58.1 })).toMatchObject({ symbol: "MSTR261218P00060000" });
   });
 
   it("says no trade when nothing qualifies", () => {
