@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn, formatPct, formatUsd } from "@/lib/utils";
 import type { LiveAccountSnapshot } from "@/lib/portfolio/live-account";
+import { useTerms } from "@/components/vocabulary";
+import { longDate } from "@/lib/portfolio/long-date";
 
 type State = { kind: "loading" } | { kind: "not_connected" } | { kind: "error"; message: string } | { kind: "ok"; data: LiveAccountSnapshot };
 
@@ -134,7 +136,7 @@ export function LiveAccountView() {
                 <thead className="text-left text-xs text-muted">
                   <tr>
                     <th className="py-2 pr-3 font-medium">Symbol</th>
-                    <th className="py-2 pr-3 font-medium">Shares</th>
+                    <th className="py-2 pr-3 font-medium">Qty</th>
                     <th className="py-2 pr-3 font-medium">Entry</th>
                     <th className="py-2 pr-3 font-medium">Price</th>
                     <th className="py-2 pr-3 font-medium">Stop</th>
@@ -144,15 +146,35 @@ export function LiveAccountView() {
                 </thead>
                 <tbody className="font-mono">
                   {positions.map((p) => (
-                    <tr key={p.symbol} className="border-t border-border">
+                    <Fragment key={p.symbol}>
+                    <tr className={cn("border-t border-border", p.option && "border-b-0")}>
                       <td className="py-2 pr-3 font-sans font-semibold">
-                        {p.symbol} {p.side === "short" && <Badge variant="muted">short</Badge>}
+                        {p.option ? (
+                          <>
+                            <span className="mr-2">{p.option.underlying}</span>
+                            <Badge variant={p.option.kind === "call" ? "bull" : "bear"}>{p.option.kind === "call" ? "Call" : "Put"}</Badge>
+                            <div className="mt-0.5 text-xs font-normal text-muted">
+                              {`$${p.option.strike} strike, expires ${longDate(p.option.expiration)}`}
+                            </div>
+                            <div className="font-mono text-[11px] font-normal text-muted">{p.symbol}</div>
+                          </>
+                        ) : (
+                          <>
+                            {p.symbol} {p.side === "short" && <Badge variant="muted">short</Badge>}
+                          </>
+                        )}
                       </td>
                       <td className="py-2 pr-3">{p.qty ?? "—"}</td>
                       <td className="py-2 pr-3">{usd(p.avgEntryPrice)}</td>
                       <td className="py-2 pr-3">{usd(p.currentPrice)}</td>
                       <td className="py-2 pr-3">{p.stopPrice == null ? (
-                          <span className="font-sans text-bear">none resting</span>
+                          p.option ? (
+                            <span className="font-sans text-xs text-muted" title="The broker can't rest a stop order on an option, so the app watches the stock and sells the contract at market when it reaches its stop.">
+                              {p.option.watch ? p.option.watch.text : "No stop recorded"}
+                            </span>
+                          ) : (
+                            <span className="font-sans text-bear">none resting</span>
+                          )
                         ) : (
                           <>
                             {usd(p.stopPrice)} {p.stopPartial && <span className="font-sans text-bear">(part of the shares)</span>}
@@ -178,6 +200,14 @@ export function LiveAccountView() {
                         )}
                       </td>
                     </tr>
+                    {p.option && (
+                      <tr>
+                        <td colSpan={7} className="pb-3 pr-3 font-sans text-xs text-muted">
+                          <OptionGreeks info={p.option} />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -306,5 +336,25 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+const greekText = (v: number | null, digits: number) => (v == null ? "—" : v.toFixed(digits));
+
+/** The contract's Greeks and the stock's price now, in plain words (feed values when sent, else modelled from the premium). */
+function OptionGreeks({ info }: { info: NonNullable<LiveAccountSnapshot["positions"][number]["option"]> }) {
+  const term = useTerms();
+  const g = info.greeks;
+  const source = g.source === "feed" ? "from the options feed" : g.source === "modelled" ? "modelled from the contract's price" : "not available right now";
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-1">
+      <span>{info.underlying} now {info.stockPrice == null ? "—" : usd(info.stockPrice)}</span>
+      <span title={term("delta")}>Delta {greekText(g.delta, 2)}</span>
+      <span title={term("gamma")}>Gamma {greekText(g.gamma, 4)}</span>
+      <span title={term("theta")}>Theta {greekText(g.theta, 2)} a day</span>
+      <span title={term("vega")}>Vega {greekText(g.vega, 2)}</span>
+      <span>IV {g.iv == null ? "—" : `${(g.iv * 100).toFixed(0)}%`}</span>
+      <span>({source})</span>
+    </div>
   );
 }
