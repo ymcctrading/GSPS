@@ -575,6 +575,20 @@ describe("premarket and after-hours orders (extendedHours)", () => {
     attachLevels: { stopLoss: 95, takeProfit: 110 },
     extendedHours: true,
   };
+  // The mocks are shared with the describe above, whose beforeEach doesn't run here.
+  beforeEach(() => {
+    getOpenPosition.mockReset().mockResolvedValue(null);
+    readLiveAlpacaConnection.mockReset();
+    getAccount.mockReset();
+    getAsset.mockReset().mockResolvedValue({ symbol: "AAPL", tradable: true, shortable: true, easy_to_borrow: true });
+    placeOrder.mockReset();
+    getPositions.mockReset().mockResolvedValue([]);
+    evaluateLiveCircuitBreaker.mockReset();
+    recordOrderExecution.mockReset();
+    killSwitchRefusal.mockReset().mockReturnValue(null);
+    quotePrice.mockReset().mockResolvedValue(100);
+    limits.bypass = false;
+  });
   afterEach(() => vi.useRealTimers());
 
   it("in the premarket, sends a plain day limit with the extended-hours flag and keeps the exit plan for the stop", async () => {
