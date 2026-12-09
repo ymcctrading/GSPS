@@ -646,7 +646,7 @@ export async function scanTicker(
     // with three points read at their early buying point (lib/scoring/earlyPoints.ts),
     // through every hold above. Recorded by the forward test only
     // (lib/shadow/record.ts, score_rule 'early'); never shown, never traded.
-    const earlyFactors = contextFactorsFor(disclosedRules, scoreDirection, levels?.entry ?? currentPrice, levels?.takeProfit1);
+    const earlyFactors = contextFactorsFor(disclosedRules, scoreDirection, levels?.entry ?? planPrice, levels?.takeProfit1);
     const earlyDecision = decide({
       withWeeklyTrend: earlyFactors.withWeeklyTrend,
       leanedOnLevelTestedThreePlus: earlyFactors.leanedOnLevelTestedThreePlus,
