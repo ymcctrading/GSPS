@@ -144,6 +144,12 @@ type EntryOf = (direction: EntryDirection) => GannEntryTrigger | null;
 export interface EntryAlignment {
   /** true reads swing tops and previous campaigns' levels; "campaign" the latter only (ref: SRC-004 pp.23-24). */
   polarity?: boolean | "campaign";
+  /**
+   * A previous campaign's level, either kind, bought once price has held
+   * within 3 points of it two weeks without a 3-point break
+   * (`computeGannLevelHoldEntry`; ref: SRC-004 pp.20, 24).
+   */
+  levelHold?: boolean;
   olderLevelGoverns?: boolean;
 }
 
@@ -183,7 +189,7 @@ export function gannEntryOf(
   // reversion, the with-trend point, `twoSidedDoubt`).
   const memo = new Map<EntryDirection, GannEntryTrigger | null>();
   return (d) => {
-    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish", alignment.polarity ?? false));
+    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish", alignment.polarity ?? false, alignment.levelHold === true));
     return memo.get(d)!;
   };
 }

@@ -567,6 +567,78 @@ export function computeGannPolarityEntry(
 }
 
 /**
+ * A previous campaign's level that has held: price has stood within 3 points
+ * of an old top or bottom (any previous year's, or the record) for two weeks
+ * or more without a close 3 points through it, so it is bought at the last
+ * close with the stop 3 points under the level (sold, the mirror, over it).
+ *
+ * Gann, Tier A: "Single bottom: after a reaction, wait until it holds a level
+ * 2-3 weeks, buy with a stop 3 points under" (ref: SRC-004 p.20); "a stock
+ * holding its all-time low for weeks or months without a 3-point break is a
+ * buy with a stop 3 points under" (p.24); "Watch bottoms and tops of previous
+ * campaigns" (pp.23-24); old tops become bottoms (pp.13-14). GSPS applied the
+ * hold to the record low alone (`holdBasis: "record"`); this reads it at every
+ * previous campaign's level, of either kind, on either side.
+ *
+ * Engineering choices, labelled: "2-3 weeks" is `HOLD_WEEKS_MIN_DAYS`
+ * calendar days, counted from the day price came within 3 points of the level
+ * (from the near side or the far one); the break is a close, as every other
+ * 3-point break here; the stop stays within Gann's 5-point risk cap of the
+ * last close; of several levels that held, the oldest (p.24). `testFrom` dates
+ * the stay, so each stay is bought once.
+ *
+ * Three-question basis: 1. Gann, as cited, Tier A. 2. A duration Gann gives
+ * from observation, not a cycle; Dewey's checklist does not apply. 3. Polarity
+ * (the level's role is the side price holds on) joined with Rhythm (a test
+ * that stops making progress has run its course): level x time.
+ */
+export function computeGannLevelHoldEntry(
+  bars: Bar[],
+  direction: TriggerDirection,
+  older: OlderGannLevel[] = [],
+  swingDays: number = ENTRY_TRIGGER_SWING_DAYS,
+): GannEntryTrigger | null {
+  if (bars.length < 2) return null;
+  const sign = direction === "bullish" ? 1 : -1;
+  const last = bars[bars.length - 1];
+  const entry = last.c;
+  let best: { level: OlderGannLevel; stay: number; stop: number } | null = null;
+  for (const l of older) {
+    const points = threePoints(l.price);
+    const stop = l.price - sign * points;
+    // Standing on the level's own side, within 3 points of it.
+    if (!(sign * (entry - l.price) >= -points / 3) || Math.abs(entry - l.price) > points) continue;
+    // The stay: back from the last session while price stayed within 3 points.
+    let stay = bars.length;
+    while (stay > 0 && Math.abs((sign === 1 ? bars[stay - 1].l : bars[stay - 1].h) - l.price) <= points) stay--;
+    if (stay >= bars.length) continue;
+    if (calendarDays(bars[stay].t, last.t) < HOLD_WEEKS_MIN_DAYS) continue;
+    // No close 3 points through the level that has not since been regained by
+    // a close 3 points back past it (ref: SRC-004 p.30): a broken level is
+    // the crossing rule's, not a hold.
+    let broken = false;
+    for (const bar of bars) {
+      if (sign * (bar.c - stop) <= 0) broken = true;
+      else if (sign * (bar.c - (l.price + sign * points)) >= 0) broken = false;
+    }
+    if (broken) continue;
+    if (!withinRiskCap(entry, stop)) continue;
+    if (!best || l.formedAt < best.level.formedAt) best = { level: l, stay, stop };
+  }
+  if (!best) return null;
+  const pivots = swingPivots(bars, swingDays);
+  const pivot: SwingPivot = { index: -1, price: best.level.price, kind: best.level.kind };
+  const opposite = [...pivots].reverse().find((p) => p.kind === (direction === "bullish" ? "top" : "bottom")) ?? pivot;
+  return {
+    kind: "hold", direction, triggerPrice: entry, stopPrice: best.stop, pivot, level: best.level.price,
+    reactionEntry: entry, reactionStop: best.stop, protectivePivot: opposite, held: false, crossedAt: null,
+    swingDays, source: best.level.source, formedAt: best.level.formedAt, holdBasis: "weeks", testFrom: bars[best.stay].t,
+    ...(best.level.year !== undefined ? { levelYear: best.level.year } : {}),
+    ...(best.level.kind === (direction === "bullish" ? "top" : "bottom") ? { polarity: true as const } : {}),
+  };
+}
+
+/**
  * How long a bottom has to hold before the weeks form buys it: into its second
  * week. Gann says "2-3 weeks" (W006 p.20) and "1-3+ weeks" (Rule 3, pp.46-47);
  * `lib/gann/timeRules.ts` already reads "2-3 weeks" as days 8-21 on the
@@ -952,12 +1024,15 @@ export function selectGannEntry(
   bullMarket = true,
   /** Offer the polarity buying point (`computeGannPolarityEntry`); "campaign" reads previous campaigns' levels only. */
   polarity: boolean | "campaign" = false,
+  /** Offer a previous campaign's level that has held (`computeGannLevelHoldEntry`). */
+  levelHold = false,
 ): GannEntryTrigger | null {
   const candidates = [
     computeGannEntryTrigger(bars, direction, swingDays, undefined, true, older),
     computeGannOldLevelEntry(bars, direction, swingDays),
     computeGannHoldEntry(bars, direction, older, swingDays, bearMarket, bullMarket),
     polarity ? computeGannPolarityEntry(bars, direction, older, swingDays, polarity === "campaign") : null,
+    levelHold ? computeGannLevelHoldEntry(bars, direction, older, swingDays) : null,
   ].filter((t): t is GannEntryTrigger => t !== null);
   if (candidates.length === 0) return null;
   const price = bars[bars.length - 1].c;

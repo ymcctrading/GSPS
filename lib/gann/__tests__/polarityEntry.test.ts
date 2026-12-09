@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Bar } from "@/lib/types";
-import { computeGannPolarityEntry, selectGannEntry, type OlderGannLevel } from "@/lib/gann/entryTrigger";
+import { computeGannLevelHoldEntry, computeGannPolarityEntry, selectGannEntry, type OlderGannLevel } from "@/lib/gann/entryTrigger";
 import { threePoints } from "@/lib/gann/pointScale";
 import { preferOlderLevel, preferWithTrend } from "@/lib/scan/entrySelection";
 import type { GannEntryTrigger } from "@/lib/gann/entryTrigger";
@@ -98,5 +98,27 @@ describe("preferOlderLevel", () => {
       { setupKind: "continuation" as const, trigger: trigger("bearish", "priorYear", "2023-12-01") },
     ];
     expect(preferOlderLevel(younger)!.trigger.direction).toBe("bearish");
+  });
+});
+
+describe("computeGannLevelHoldEntry", () => {
+  // Price comes down to the old top at 50 and holds near it for three weeks.
+  const holding = bars([60, 58, 56, 54, 52, 51, 50.5, 51, 50.2, 50.8, 51.2, 50.4, 50.9, 51.1, 50.6, 50.3, 50.8, 51, 50.7, 50.9, 51.3, 50.8, 51]);
+  it("buys an old level that has held two weeks, stop 3 points under it", () => {
+    const t = computeGannLevelHoldEntry(holding, "bullish", [OLD_TOP]);
+    expect(t).not.toBeNull();
+    expect(t!.kind).toBe("hold");
+    expect(t!.level).toBe(50);
+    expect(t!.reactionEntry).toBe(51);
+    expect(t!.stopPrice).toBeCloseTo(50 - threePoints(50), 10);
+    expect(t!.polarity).toBe(true);
+  });
+  it("is no buy after a close 3 points under the level", () => {
+    const broken = bars([...holding.map((b) => b.c).slice(0, 12), 46.5, 50.5, 50.8, 51, 50.9, 51, 50.8, 51, 50.9, 51, 51]);
+    expect(46.5).toBeLessThan(50 - threePoints(50));
+    expect(computeGannLevelHoldEntry(broken, "bullish", [OLD_TOP])).toBeNull();
+  });
+  it("is no buy before the level has held a week", () => {
+    expect(computeGannLevelHoldEntry(bars([60, 58, 56, 54, 52, 51, 50.5, 51]), "bullish", [OLD_TOP])).toBeNull();
   });
 });
