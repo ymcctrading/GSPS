@@ -33,6 +33,7 @@ const DEFAULT_PROFILE: AutomationProfile = {
   execution_mode: "paper",
   pivot_on_stop_out: false,
   max_trade_dollars: null,
+  option_friday_close_out: false,
 };
 
 export default async function AutomationPage() {
@@ -260,7 +261,7 @@ async function AutomationHub({
     supabase
       .from("user_automation_profiles")
       .select(
-        "is_automation_enabled, risk_profile, directional_bias, volatility_trigger_type, volatility_trigger_value, execution_mode, pivot_on_stop_out, max_trade_dollars",
+        "is_automation_enabled, risk_profile, directional_bias, volatility_trigger_type, volatility_trigger_value, execution_mode, pivot_on_stop_out, max_trade_dollars, option_friday_close_out",
       )
       .eq("user_id", userId)
       .maybeSingle(),

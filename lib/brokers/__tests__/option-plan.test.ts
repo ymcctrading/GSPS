@@ -20,9 +20,10 @@ const data = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/data/alpaca", () => data);
 
-import { chooseLiveContract } from "@/lib/brokers/live-options";
+import { averageDailyRange, chooseLiveContract, tradingDaysIn } from "@/lib/brokers/live-options";
 import {
   OPTION_PLAN,
+  biasAllows,
   lossStreakDate,
   nextWeekday,
   optionPlanPass,
@@ -116,7 +117,10 @@ describe("the plan's exits", () => {
     expect(planExit({ ...base, current: 0.1 })).toBeNull();
     expect(planExit({ ...base, current: 0.1, armed: true })).toBe("break_even");
     expect(planExit({ ...base, stock: { ...stock, price: 56.1 } })).toBe("tp1");
-    expect(planExit({ ...base, weekday: 5, toClose: 51 })).toBe("close_out");
+    expect(planExit({ ...base, weekday: 5, toClose: 51 })).toBeNull(); // Friday switch off (the owner's default): held
+    expect(planExit({ ...base, weekday: 5, toClose: 51, fridayCloseOut: true })).toBe("close_out");
+    expect(planExit({ ...base, weekday: 2, toClose: 51, expiresToday: true })).toBe("close_out"); // never left to expire
+    expect(planExit({ ...base, weekday: 2, toClose: 60, expiresToday: true })).toBeNull();
     expect(planExit({ ...base, weekday: 4, toClose: 21 })).toBeNull(); // Mon to Thu: held overnight
     expect(planExit({ ...base, stock: { ...stock, price: Number.NaN } })).toBeNull(); // no stock price: nothing read from it
   });
@@ -448,12 +452,56 @@ describe("optionPlanPass", () => {
     expect(sameDayMomentum("long", null, { price: 20, high: 20, low: 19 })).toBe(false);
   });
 
+  it("buys a monitor's setup only once its entry has confirmed on closed bars", async () => {
+    // MSTR, Dec 8: a sell waiting for a rally back up to the entry; price sat under it, and the put was bought anyway.
+    const monitor = line({ requireCleared: true, entry: 21, side: "long" });
+    const notYet = vi.fn(async () => ({ ready: false, stage: "not_touched" as const, note: "" }));
+    const r = await optionPlanPass(supabase, creds, account, [], OPEN, [monitor], new Set(), Date.now() + 30_000, MON_11, { confirm: notYet as never });
+    expect(notYet).toHaveBeenCalledWith(expect.objectContaining({ symbol: "RUN", direction: "bullish", entryTrigger: 21, stopPrice: 18, takeProfit1: 24 }));
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/entry not confirmed on closed bars yet: RUN/);
+    // Price past the level is not enough on its own: the reading decides.
+    const past = line({ requireCleared: true, entry: 19, side: "long" });
+    await optionPlanPass(supabase, creds, account, [], OPEN, [past], new Set(), Date.now() + 30_000, MON_11, { confirm: notYet as never });
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
+    const ready = vi.fn(async () => ({ ready: true, stage: "confirmed" as const, note: "" }));
+    await optionPlanPass(supabase, creds, account, [], OPEN, [monitor], new Set(), Date.now() + 30_000, MON_11, { confirm: ready as never });
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: CALL, side: "buy" }));
+  });
+
+  it("follows the owner's directional bias: no put while the dial is on Buy only", async () => {
+    const r = await optionPlanPass(supabase, creds, account, [], OPEN, [line({ side: "short", stop: 22, tp1: 16 })], new Set(), Date.now() + 30_000, MON_11, { prefs: { fridayCloseOut: false, bias: "BULLISH_ONLY" } });
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/against the directional bias \(buy side only\)/);
+  });
+
+  it("the expected-move rule reads the daily range and buys about 30 days out", async () => {
+    const C30 = "RUN261218C00021000"; // 32 days from Nov 16
+    alpaca.listOptionContracts.mockResolvedValue([{ symbol: C30, open_interest: "350" }, { symbol: CALL, open_interest: "350" }]);
+    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [CALL]: quote(0.09, 0.08, 0.3), [C30]: quote(0.1, 0.09, 0.4) }));
+    alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
+    const range = vi.fn(async () => 0.5);
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11, { contractRule: "expected_move", dailyRange: range });
+    expect(range).toHaveBeenCalledWith("RUN", MON_11);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: C30, side: "buy" }));
+  });
+
   it("is flat by Friday's close and buys nothing on a Friday", async () => {
     alpaca.listOrders.mockResolvedValue(bought("2026-11-18T15:00:00Z"));
     alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "x1", status: "filled", filled_qty: "1", filled_avg_price: "0.12" });
     const fri = { isOpen: true, nextClose: Date.parse("2026-11-20T21:00:00Z") };
-    const r = await optionPlanPass(supabase, creds, account, [held() as never], fri, [line({ positionId: ID2, openedAt: new Date(FRI_1540 - 600_000).toISOString() }), line()], new Set(), Date.now() + 30_000, FRI_1540);
+    const lines = [line({ positionId: ID2, openedAt: new Date(FRI_1540 - 600_000).toISOString() }), line()];
+    // The Friday switch off (the default): held over the weekend.
+    await optionPlanPass(supabase, creds, account, [held() as never], fri, lines, new Set(), Date.now() + 30_000, FRI_1540);
+    expect(alpaca.closePosition).not.toHaveBeenCalled();
+    // Held, it keeps its resting take-profit; only a sell goes out.
+    expect(alpaca.placeOrder).not.toHaveBeenCalledWith(creds, expect.objectContaining({ side: "buy" }));
+    alpaca.placeOrder.mockClear();
+    const r = await optionPlanPass(supabase, creds, account, [held() as never], fri, lines, new Set(), Date.now() + 30_000, FRI_1540, { prefs: { fridayCloseOut: true, bias: "BOTH" } });
     expect(alpaca.closePosition).toHaveBeenCalledWith(creds, CALL);
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
     expect(r.held.join(" ")).toMatch(/sold this run/);
@@ -520,5 +568,48 @@ describe("enteredLevel (a monitor's setup must be through its entry)", () => {
     expect(enteredLevel("long", null, 10)).toBe(false);
     expect(enteredLevel("long", 10, undefined)).toBe(false);
     expect(enteredLevel("long", 10, NaN)).toBe(false);
+  });
+});
+
+describe("the owner's expected-move rule (owner, 2026-12-09)", () => {
+  const all = (chain: Record<string, unknown>) => new Map(Object.keys(chain).map((k) => [k, 500]));
+  it("reads the average daily range over closed sessions", () => {
+    const bars = Array.from({ length: 15 }, (_, i) => ({ h: 102 + i, l: 98 + i, c: 100 + i }));
+    expect(averageDailyRange(bars)).toBeCloseTo(4);
+    expect(averageDailyRange(bars.slice(0, 14))).toBeNull();
+    expect(tradingDaysIn(30)).toBe(21);
+    expect(tradingDaysIn(0)).toBe(1);
+  });
+
+  it("takes the strike closest to the money inside the expected move, about 30 days out", () => {
+    // COIN at $100 with a $2 daily range: 30 days out (21 trading days) reaches $42 either way.
+    const chain = {
+      COIN270108C00105000: quote(0.3, 0.28, 0.2),
+      COIN270108C00150000: quote(0.05, 0.04, 0.02),
+      COIN261218C00101000: quote(0.25, 0.24, 0.3), // 9 days: outside the 30-day window
+    };
+    const q = { underlying: "COIN", type: "call" as const, underlyingPrice: 100, budget: 32, today: "2026-12-09", minDays: 30, maxDays: 45, openInterest: all(chain) };
+    expect(chooseLiveContract(chain, { ...q, expectedMove: { perDay: 2 } })).toMatchObject({ symbol: "COIN270108C00105000" });
+    // Only the far strike in budget: outside the move, no trade.
+    const far = { COIN270108C00150000: quote(0.05, 0.04, 0.02) };
+    expect(chooseLiveContract(far, { ...q, openInterest: all(far), expectedMove: { perDay: 2 } })).toEqual({ reason: expect.stringMatching(/inside the expected move.*\$150/) });
+    // An unread range is no trade.
+    expect(chooseLiveContract(chain, { ...q, expectedMove: { perDay: Number.NaN } })).toEqual({ reason: expect.stringMatching(/No daily range read/) });
+  });
+
+  it("the MSTR put would not have been bought: $35 is far outside a 30-day move from $64", () => {
+    const chain = { MSTR270108P00035000: quote(0.3, 0.28, -0.05) };
+    const r = chooseLiveContract(chain, { underlying: "MSTR", type: "put", underlyingPrice: 64.39, budget: 32, today: "2026-12-09", minDays: 30, maxDays: 45, openInterest: all(chain), expectedMove: { perDay: 1.2 } });
+    expect(r).toEqual({ reason: expect.stringMatching(/inside the expected move/) });
+  });
+});
+
+describe("biasAllows (the Automation page's directional bias)", () => {
+  it("Buy only takes calls, Sell only takes puts", () => {
+    expect(biasAllows("BOTH", "short")).toBe(true);
+    expect(biasAllows("BULLISH_ONLY", "long")).toBe(true);
+    expect(biasAllows("BULLISH_ONLY", "short")).toBe(false);
+    expect(biasAllows("BEARISH_ONLY", "long")).toBe(false);
+    expect(biasAllows("BEARISH_ONLY", "short")).toBe(true);
   });
 });

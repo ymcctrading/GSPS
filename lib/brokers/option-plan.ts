@@ -13,7 +13,13 @@
  *   nine) in the trade's direction, followed within the hour. A call for a
  *   long, a put for a short. Monday to Thursday only, and not on the dates
  *   in `OPTION_PLAN.noEntryDates`.
- * - **Contract.** At least 7 calendar days out (never the expiring week),
+ * - **Contract (owner, 2026-12-09).** About 30 days out (30 to 45), the
+ *   strike inside the expected move (the stock's 14-session average daily
+ *   range x trading days to expiry, `chooseLiveContract`'s `expectedMove`),
+ *   closest to the money that the cash buys. This is the owner's rule for his
+ *   two accounts, tested on paper first (live buys stay paused). The rest of
+ *   this paragraph is the earlier rule, kept for same-day tests:
+ *   at least 7 calendar days out (never the expiring week),
  *   a spread within 20% of the ask (half the ask while a trade's budget is
  *   under $200, the owner's choice for the small account), the strike
  *   nearest the trade's TP1 when it has one (the owner's way: a cheaper
@@ -25,7 +31,11 @@
  *   resting limit at +100%, or +50% while a trade's budget is under $200,
  *   the owner's choice for the small account); it falls to half its cost; once it has been up
  *   50% it is sold back at its cost (break-even); and every contract is sold
- *   in the last two runs of a Friday session.
+ *   in the last two runs of its expiration day, or of a Friday session when
+ *   the owner's Friday switch is on (owner, 2026-12-09: the Friday sale
+ *   "should have been a suggestion to toggle on", off by default; migration
+ *   0167). A long contract is never left to expire: one that finishes in the
+ *   money is exercised, which the account cannot pay for.
  * - **Brakes.** At most two open (one under $20 of equity); none under $15
  *   or once the account is down 10% on the day; none on the day of a second
  *   loss in a row or the trading day after it, nor in a run that sold (its
@@ -62,6 +72,20 @@ import { MOMENTUM_DAY_LOSS_HOLD, MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWee
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import { EXECUTE_SCORE_THRESHOLD } from "@/lib/scoring/weights";
+import { readEntryConfirmationNow } from "@/lib/lifecycle/confirmNow";
+import { noticeLiveEvent } from "@/lib/brokers/live-notice";
+import { GANN_OPTION_DAYS } from "@/lib/options/gannOptionPlan";
+import { averageDailyRange } from "@/lib/brokers/live-options";
+import { getMarketDataProvider } from "@/lib/data/provider";
+
+/** The mean true range of the last 14 sessions closed before `now`'s New York date. */
+async function readDailyRange(symbol: string, now: number): Promise<number | null> {
+  const from = new Date(now - 45 * 86_400_000);
+  const bars = (await getMarketDataProvider().fetchBars(symbol, "1Day", from, null, "us_equity")) ?? [];
+  const today = nyDate(now);
+  const closed = bars.filter((b) => nyDate(Date.parse(String(b.t))) < today);
+  return averageDailyRange(closed.map((b) => ({ h: Number(b.h), l: Number(b.l), c: Number(b.c) })));
+}
 
 export const OPTION_PLAN = {
   /** Owner's plan: the option doubles. */
@@ -170,6 +194,41 @@ export async function entriesPaused(supabase: SupabaseClient): Promise<boolean> 
 }
 
 /** A stock trade the simulator holds, as the plan reads it. */
+/** The owner's option preferences, read from his automation profile. */
+export interface OptionPrefs {
+  /** Sell everything before the Friday close (migration 0167). Off by default: held to the expiration day. */
+  fridayCloseOut: boolean;
+  /** The dial's directional bias: calls only, puts only, or both. */
+  bias: "BULLISH_ONLY" | "BEARISH_ONLY" | "BOTH";
+}
+
+/**
+ * The owner's option preferences (`user_automation_profiles`). Unset or
+ * unreadable reads as Friday switch off (the owner's default, 2026-12-09) and
+ * both directions (the plan's behaviour before the bias was read).
+ */
+export async function readOptionPrefs(supabase: SupabaseClient, userId: string): Promise<OptionPrefs> {
+  const fallback: OptionPrefs = { fridayCloseOut: false, bias: "BOTH" };
+  try {
+    const { data, error } = await supabase
+      .from("user_automation_profiles")
+      .select("option_friday_close_out, directional_bias")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error || !data) return fallback;
+    const row = data as { option_friday_close_out?: boolean | null; directional_bias?: string | null };
+    const bias = row.directional_bias === "BULLISH_ONLY" || row.directional_bias === "BEARISH_ONLY" ? row.directional_bias : "BOTH";
+    return { fridayCloseOut: row.option_friday_close_out === true, bias };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Whether the bias lets a trade on `side` through (a call for a long, a put for a short). */
+export function biasAllows(bias: OptionPrefs["bias"], side: "long" | "short"): boolean {
+  return bias === "BOTH" || (bias === "BULLISH_ONLY" ? side === "long" : side === "short");
+}
+
 export interface PlanStockLine {
   positionId: string;
   symbol: string;
@@ -210,6 +269,10 @@ export function planExit(p: {
   weekday: number;
   /** A same-day test day (paper only): sold before the close on any weekday. */
   sameDay?: boolean;
+  /** The owner's Friday switch (migration 0167): sell everything before the Friday close. Off unless set. */
+  fridayCloseOut?: boolean;
+  /** The contract expires today: sold before the close whatever the switch says. */
+  expiresToday?: boolean;
 }): PlanExitReason | null {
   if (!p.stock) return "trade_closed";
   const { side, price, stop, tp1 } = p.stock;
@@ -218,7 +281,8 @@ export function planExit(p: {
   if (priced && p.current <= p.avgEntry * (1 - OPTION_PLAN.cut) + 1e-9) return "cut";
   if (priced && p.armed && p.current <= p.avgEntry) return "break_even";
   if (Number.isFinite(price) && tp1 != null && (side === "long" ? price >= tp1 : price <= tp1)) return "tp1";
-  if ((p.weekday === 5 || p.sameDay) && !(p.toClose > OPTION_PLAN.closeOutBeforeCloseMin)) return "close_out";
+  const closingDay = p.sameDay || p.expiresToday || (p.fridayCloseOut === true && p.weekday === 5);
+  if (closingDay && !(p.toClose > OPTION_PLAN.closeOutBeforeCloseMin)) return "close_out";
   return null;
 }
 
@@ -228,7 +292,7 @@ const EXIT_NOTE: Record<PlanExitReason, string> = {
   cut: "Worth half its cost; sold.",
   break_even: "Back to its cost after a 50% gain; sold at break-even.",
   tp1: "The stock reached the trade's TP1; sold.",
-  close_out: "Close-out before the bell (Friday, or a same-day test); sold.",
+  close_out: "Close-out before the bell (its expiration day, a Friday with the Friday switch on, or a same-day test); sold.",
 };
 
 export interface PlanGateInput {
@@ -368,6 +432,8 @@ interface EventRow {
 async function logEvent(supabase: SupabaseClient, row: EventRow, mode: "paper" | "live"): Promise<void> {
   const { error } = await supabase.from("paper_mirror_events").insert({ ...row, mode });
   if (error) throw new Error(`paper_mirror_events: ${error.message}`);
+  // A live fill reaches the account's owner at once: bell and phone (owner, 2026-12-09).
+  if (mode === "live") await noticeLiveEvent(supabase, row);
 }
 
 const fills = (o: AlpacaOrder | null) =>
@@ -409,14 +475,37 @@ export async function optionPlanPass(
   mirrorSymbols: Set<string>,
   deadline: number,
   now = Date.now(),
-  opts: { mode?: "paper" | "live"; fixedBudget?: number } = {},
+  opts: {
+    mode?: "paper" | "live";
+    fixedBudget?: number;
+    prefs?: OptionPrefs;
+    /** The entry confirmation every placement path uses; injectable for tests. */
+    confirm?: typeof readEntryConfirmationNow;
+    /** The stock's average daily range over closed sessions; injectable for tests. */
+    dailyRange?: (symbol: string, now: number) => Promise<number | null>;
+    /**
+     * The contract rule. `expected_move` (the owner's accounts, 2026-12-09):
+     * about 30 days out, strike inside the expected move. `tp1` (the earlier
+     * rule, the default for any other caller): 7 to 45 days, strike aimed at
+     * TP1 and never past it.
+     */
+    contractRule?: "expected_move" | "tp1";
+  } = {},
 ): Promise<PlanResult> {
   const mode = opts.mode ?? "live";
+  const fridayCloseOut = opts.prefs?.fridayCloseOut === true;
+  const bias = opts.prefs?.bias ?? "BOTH";
+  const confirm = opts.confirm ?? readEntryConfirmationNow;
   const sameDay = (mode === "paper" ? PAPER_TEST_DAYS : LIVE_SAME_DAY_DAYS).includes(nyDate(now));
   // A same-day test may buy a contract expiring that day (owner, 2026-11-13:
   // "because today is the end of the week, we can find some sameday
   // contracts that should qualify"); it is sold before the close.
-  const minDays = sameDay ? 0 : OPTION_PLAN.minDays;
+  // The owner's accounts (owner, 2026-12-09): contracts about 30 days out
+  // (ref: SRC-001 Ch. 19A, PDF 447, "good 30 days"), strike inside the
+  // expected move. A same-day test keeps today's expiration.
+  const expectedMove = !sameDay && opts.contractRule === "expected_move";
+  const minDays = sameDay ? 0 : expectedMove ? GANN_OPTION_DAYS : OPTION_PLAN.minDays;
+  const dailyRange = opts.dailyRange ?? readDailyRange;
   const result: PlanResult = { placed: 0, held: [], errors: [] };
   if (!clock.isOpen) return result;
   const minutes = nyMinutes(now);
@@ -482,7 +571,8 @@ export async function optionPlanPass(
     const current = valueOf(p);
     const u = parseOccSymbol(p.symbol)?.underlying ?? "";
     const stock = line ? { side: line.side, price: num(ranges.get(u)?.price), stop: line.stop, tp1: line.tp1 } : null;
-    const reason = planExit({ avgEntry: avg, current, armed: !!id && armed.has(id), stock, toClose, weekday, sameDay });
+    const expiresToday = parseOccSymbol(p.symbol)?.expiration === today;
+    const reason = planExit({ avgEntry: avg, current, armed: !!id && armed.has(id), stock, toClose, weekday, sameDay, fridayCloseOut, expiresToday });
     return { p, id: id ?? randomUUID(), avg, current, reason };
   });
   // Emergencies first, so they get the reserve.
@@ -592,6 +682,15 @@ export async function optionPlanPass(
     result.held.push("plan: no Execute-grade trade opened by the app within the hour.");
     return result;
   }
+  // The owner's directional bias (the Automation page's dial): calls only, puts only, or both.
+  const againstBias = picks.filter((l) => !biasAllows(bias, l.side));
+  if (againstBias.length > 0) {
+    picks = picks.filter((l) => biasAllows(bias, l.side));
+    if (picks.length === 0) {
+      result.held.push(`plan: ${againstBias.map((l) => l.symbol).join(", ")} ${againstBias.length === 1 ? "runs" : "run"} against the directional bias (${bias === "BULLISH_ONLY" ? "buy side only" : "sell side only"}).`.slice(0, 400));
+      return result;
+    }
+  }
   const reasons: string[] = [];
   try {
     const prices = await fetchDayRanges(picks.map((l) => l.symbol.toUpperCase()));
@@ -603,11 +702,24 @@ export async function optionPlanPass(
       }
       picks = moving;
     }
-    // A monitor's setup (not a held trade) is bought only once price is through its entry level.
-    const notCleared = picks.filter((l) => l.requireCleared && !enteredLevel(l.side, l.entry, prices.get(l.symbol.toUpperCase())?.price));
+    // A monitor's setup (not a held trade) is bought only once its entry has
+    // confirmed on closed bars, by the same reading every placement path uses
+    // (`lib/lifecycle/confirmNow.ts`; AGENTS.md "One entry rule on every
+    // path"). Price merely sitting past the level is not an entry: MSTR's sell
+    // (Dec 8) waited for a rally back up to $67.29 and a turn down there, and
+    // a put was bought at $64.70 without that rally ever coming.
+    const notCleared: PlanStockLine[] = [];
+    for (const l of picks.filter((x) => x.requireCleared).slice(0, OPTION_PLAN.chainsPerRun * 2)) {
+      const read = l.entry != null && l.entry > 0 && l.stop != null
+        ? await confirm({ symbol: l.symbol.toUpperCase(), assetClass: "us_equity", direction: l.side === "long" ? "bullish" : "bearish", entryTrigger: l.entry, stopPrice: l.stop, ...(l.tp1 != null ? { takeProfit1: l.tp1 } : {}) }).catch(() => null)
+        : null;
+      if (read?.ready !== true) notCleared.push(l);
+    }
+    const unread = picks.filter((l) => l.requireCleared).slice(OPTION_PLAN.chainsPerRun * 2);
+    notCleared.push(...unread);
     if (notCleared.length > 0) {
       picks = picks.filter((l) => !notCleared.includes(l));
-      reasons.push(`not through the entry level yet: ${notCleared.map((l) => l.symbol).join(", ")}.`);
+      reasons.push(`entry not confirmed on closed bars yet: ${notCleared.map((l) => l.symbol).join(", ")}.`);
       if (picks.length === 0) {
         result.held.push(`plan: ${reasons.join(" | ")}`.slice(0, 400));
         return result;
@@ -640,9 +752,11 @@ export async function optionPlanPass(
         const n = num(c.open_interest);
         if (Number.isFinite(n)) oi.set(c.symbol.toUpperCase(), n);
       }
+      const perDay = expectedMove ? await dailyRange(sym, now).catch(() => null) : null;
       const c = chooseLiveContract(chain, {
         underlying: sym, type, underlyingPrice: price, budget, today, minDays, maxDays: OPTION_PLAN.maxDays,
-        maxSpreadFrac: planSpreadLimit(budget), strikeTarget: l.tp1, openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
+        maxSpreadFrac: planSpreadLimit(budget), openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
+        ...(expectedMove ? { expectedMove: { perDay: perDay ?? NaN } } : { strikeTarget: l.tp1 }),
       });
       if ("reason" in c) {
         reasons.push(`${sym} (${l.score}/9): ${c.reason}`);

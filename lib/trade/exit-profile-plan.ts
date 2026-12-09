@@ -13,7 +13,14 @@
  * underneath and a profile only ever tightens it (`planStopAdjustment`).
  *
  * Paper first (owner): `EXIT_PROFILES_PAPER` switches it on for the simulated
- * manager; the live manager waits for `EXIT_PROFILES_LIVE`.
+ * manager. The owner's live account copies the simulator's plans, reductions
+ * included, so it trades by the same profile (`EXIT_PROFILES_LIVE`).
+ *
+ * Whose profile: the member's own pick on the automation dial
+ * (`exitProfileForDial`) when the tier allows it, else the tier's default. The
+ * owner's two accounts default to cautious (owner, 2026-12-09: "switch my tier
+ * default to passive ... so that we can take partial profit"), without moving
+ * any other member's tier default.
  *
  * Pure apart from `profileColumnsFor`, which reads the member's tier and the
  * stock's closed daily and monthly bars. Client-safe strings only.
@@ -22,8 +29,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { exitProfileFor } from "@/lib/entitlements/policy";
 import { getUserTier } from "@/lib/tiers";
+import { isOwnerUserId } from "@/lib/auth/owner-id";
 import {
   allTimeHighBefore,
+  exitProfileForDial,
   getExitProfile,
   isExitProfileId,
   profileWalkLegs,
@@ -180,6 +189,27 @@ export function stepTotals(profile: StoredProfile | null): { qty: number; notion
   return { qty, notional };
 }
 
+/** The member's automation dial position, or null (no row, or unreadable). */
+async function readDial(supabase: SupabaseClient, userId: string): Promise<string | null> {
+  const { data, error } = await supabase.from("user_automation_profiles").select("risk_profile").eq("user_id", userId).maybeSingle();
+  if (error) return null;
+  return (data as { risk_profile?: string | null } | null)?.risk_profile ?? null;
+}
+
+/** The owner's accounts start on cautious; everyone else on the tier's default. */
+export const OWNER_DEFAULT_EXIT_PROFILE: ExitProfileId = "cautious";
+
+/**
+ * The profile a new plan takes: the dial's pick when the tier allows it;
+ * otherwise cautious for the owner's accounts and the tier default for others.
+ */
+export function profileIdFor(tier: Parameters<typeof exitProfileFor>[0], dial: string | null, owner: boolean): ExitProfileId {
+  const picked = exitProfileForDial(dial);
+  const resolved = exitProfileFor(tier, picked);
+  if (picked && resolved === picked) return picked;
+  return owner ? OWNER_DEFAULT_EXIT_PROFILE : resolved;
+}
+
 /**
  * The `protocol_exits` columns that put the member's profile on a new paper
  * plan, or `{}` (the plan runs on the structure exit as before). Never throws:
@@ -189,13 +219,24 @@ export async function profileColumnsFor(
   supabase: SupabaseClient,
   userId: string,
   input: { symbol: string; side: "long" | "short"; entry: number; stop: number; tp1: number; mtp: number | null; now?: Date },
-  deps: { tier?: typeof getUserTier; bars?: (symbol: string, now: Date) => Promise<{ bars: { h: number }[]; monthly: { h: number; t: string }[] }> } = {},
+  deps: {
+    tier?: typeof getUserTier;
+    bars?: (symbol: string, now: Date) => Promise<{ bars: { h: number }[]; monthly: { h: number; t: string }[] }>;
+    /** The member's dial position; null when unread. */
+    dial?: (supabase: SupabaseClient, userId: string) => Promise<string | null>;
+    /** Whether the account is one of the owner's two. */
+    owner?: (userId: string) => Promise<boolean>;
+  } = {},
 ): Promise<{ exit_profile?: StoredProfile }> {
   if (!EXIT_PROFILES_PAPER) return {};
   try {
     const now = input.now ?? new Date();
     const tier = await (deps.tier ?? getUserTier)(supabase, userId);
-    const id = exitProfileFor(tier, null);
+    const [dial, owner] = await Promise.all([
+      (deps.dial ?? readDial)(supabase, userId).catch(() => null),
+      (deps.owner ?? ((u: string) => isOwnerUserId(u)))(userId).catch(() => false),
+    ]);
+    const id = profileIdFor(tier, dial, owner);
     const long = input.side === "long";
     let allTimeHigh: number | null = null;
     if (long) {

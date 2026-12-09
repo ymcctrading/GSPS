@@ -26,7 +26,7 @@ const momo = vi.hoisted(() => ({
   nyDate: (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)),
 }));
 vi.mock("@/lib/brokers/live-momentum", () => momo);
-const plan = vi.hoisted(() => ({ optionPlanPass: vi.fn(async () => ({ placed: 0, held: [] as string[], errors: [] as string[] })), PAPER_TEST_DAYS: [] as string[], LIVE_SAME_DAY_DAYS: [] as string[] }));
+const plan = vi.hoisted(() => ({ optionPlanPass: vi.fn(async () => ({ placed: 0, held: [] as string[], errors: [] as string[] })), PAPER_TEST_DAYS: [] as string[], LIVE_SAME_DAY_DAYS: [] as string[], readOptionPrefs: vi.fn(async () => ({ fridayCloseOut: false, bias: "BOTH" })) }));
 vi.mock("@/lib/brokers/option-plan", () => plan);
 const pm = vi.hoisted(() => ({ readPlanScores: vi.fn(async () => ({ scores: new Map<string, number>([["LOW:bullish", 8]]), error: null as string | null })) }));
 vi.mock("@/lib/automation/portfolio-manager", () => pm);
@@ -390,7 +390,7 @@ describe("runPaperMirror", () => {
     );
     expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
       live, expect.objectContaining({ mode: "live" }), expect.anything(), expect.anything(), expect.objectContaining({ isOpen: true }),
-      [expect.objectContaining({ symbol: "LOW", side: "long", automated: true, score: 8 })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live" },
+      [expect.objectContaining({ symbol: "LOW", side: "long", automated: true, score: 8 })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
     );
     const paper = fakeSupabase({}).client;
     await runPaperMirror(paper);
@@ -398,7 +398,7 @@ describe("runPaperMirror", () => {
       paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), new Set(), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, entries: false },
     );
     expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
-      paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), [], new Set(), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10 },
+      paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), [], new Set(), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
     );
   });
 
@@ -415,12 +415,12 @@ describe("runPaperMirror", () => {
       expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
         paper, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
         [expect.objectContaining({ positionId: "m1", symbol: "NVS", side: "long", stop: 160, tp1: 172, score: 8, automated: true })],
-        expect.any(Set), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10 },
+        expect.any(Set), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
       );
       const live = fakeSupabase({ active_monitors: monitors }).client;
       await runLiveMirror(live);
       expect(plan.optionPlanPass).toHaveBeenLastCalledWith(live, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
-        [expect.objectContaining({ positionId: "m1", symbol: "NVS", requireCleared: true })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live" });
+        [expect.objectContaining({ positionId: "m1", symbol: "NVS", requireCleared: true })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" });
       // A live same-day day adds them too, at the live budget.
       plan.LIVE_SAME_DAY_DAYS.push("2026-11-16");
       liveSetup({ daytrade_count: 0 });
@@ -428,7 +428,7 @@ describe("runPaperMirror", () => {
       await runLiveMirror(live2);
       expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
         live2, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
-        [expect.objectContaining({ positionId: "m1", symbol: "NVS", side: "long" })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live" },
+        [expect.objectContaining({ positionId: "m1", symbol: "NVS", side: "long" })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
       );
     } finally {
       plan.PAPER_TEST_DAYS.length = 0;
