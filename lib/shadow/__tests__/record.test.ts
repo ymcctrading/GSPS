@@ -5,7 +5,7 @@ import type { ShadowOutcome } from "@/lib/shadow/evaluate";
 const { walkShadowRowsMock } = vi.hoisted(() => ({ walkShadowRowsMock: vi.fn() }));
 vi.mock("@/lib/shadow/evaluate", () => ({ walkShadowRows: walkShadowRowsMock }));
 
-import { MAX_WALKS_ON_RECORD, WALK_ON_RECORD_TIMEOUT_MS, buildShadowSignal, recordShadowSignals, shadowTradeSession } from "@/lib/shadow/record";
+import { MAX_WALKS_ON_RECORD, WALK_ON_RECORD_TIMEOUT_MS, buildShadowSignal, buildShadowSignals, recordShadowSignals, shadowTradeSession } from "@/lib/shadow/record";
 import { STRATEGY_VERSION } from "@/lib/backtest/strategyVersion";
 import { shadowSessionComplete } from "@/lib/shadow/session";
 import type { ScanResult } from "@/lib/types";
@@ -59,6 +59,7 @@ describe("buildShadowSignal", () => {
       source: "scheduled_morning_scan",
       scannedAt: "2026-08-28T14:30:00Z",
       sessionDate: "2026-08-28",
+      scoreRule: "current",
     });
   });
 
@@ -169,7 +170,7 @@ describe("recordShadowSignals: one call a plan a session", () => {
     await recordShadowSignals(client, [baseResult({ scannedAt: "2026-10-19T21:58:59Z" })], "x");
     expect(calls[0].rows[0]).toMatchObject({ session_date: "2026-10-20" });
     expect(calls[0].options).toEqual({
-      onConflict: "strategy_version,symbol,direction,entry,stop_loss,session_date",
+      onConflict: "strategy_version,score_rule,symbol,direction,entry,stop_loss,session_date",
       ignoreDuplicates: true,
     });
   });
@@ -368,5 +369,34 @@ describe("shadowSessionComplete (the session's last bars have arrived)", () => {
     expect(shadowSessionComplete("2026-11-27", "BP", new Date("2026-11-27T18:10:00Z"))).toBe(false);
     expect(shadowSessionComplete("2026-11-27", "BP", new Date("2026-11-27T18:20:00Z"))).toBe(true);
     expect(shadowSessionComplete("2026-10-21", "BP", new Date("2026-10-22T13:00:00Z"))).toBe(true);
+  });
+});
+
+describe("buildShadowSignals: the early-entry shadow row (owner, 2026-12-08)", () => {
+  const priced = (decision: { outputState: string; score: number }, shadowEarly?: { outputState: string; score: number }) =>
+    ({
+      symbol: "AAPL",
+      direction: "bullish",
+      scannedAt: "2026-08-28T14:30:00Z",
+      pattern: null,
+      levels: { entry: 200, stopLoss: 195, takeProfit1: 205, masterProfit: 215 },
+      decision: { ...decision, breakdown: [] },
+      ...(shadowEarly ? { shadowEarly } : {}),
+    }) as unknown as Parameters<typeof buildShadowSignals>[0];
+
+  it("records the live call alone when the early score does not call Execute", () => {
+    const rows = buildShadowSignals(priced({ outputState: "Execute", score: 7 }, { outputState: "Watch", score: 5 }), "s");
+    expect(rows.map((r) => r.scoreRule)).toEqual(["current"]);
+  });
+
+  it("records an early row with its own score, the same plan, when the early score calls Execute", () => {
+    const rows = buildShadowSignals(priced({ outputState: "Watch", score: 6 }, { outputState: "Execute", score: 8 }), "s");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ scoreRule: "early", score: 8, entry: 200, stopLoss: 195, tp1: 205 });
+  });
+
+  it("records both when both call Execute, and nothing without a reading", () => {
+    expect(buildShadowSignals(priced({ outputState: "Execute", score: 7 }, { outputState: "Execute", score: 7 }), "s").map((r) => r.scoreRule)).toEqual(["current", "early"]);
+    expect(buildShadowSignals(priced({ outputState: "Watch", score: 6 }), "s")).toEqual([]);
   });
 });

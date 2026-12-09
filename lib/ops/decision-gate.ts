@@ -104,6 +104,8 @@ export async function buildDecisionGateReport(service: SupabaseClient, now: Date
   const { data: shadowRows } = await service
     .from("shadow_signals")
     .select("r_multiple")
+    // The live score only (migration 0167 adds the early-entry shadow rows).
+    .eq("score_rule", "current")
     .not("outcome", "is", null)
     .gte("evaluated_at", since90)
     .limit(20_000);

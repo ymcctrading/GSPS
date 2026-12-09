@@ -493,6 +493,13 @@ export interface ScanResult {
    * symbol as unscannable.
    */
   errorCode?: "rate_limited" | "unauthorized" | "not_found" | "upstream" | "unknown";
+  /**
+   * Server only, never sent (`redactScanResult`): the same setup's score and
+   * verdict with three points read at their early buying point
+   * (`lib/scoring/earlyPoints.ts`), for the forward test's shadow record
+   * (owner, 2026-12-08). Nothing a member sees or any order reads it.
+   */
+  shadowEarly?: { score: number; outputState: ScanResult["decision"]["outputState"] };
 }
 
 /**
@@ -538,7 +545,7 @@ type ScanSignals = NonNullable<ScanResult["signals"]>;
  * and the chart levels and context come as plain names and sentences.
  * Client components read this type, never `ScanResult`.
  */
-export type PublicScanResult = Omit<ScanResult, "gann" | "signals"> & {
+export type PublicScanResult = Omit<ScanResult, "gann" | "signals" | "shadowEarly"> & {
   chartLevels: ChartLevels;
   signals?: Omit<ScanSignals, "gannConfluence" | "saraConfluence"> & { context: PublicContext };
 };

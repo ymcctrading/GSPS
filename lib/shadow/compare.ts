@@ -166,6 +166,8 @@ export async function evaluateShadowDrift(
     // One version at a time: a sample that mixes strategy versions measures
     // no rule production runs.
     .eq("strategy_version", STRATEGY_VERSION)
+    // The live score only: the early-entry shadow rows (migration 0167) are their own record.
+    .eq("score_rule", "current")
     .in("outcome", [...SHADOW_TRADE_OUTCOMES])
     .gte("scanned_at", since);
 

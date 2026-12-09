@@ -65,6 +65,7 @@ describe("compareToBacktest", () => {
 
 describe("evaluateShadowDrift", () => {
   /** `recentAlerts` seeds the cooldown-check read; `inserted` collects any new `shadow_drift_alerts` row. */
+  const shadowFilters: [string, string][] = [];
   function makeSupabase(rows: { outcome: string; r_multiple: number }[], recentAlerts: unknown[] = []) {
     const inserted: unknown[] = [];
     const client = {
@@ -72,10 +73,15 @@ describe("evaluateShadowDrift", () => {
         if (table === "shadow_signals") {
           return {
             select: () => ({
-              eq: () => ({
-                in: () => ({
-                  gte: () => Promise.resolve({ data: rows, error: null }),
-                }),
+              eq: (c1: string, v1: string) => ({
+                eq: (c2: string, v2: string) => {
+                  shadowFilters.push([c1, v1], [c2, v2]);
+                  return {
+                    in: () => ({
+                      gte: () => Promise.resolve({ data: rows, error: null }),
+                    }),
+                  };
+                },
               }),
             }),
           };
@@ -110,6 +116,8 @@ describe("evaluateShadowDrift", () => {
     const alert = await evaluateShadowDrift(client, BASELINE, 60, new Date("2026-09-01T00:00:00Z"));
     expect(alert).not.toBeNull();
     expect(alert!.shadow.trades).toBe(MIN_SHADOW_SAMPLES);
+    // The live score only: the early-entry shadow rows never feed the drift alert.
+    expect(shadowFilters).toContainEqual(["score_rule", "current"]);
   });
 
   it("withholds, without reading, when the baseline was measured on another strategy version", async () => {
@@ -125,8 +133,10 @@ describe("evaluateShadowDrift", () => {
       from: () => ({
         select: () => ({
           eq: () => ({
-            in: () => ({
-              gte: () => Promise.resolve({ data: null, error: { message: "boom" } }),
+            eq: () => ({
+              in: () => ({
+                gte: () => Promise.resolve({ data: null, error: { message: "boom" } }),
+              }),
             }),
           }),
         }),
