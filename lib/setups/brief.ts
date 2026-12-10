@@ -161,7 +161,7 @@ export interface BriefInput {
   daily: Bar[];
   tests: MultipleTopsReading | null;
   campaign: Pick<CampaignLedger, "trend" | "legs" | "greatestCounterMove" | "currentCounterMove" | "spaceOverbalanced"> | null;
-  setAside: { direction: "bullish" | "bearish"; inDoubt?: boolean } | null;
+  setAside: { direction: "bullish" | "bearish"; inDoubt?: boolean; setupKind?: "reversion" | "continuation" } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -452,6 +452,18 @@ function setAsidePoint(setAside: BriefInput["setAside"]): Point | null {
       text: {
         plain: `No chart shows a clear trend, and a ${favors} point also lined up.`,
         full: `No trend on the monthly, weekly or daily chart, and a ${favors} entry armed beside this one: the market has not yet shown which way it is going.`,
+      },
+    };
+  }
+  // Since 2026-12-10 a buy that stands is the setup whatever the trend
+  // (`EntryAlignment.buyWhenBoth`), so the sale set aside can be the one with the trend.
+  if (setAside.setupKind === "continuation") {
+    return {
+      favors,
+      rule: "setAside",
+      text: {
+        plain: `A ${favors} point with the trend also lined up, but this buy at its level comes first.`,
+        full: `A ${favors} entry with the trend also armed and was set aside: when both sides have an entry, the buy at its level is the setup.`,
       },
     };
   }

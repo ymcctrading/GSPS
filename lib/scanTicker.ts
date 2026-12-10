@@ -47,7 +47,7 @@ import { readMultipleTops } from "@/lib/gann/multipleTops";
 import { buildSetupBrief } from "@/lib/setups/brief";
 import { tierOfDecision } from "@/lib/setups/resting";
 import { computeBoilingPoint } from "@/lib/gann/boilingPoint";
-import { armSessionEntries, chooseSessionEntry, entryChart, gannEntryOf, isWithGannTrend, MIN_DAILY_BARS_FOR_SCAN, preferredEntryDirection, rankArmedPatterns, twoSidedDoubt } from "@/lib/scan/entrySelection";
+import { armSessionEntries, chooseSessionEntry, ENTRY_ALIGNMENT, entryChart, gannEntryOf, isWithGannTrend, MIN_DAILY_BARS_FOR_SCAN, preferredEntryDirection, rankArmedPatterns, twoSidedDoubt } from "@/lib/scan/entrySelection";
 import type { GannEntryTrigger } from "@/lib/gann/entryTrigger";
 import { computeTradeLevels, gannEntrySource, gannTargetPool, type EntrySource } from "@/lib/strat/levels";
 import { isLargeCapStock } from "@/lib/strat/large-cap";
@@ -340,7 +340,10 @@ export async function scanTicker(
     // Both sides armed with no trend on any chart (`twoSidedDoubt`): held to
     // Watch below (`applyTwoSidedDoubtHold`), on every path that prices a plan.
     let inDoubt = false;
-    if (preference) {
+    // When both sides' buying points stand, the buy is the setup on every
+    // path (`EntryAlignment.buyWhenBoth`), the asked-for sale included.
+    const buyStands = ENTRY_ALIGNMENT.buyWhenBoth === true && preference?.direction === "bearish" && entryOf("bullish") !== null && entryDaily.length > 0;
+    if (preference && !buyStands) {
       gannTrigger = entryOf(preference.direction);
       // The other side's buying point, when it armed too, is set aside here
       // as it is with no direction asked for, so the list row from the

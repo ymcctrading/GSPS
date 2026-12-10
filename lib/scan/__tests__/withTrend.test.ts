@@ -103,16 +103,49 @@ describe("a session in doubt: no trend on any chart, both sides armed", () => {
     expect(twoSidedDoubt(none, () => null)).toBe(false);
   });
 
-  it("still shows the nearer side, flags the doubt and records the other side", () => {
+  it("shows the buy, flags the doubt and records the sale (2026-12-10; the nearer side before)", () => {
     const chosen = chooseSessionEntry(none, both, 49.8);
-    expect(chosen?.trigger.direction).toBe("bearish");
+    expect(chosen?.trigger.direction).toBe("bullish");
     expect(chosen?.inDoubt).toBe(true);
-    expect(chosen?.setAside).toEqual({ setupKind: "reversion", direction: "bullish", inDoubt: true });
+    expect(chosen?.setAside).toEqual({ setupKind: "reversion", direction: "bearish", inDoubt: true });
+    const nearer = chooseSessionEntry(none, both, 49.8, { buyWhenBoth: false });
+    expect(nearer?.trigger.direction).toBe("bearish");
+    expect(nearer?.inDoubt).toBe(true);
+    expect(nearer?.setAside).toEqual({ setupKind: "reversion", direction: "bullish", inDoubt: true });
   });
 
   it("is not in doubt when a trend picks the side", () => {
     const chosen = chooseSessionEntry(up, both, 49.8);
     expect(chosen?.inDoubt).toBe(false);
     expect(chosen?.setAside).toEqual({ setupKind: "reversion", direction: "bearish" });
+  });
+});
+
+// 2026-12-10, the two-sided reading (the MSTR case): each side's buying point
+// stands on its own, and when both stand the buy is the setup.
+describe("buyWhenBoth", () => {
+  const down = [trend("1Month", "bearish"), trend("1Week", "bearish"), trend("1Day", "sideways")];
+  const none = [trend("1Month", "sideways"), trend("1Week", "sideways"), trend("1Day", "sideways")];
+  const both = (d: "bullish" | "bearish") => (d === "bullish" ? fake("bullish", 104) : fake("bearish", 97));
+  const on = { buyWhenBoth: true };
+
+  it("shows the buy when both armed against a down trend, and sets the with-trend sale aside", () => {
+    expect(chooseSessionEntry(down, both, 98, { buyWhenBoth: false })?.trigger.direction).toBe("bearish");
+    const chosen = chooseSessionEntry(down, both, 98, on);
+    expect(chosen?.trigger.direction).toBe("bullish");
+    expect(chosen?.setupKind).toBe("reversion");
+    expect(chosen?.setAside).toEqual({ setupKind: "continuation", direction: "bearish" });
+    expect(chosen?.inDoubt).toBe(false);
+  });
+
+  it("shows the buy with no trend however near the sale, and is in doubt", () => {
+    const chosen = chooseSessionEntry(none, both, 97.5, on);
+    expect(chosen?.trigger.direction).toBe("bullish");
+    expect(chosen?.inDoubt).toBe(twoSidedDoubt(none, both));
+  });
+
+  it("still shows the sale when the buy has no buying point", () => {
+    const sellOnly = (d: "bullish" | "bearish") => (d === "bearish" ? fake("bearish", 97) : null);
+    expect(chooseSessionEntry(down, sellOnly, 98, on)?.trigger.direction).toBe("bearish");
   });
 });

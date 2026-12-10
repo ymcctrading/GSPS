@@ -83,8 +83,8 @@ export interface SetupCardModel {
   resting: RestingRead | null;
   /**
    * Set when a buying point on the other side also armed and was set aside
-   * because it runs against the trend (never-failing rule 5, ref: SRC-007
-   * pp. 43-45; `chooseSessionEntry`). Null otherwise.
+   * (`chooseSessionEntry`): against the trend, or, since 2026-12-10, a sale
+   * with the trend when the buy stands (`EntryAlignment.buyWhenBoth`). Null otherwise.
    */
   setAsideNote: string | null;
   /**
@@ -274,6 +274,11 @@ export function setAsideNoteOf(entry: DailySetupInput["setAsideEntry"]): string 
   // side is not the market's choice, so the card says the other one stands too.
   if (entry.inDoubt) {
     return `A ${side} point also stands, and no chart shows a trend, so the market has not picked a side yet. Wait for a definite trend.`;
+  }
+  // Since 2026-12-10 a buy that stands is the setup whatever the trend
+  // (`EntryAlignment.buyWhenBoth`): the sale set aside is then the with-trend one.
+  if (entry.setupKind === "continuation") {
+    return `A ${side} point with the trend also armed and was set aside: the buy at its level comes first.`;
   }
   return `A ${side} point against the trend also armed and was set aside: the trade goes with the trend.`;
 }

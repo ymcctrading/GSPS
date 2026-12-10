@@ -239,6 +239,10 @@ describe("the set-aside note", () => {
 
   it("keeps the against-the-trend note otherwise", () => {
     expect(setAsideNoteOf({ setupKind: "reversion", direction: "bearish" })).toContain("against the trend");
+    // 2026-12-10: the buy stands, so the sale set aside is the with-trend one.
+    const withTrend = setAsideNoteOf({ setupKind: "continuation", direction: "bearish" });
+    expect(withTrend).toContain("with the trend");
+    expect(withTrend).not.toContain("against the trend");
     expect(setAsideNoteOf(null)).toBeNull();
   });
 });

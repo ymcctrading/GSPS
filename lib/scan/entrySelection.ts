@@ -151,6 +151,16 @@ export interface EntryAlignment {
    */
   levelHold?: boolean | "buys";
   olderLevelGoverns?: boolean;
+  /**
+   * Each side's buying point stands on its own, and when both stand the buy
+   * is the setup: the trend no longer sets a buy at its level aside (owner,
+   * 2026-12-09, the MSTR case; ref: SRC-007 pp. 39-40 Rule 1, "it is always a
+   * buying point"; ref: SRC-004 p. 48, the level that holds is the trend
+   * turning). Measured 2026-12-10 on the six-year replay: when both sides
+   * armed, the with-trend sells production took lost in all six years and the
+   * buys it set aside earned in five and broke even in the sixth.
+   */
+  buyWhenBoth?: boolean;
 }
 
 /**
@@ -163,8 +173,15 @@ export interface EntryAlignment {
  * Sells gained nothing per trade, so they stay off. Execute buys read
  * −0.072R against −0.055R in that run, reported weekly. Polarity and
  * `olderLevelGoverns` measured worse and stay off.
+ *
+ * `buyWhenBoth` live since 2026-12-10 (owner, 2026-12-09: the MSTR case,
+ * "for Gann to score both a sell and buy and default to sell, when more
+ * support for buying was present, is a flaw"). Six-year replay, 826 large
+ * caps, production cell: buys +1,806R against +1,028R (+0.044 against +0.030R
+ * a trade), better in every year 2021-2026; the with-trend sells it no longer
+ * shows lost in every year. Execute buys unchanged (608 against 603 trades).
  */
-export const ENTRY_ALIGNMENT: Readonly<EntryAlignment> = Object.freeze({ polarity: false, olderLevelGoverns: false, levelHold: false });
+export const ENTRY_ALIGNMENT: Readonly<EntryAlignment> = Object.freeze({ polarity: false, olderLevelGoverns: false, levelHold: false, buyWhenBoth: true });
 
 /**
  * The trends a surface can read from the bars it holds: the monthly chart when
@@ -259,6 +276,21 @@ export function chooseSessionEntry(
   /** Both sides armed with no trend on any chart (`twoSidedDoubt`). */
   inDoubt: boolean;
 } | null {
+  if (alignment.buyWhenBoth) {
+    const buy = entryOf("bullish");
+    if (buy) {
+      const sell = entryOf("bearish");
+      const inDoubt = twoSidedDoubt(trends, entryOf);
+      return {
+        setupKind: isWithGannTrend(trends, "bullish") ? "continuation" : "reversion",
+        trigger: buy,
+        setAside: sell
+          ? { setupKind: isWithGannTrend(trends, "bearish") ? "continuation" : "reversion", direction: "bearish", ...(inDoubt ? { inDoubt: true } : {}) }
+          : null,
+        inDoubt,
+      };
+    }
+  }
   const armed = armSessionEntries(trends, entryOf, price);
   const chosen = alignment.olderLevelGoverns ? preferOlderLevel(armed) : preferWithTrend(armed);
   if (!chosen) return null;

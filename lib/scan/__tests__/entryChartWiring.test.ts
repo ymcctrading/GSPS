@@ -136,7 +136,10 @@ describe("the window each surface reads", () => {
         expect(r.setupKind).toBe(expected?.setupKind ?? "reversion");
         sides.add(r.direction);
       }
-      expect(sides.size).toBeGreaterThan(1);
+      // Since 2026-12-10 a buy that stands is the setup whatever the trend
+      // (`EntryAlignment.buyWhenBoth`), so these charts all show a buy; the
+      // rule above is still the chooser's on every one.
+      expect(sides.has("bullish")).toBe(true);
     }, 60_000);
   });
 });

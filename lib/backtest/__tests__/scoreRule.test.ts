@@ -48,7 +48,59 @@ describe("replay scoreRule", () => {
     }
   }, 60_000);
 
+  it("level rescores the same trades and leaves four points as they were", () => {
+    const live = replay("TEST", daily, opts).trades.filter((t) => !t.derived);
+    const level = replay("TEST", daily, { ...opts, scoreRule: "level" }).trades.filter((t) => !t.derived);
+    expect(level.map(key)).toEqual(live.map(key));
+    for (let i = 0; i < live.length; i++) {
+      for (const k of ["marketCycle", "relativeStrength", "activity", "definiteIndication"]) expect(level[i].criteria?.[k]).toBe(live[i].criteria?.[k]);
+    }
+  }, 60_000);
+
   it("refuses an unknown rule", () => {
     expect(() => replay("TEST", daily, { ...opts, scoreRule: "late" as never })).toThrow(/scoreRule/);
+  });
+});
+
+// 2026-12-10, the two-sided reading: both sides read by the same nine points.
+describe("replay sideRule", () => {
+  const daily = walk(7, 300, 40);
+  const opts = { targetR: 2, dailyBars: daily, usePlanLevels: true, entryRule: "reaction", exitRule: "structure", maxBarsHeld: 10, warmupBars: 60 } as const;
+  const key = (t: { openedAt: string; direction: string; entry: number }) => `${t.openedAt}|${t.direction}|${t.entry}`;
+  const lead = (t: { direction: string; sideCase?: Record<"bullish" | "bearish", { score: number }> }) =>
+    t.sideCase!.bullish.score - t.sideCase!.bearish.score;
+
+  it("the trend rule is production's and records no cases", () => {
+    const a = replay("TEST", daily, opts).trades;
+    const b = replay("TEST", daily, { ...opts, sideRule: "trend" }).trades;
+    expect(b.map(key)).toEqual(a.map(key));
+    expect(a.every((t) => t.sideCase === undefined)).toBe(true);
+  }, 60_000);
+
+  it("both records both sides' cases on every scored trade, each out of nine", () => {
+    const both = replay("TEST", daily, { ...opts, sideRule: "both" }).trades.filter((t) => !t.derived);
+    expect(both.length).toBeGreaterThan(0);
+    for (const t of both) {
+      for (const side of ["bullish", "bearish"] as const) {
+        const c = t.sideCase![side];
+        for (const v of [c.score, c.early, c.level]) {
+          expect(v).toBeGreaterThanOrEqual(0);
+          expect(v).toBeLessThanOrEqual(9);
+        }
+        expect(c.pillars).toMatch(/^[01]{9}$/);
+      }
+      expect(t.sideCase![t.direction].armed).toBe(true);
+    }
+  }, 60_000);
+
+  it("evidence trades only the side whose case leads by the margin", () => {
+    const ev = replay("TEST", daily, { ...opts, sideRule: "evidence", evidenceMargin: 2 }).trades.filter((t) => !t.derived);
+    for (const t of ev) expect(t.direction === "bullish" ? lead(t) : -lead(t)).toBeGreaterThanOrEqual(2);
+    const wide = replay("TEST", daily, { ...opts, sideRule: "evidence", evidenceMargin: 9 }).trades.filter((t) => !t.derived);
+    expect(wide).toEqual([]);
+  }, 60_000);
+
+  it("refuses an unknown rule", () => {
+    expect(() => replay("TEST", daily, { ...opts, sideRule: "louder" as never })).toThrow(/sideRule/);
   });
 });

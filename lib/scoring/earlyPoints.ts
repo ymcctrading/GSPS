@@ -59,4 +59,29 @@ export function earlyPointOverrides(r: EarlyPointReadings): EarlyPointOverrides 
   };
 }
 
+/**
+ * Two more points read at the buying point (replay study only, 2026-12-10,
+ * `ReplayOptions.scoreRule` "level"): the time and the volume of the swing
+ * against the trade (`lib/gann/counterSwing.ts`), instead of the time square
+ * and the climax or base of a move already made.
+ *
+ *   timeFactors         the reaction (the rally, for a sale) has run 2-3 weeks
+ *                       and held 2-3 days (ref: SRC-004 Rules 3 and 4, pp. 46-47)
+ *   volumeAccumulation  volume dried up on that swing (ref: SRC-004 Ch. VI
+ *                       pp. 39-40, Rule 7 p. 48)
+ */
+export interface LevelPointReadings {
+  reactionTimed?: boolean;
+  reactionVolumeDrying?: boolean;
+}
+
+export function levelPointOverrides(r: LevelPointReadings): EarlyPointOverrides {
+  return {
+    timeFactors: r.reactionTimed === true,
+    volumeAccumulation: r.reactionVolumeDrying === true,
+  };
+}
+
+export const LEVEL_POINT_NOTE = "Read on the swing against the trade (replay study).";
+
 export const EARLY_POINT_NOTE = "Read at its early buying point (replay study).";

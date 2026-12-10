@@ -10,7 +10,7 @@
  * stopgap.
  */
 
-import { EARLY_POINT_NOTE, earlyPointOverrides, type EarlyPointReadings } from "@/lib/scoring/earlyPoints";
+import { EARLY_POINT_NOTE, LEVEL_POINT_NOTE, earlyPointOverrides, levelPointOverrides, type EarlyPointReadings, type LevelPointReadings } from "@/lib/scoring/earlyPoints";
 import { shortAgainstMainTrend } from "@/lib/gann/mainTrend";
 import type { BreakawayReading } from "@/lib/gann/breakaway";
 import { CULMINATION_SECTION, type CampaignLedger, type MonthlyBreakWarning } from "@/lib/gann/campaignLedger";
@@ -229,6 +229,8 @@ export interface ScoreInputs {
    * The swing-chart reading is this function's own. Never set live.
    */
   earlyPoints?: Omit<EarlyPointReadings, "swingChartTrend">;
+  /** Replay study only (`levelPointOverrides`): time and volume read on the swing against the trade. Never set live. */
+  levelPoints?: LevelPointReadings;
   /**
    * The readings the nine pillars need beyond the checks above
    * (`lib/scoring/pillars.ts#readPillarFacts`), built the same way on the live
@@ -677,6 +679,16 @@ export function computeScore(inputs: ScoreInputs): ScanDecision {
       if (b.pillar !== undefined && early !== undefined) {
         b.passed = early;
         b.note = `${b.note} ${EARLY_POINT_NOTE}`;
+      }
+    }
+  }
+  if (inputs.levelPoints) {
+    const overrides = levelPointOverrides(inputs.levelPoints);
+    for (const b of breakdown) {
+      const level = b.key ? overrides[b.key as CriterionKey] : undefined;
+      if (b.pillar !== undefined && level !== undefined) {
+        b.passed = level;
+        b.note = `${b.note} ${LEVEL_POINT_NOTE}`;
       }
     }
   }
