@@ -60,6 +60,17 @@ history and rationale.
    (objective, done, decisions with sources, open items, branch and PRs,
    next step, what waits on the owner) and continues in a fresh thread that
    starts from it. Re-check its facts at the source before relying on them.
+9. **Usage rules (owner, 2026-12-09).** Every tool call re-reads the whole
+   context, so: hand off (as in 8) at 150K tokens or one day, whichever is
+   first; batch independent tool calls in one message; never read a file over
+   ~50 KB whole; read another session with `get_session` before `list_events`
+   (always with `kinds` and a small `limit`); bind scheduled tasks to a small
+   dedicated session. The full Foundations check opens briefs, plans, result
+   reports and direction answers; routine replies and scheduled runs carry one
+   line. A waiting thread ends its turn unless the coordinator hands it a
+   queued item. Routine, scheduled and coordinator work runs on Sonnet;
+   research, trading logic and code review on Opus. Measurements:
+   `/mnt/project-files/claude-usage/cache-reads-2026-12-09.md`.
 
 ## Product Roadmap
 
