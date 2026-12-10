@@ -26,6 +26,10 @@ vi.mock("@/lib/automation/stop-out", async (importOriginal) => ({
 
 import { closeSimPlanForSymbol, manageSimulatedExits, trimSimPlansForSymbol } from "@/lib/trade/exit-manager-sim";
 import { handleAutomatedStopOut } from "@/lib/automation/stop-out";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 /** The AMD position from the report: long 3 at 476.08, stop moved up by hand to 618. */
 function amdPlan(overrides: Record<string, unknown> = {}) {
@@ -622,5 +626,18 @@ describe("trimSimPlansForSymbol — part of a managed position sold by hand", ()
     expect(r.trimmed).toBe(3);
     expect(updates[0]).toMatchObject({ master_qty: 0, scale_out_qty: 0, qty: 0 });
     expect(updates[1]).toMatchObject({ runner_qty: 1, qty: 7 });
+  });
+});
+
+describe("paper exits keep live's hours (owner, 2026-12-10)", () => {
+  it("doesn't act on a stop while the market is closed", async () => {
+    vi.setSystemTime(new Date("2026-12-09T01:00:00Z")); // 8:00 PM ET
+    quotePrice.mockReset().mockResolvedValue(1);
+    executeFill.mockReset();
+    const { client } = stubSupabase(amdPlan({}));
+    const run = await manageSimulatedExits(client, "user-1");
+    expect(run.closed).toBe(0);
+    expect(quotePrice).not.toHaveBeenCalled();
+    expect(executeFill).not.toHaveBeenCalled();
   });
 });

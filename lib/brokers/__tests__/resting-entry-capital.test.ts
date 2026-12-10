@@ -21,6 +21,10 @@ vi.mock("@/lib/risk/profitPeak", async (importOriginal) => ({
 vi.mock("@/lib/notifications/resend-handler", () => ({ sendOrderInvalidatedEmail: vi.fn() }));
 
 import { evaluateAllRestingOrders, evaluateRestingOrders } from "@/lib/brokers/simulator";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 type Row = Record<string, unknown>;
 

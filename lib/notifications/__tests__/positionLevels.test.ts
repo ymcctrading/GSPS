@@ -18,6 +18,10 @@ vi.mock("@/lib/notifications/web-push", () => ({
 
 import { runPositionLevelCheck, toOpenTrade } from "@/lib/notifications/positionLevelsRun";
 import type { MarketDataProvider } from "@/lib/data/provider";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 const at = "2026-12-08T15:00:00.000Z";
 const long: OpenTrade = { id: "t1", userId: "u1", symbol: "AAA", side: "long", entry: 100, stop: 95, stopMoved: false, tp1: 110, tp2: 120, mtp: 130 };

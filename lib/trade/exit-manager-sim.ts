@@ -24,6 +24,7 @@
  */
 
 import { executeFill, quotePrice, assetClassOf } from "@/lib/brokers/simulator";
+import { equitySession } from "@/lib/market/session";
 import { insertTradeLog } from "@/lib/portfolio/trade-log-insert";
 import {
   extendHighWater,
@@ -252,6 +253,9 @@ async function advance(
   /** When the switch was turned on (ISO): prices before it never act. */
   protectProfitsSince: string | null = null,
 ): Promise<void> {
+  // Paper keeps live's hours (owner, 2026-12-10): a stop or target at the
+  // broker acts only in the regular session, so a paper one does too.
+  if (assetClassOf(plan.symbol) !== "crypto" && equitySession() !== "regular") return;
   const price = await quotePrice(plan.symbol, assetClassOf(plan.symbol));
   if (price == null) return; // no data this pass; try again next poll
 

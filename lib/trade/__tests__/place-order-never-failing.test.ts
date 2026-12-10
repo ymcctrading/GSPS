@@ -53,6 +53,10 @@ vi.mock("@/lib/risk/position-limits", async () => {
 });
 
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
+import { pinRegularSession, REGULAR_SESSION_NOW } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 function rowsOf(rows: unknown[]) {
   const q: Record<string, unknown> = {};
@@ -264,7 +268,8 @@ describe("rule 1 on a bought option: the premium is the risk (review finding F-0
 });
 
 describe("the tier's option term on placement (optionsPlanMode)", () => {
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  // The clock is pinned in the regular session (pinRegularSession above).
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(REGULAR_SESSION_NOW);
   const occ = (ymd: string) => `AAPL${ymd.slice(2, 4)}${ymd.slice(5, 7)}${ymd.slice(8, 10)}C00200000`;
   const addDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
   const order = (expiration: string, extra: Partial<OrderInput> = {}): OrderInput => ({
@@ -322,5 +327,75 @@ describe("the tier's option term on placement (optionsPlanMode)", () => {
     tier.owner = true;
     const { supabase } = stubSupabase();
     expect((await placeSimulatedOrder(supabase, "u1", order(today))).status).toBe(200);
+  });
+});
+
+describe("paper keeps live's hours (owner, 2026-12-10)", () => {
+  const closedAt = (iso: string) => vi.setSystemTime(new Date(iso));
+  const advised: OrderInput = {
+    ...now,
+    qty: 10,
+    entryMode: "advised",
+    referencePrice: undefined,
+    limitPrice: 100,
+    entryStop: 95,
+    attachLevels: { stopLoss: 95, takeProfit: 120 },
+  };
+
+  it("refuses a market order after the close, and places nothing", async () => {
+    closedAt("2026-12-09T01:00:00Z"); // 8:00 PM ET
+    const { supabase, ordersInsert } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", { ...now, qty: 10 });
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: "market_closed" });
+    expect(ordersInsert).not.toHaveBeenCalled();
+  });
+
+  it("rests a limit placed on a weekend until the open, never filling it at the last price", async () => {
+    closedAt("2026-12-12T17:00:00Z"); // Saturday noon ET
+    quotePrice.mockResolvedValue(99);
+    isTriggered.mockReturnValue(true);
+    const { supabase, ordersInsert } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", { ...advised, entryStop: undefined });
+    expect(r.status).toBe(200);
+    const row = ordersInsert.mock.calls[0][0] as Record<string, unknown>;
+    expect(row.status).toBe("new");
+    expect(executeFill).not.toHaveBeenCalled();
+  });
+
+  it("keeps a confirmed entry's limit outside the session instead of going at the market", async () => {
+    closedAt("2026-12-09T12:00:00Z"); // 7:00 AM ET, premarket
+    const { supabase, ordersInsert } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", advised);
+    expect(r.status).toBe(200);
+    const row = ordersInsert.mock.calls[0][0] as Record<string, unknown>;
+    expect(row.status).toBe("new");
+    expect(row.limit_price).toBe(100);
+  });
+
+  it("refuses an option outside the regular session", async () => {
+    closedAt("2026-12-09T22:00:00Z"); // 5:00 PM ET
+    const { supabase } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", {
+      ...now,
+      symbol: "AAPL261218C00200000",
+      assetClass: "option",
+      qty: 1,
+      limitPrice: 2,
+      attachLevels: undefined,
+    });
+    expect(r.body).toMatchObject({ code: expect.stringMatching(/^market_closed|option_/) });
+    expect(r.status).not.toBe(200);
+  });
+
+  it("fills a person's extended-hours limit in the premarket", async () => {
+    closedAt("2026-12-09T13:00:00Z"); // 8:00 AM ET
+    quotePrice.mockResolvedValue(99.5);
+    isTriggered.mockReturnValue(true);
+    const { supabase, ordersInsert } = stubSupabase();
+    const r = await placeSimulatedOrder(supabase, "u1", { ...advised, entryStop: undefined, extendedHours: true });
+    expect(r.status).toBe(200);
+    const row = ordersInsert.mock.calls[0][0] as Record<string, unknown>;
+    expect(row.status).toBe("filled");
   });
 });

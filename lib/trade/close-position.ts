@@ -14,6 +14,7 @@
  * lib/trade/kill-switch.ts).
  */
 
+import { regularSessionOpen } from "@/lib/trade/extended-hours";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { closePositionSim, getOpenPosition, hasWorkingPlan, listOpenPositions } from "@/lib/brokers/simulator";
 import { isCryptoSymbol } from "@/lib/data/alpaca";
@@ -40,7 +41,7 @@ export interface ClosedPosition {
 export interface CloseRefused {
   ok: false;
   error: string;
-  code: "managed_partial_close";
+  code: "managed_partial_close" | "market_closed";
 }
 
 /** True when every working plan on the symbol can give up part of its shares (no merged lots). */
@@ -69,6 +70,15 @@ export async function closePaperPosition(
   qty?: number,
 ): Promise<ClosedPosition | CloseRefused> {
   const ticker = symbol.toUpperCase();
+  // Paper keeps live's hours (owner, 2026-12-10): nothing sells while the
+  // market is closed; a coin trades around the clock.
+  if (!regularSessionOpen(ticker)) {
+    return {
+      ok: false,
+      error: `The market is closed (regular hours are 9:30 AM to 4:00 PM ET), so ${ticker} can't be sold now. Close it after the open. Nothing was sold.`,
+      code: "market_closed",
+    };
+  }
   const startedAt = Date.now();
   const before = await getOpenPosition(supabase, userId, ticker);
   if (!before) return { ok: true, alreadyFlat: true };

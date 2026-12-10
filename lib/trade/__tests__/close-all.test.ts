@@ -20,6 +20,10 @@ vi.mock("@/lib/learning/record", () => ({ recordOrderExecution: vi.fn(), brokerS
 vi.mock("@/lib/portfolio/trade-log-insert", () => ({ insertTradeLog: vi.fn(async () => ({ error: null })) }));
 
 import { closeAllPaperPositions, closePaperPosition } from "@/lib/trade/close-position";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 /** A client whose working-plan read returns `rows` (the lots of each plan). */
 function clientWithPlans(rows: { lots: unknown }[] | null): SupabaseClient {
@@ -77,5 +81,15 @@ describe("closing part of a paper position", () => {
     expect((await closePaperPosition(supabase, "u1", "AAPL")).ok).toBe(true);
     expect(closePositionSim).toHaveBeenCalledTimes(2);
     expect(trimSimPlansForSymbol).not.toHaveBeenCalled();
+  });
+});
+
+describe("closing a paper position keeps live's hours (owner, 2026-12-10)", () => {
+  it("sells nothing while the market is closed", async () => {
+    vi.setSystemTime(new Date("2026-12-09T02:00:00Z")); // 9:00 PM ET
+    closePositionSim.mockClear();
+    const r = await closePaperPosition(supabase, "u1", "AAPL");
+    expect(r).toMatchObject({ ok: false, code: "market_closed" });
+    expect(closePositionSim).not.toHaveBeenCalled();
   });
 });

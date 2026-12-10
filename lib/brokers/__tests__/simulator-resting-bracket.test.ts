@@ -15,6 +15,10 @@ vi.mock("@/lib/trade/resting-entry-guard", async (importOriginal) => ({
 vi.mock("@/lib/notifications/resend-handler", () => ({ sendOrderInvalidatedEmail: vi.fn(async () => undefined) }));
 
 import { evaluateRestingOrders } from "@/lib/brokers/simulator";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 function stub(order: Record<string, unknown>) {
   const orderUpdates: Record<string, unknown>[] = [];
@@ -82,5 +86,16 @@ describe("a resting bracket that fills (R-011)", () => {
     const r = await evaluateRestingOrders(client, "u1");
     expect(r.filled).toBe(1);
     expect(planInserts).toHaveLength(0);
+  });
+});
+
+describe("a resting order keeps live's hours (owner, 2026-12-10)", () => {
+  it("doesn't fill while the market is closed, even when the price has reached it", async () => {
+    vi.setSystemTime(new Date("2026-12-12T17:00:00Z")); // Saturday
+    price.mockResolvedValue(99.5);
+    const { client, rpcs } = stub(bracket);
+    const r = await evaluateRestingOrders(client, "u1");
+    expect(r.filled).toBe(0);
+    expect(rpcs.some((c) => c.fn === "execute_paper_fill")).toBe(false);
   });
 });
