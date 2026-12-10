@@ -10,7 +10,7 @@
  * stopgap.
  */
 
-import { EARLY_POINT_NOTE, earlyPointOverrides, type EarlyPointReadings } from "@/lib/scoring/earlyPoints";
+import { EARLY_POINT_NOTE, LEVEL_POINT_NOTE, earlyPointOverrides, levelPointOverrides, type EarlyPointReadings, type LevelPointReadings } from "@/lib/scoring/earlyPoints";
 import { shortAgainstMainTrend } from "@/lib/gann/mainTrend";
 import type { BreakawayReading } from "@/lib/gann/breakaway";
 import { CULMINATION_SECTION, type CampaignLedger, type MonthlyBreakWarning } from "@/lib/gann/campaignLedger";
@@ -178,6 +178,8 @@ export interface ScoreInputs {
     held?: boolean;
     level?: number;
     tests?: number;
+    /** `oldLevel` only: an old level of the other kind (`GannEntryTrigger.polarity`). */
+    polarity?: true;
     /** `hold` only: which of Gann's hold rules found the bottom. */
     holdBasis?: "weeks" | "days" | "record" | "rally" | "narrowWeek";
     source?: "swing" | "priorYear" | "allTime";
@@ -227,6 +229,8 @@ export interface ScoreInputs {
    * The swing-chart reading is this function's own. Never set live.
    */
   earlyPoints?: Omit<EarlyPointReadings, "swingChartTrend">;
+  /** Replay study only (`levelPointOverrides`): time and volume read on the swing against the trade. Never set live. */
+  levelPoints?: LevelPointReadings;
   /**
    * The readings the nine pillars need beyond the checks above
    * (`lib/scoring/pillars.ts#readPillarFacts`), built the same way on the live
@@ -581,6 +585,10 @@ export function computeScore(inputs: ScoreInputs): ScanDecision {
       note: patternValid
         ? gannTrigger!.kind === "hold"
           ? heldNote(gannTrigger!)
+          : gannTrigger!.kind === "oldLevel" && gannTrigger!.polarity
+            ? `Trigger armed ${gannTrigger!.direction}: the entry rests at the old ${gannTrigger!.direction === "bullish" ? "top" : "bottom"} at ${(gannTrigger!.level ?? gannTrigger!.triggerPrice).toFixed(2)}, which now acts as ${gannTrigger!.direction === "bullish" ? "support" : "resistance"}, with the stop beyond it.`
+          : gannTrigger!.kind === "oldLevel" && gannTrigger!.source !== undefined && gannTrigger!.source !== "swing"
+            ? `Trigger armed ${gannTrigger!.direction}: the entry rests at an older ${gannTrigger!.direction === "bullish" ? "bottom" : "top"} at ${(gannTrigger!.level ?? gannTrigger!.triggerPrice).toFixed(2)}, with the stop beyond it.`
           : gannTrigger!.kind === "oldLevel"
             ? `Trigger armed ${gannTrigger!.direction}: the entry rests at the old ${gannTrigger!.direction === "bullish" ? "bottom" : "top"} at ${(gannTrigger!.level ?? gannTrigger!.triggerPrice).toFixed(2)}, where a ${(gannTrigger!.tests ?? 1) >= 2 ? "third" : "second"} test makes the ${(gannTrigger!.tests ?? 1) >= 2 ? "triple" : "double"} ${gannTrigger!.direction === "bullish" ? "bottom" : "top"}, with the stop beyond it.`
             : `Trigger armed ${gannTrigger!.direction}: a close at ${gannTrigger!.triggerPrice.toFixed(2)} ${gannTrigger!.regained ? regainedNote(gannTrigger!) : `crosses ${crossedLevelName(gannTrigger!.source, gannTrigger!.direction, gannTrigger!.levelYear)} clearly`}, and the entry then waits for the pullback toward that level.${gannTrigger!.newRecord ? ` That close was a new record ${gannTrigger!.direction === "bullish" ? "high" : "low"} on the chart.` : ""}`
@@ -671,6 +679,16 @@ export function computeScore(inputs: ScoreInputs): ScanDecision {
       if (b.pillar !== undefined && early !== undefined) {
         b.passed = early;
         b.note = `${b.note} ${EARLY_POINT_NOTE}`;
+      }
+    }
+  }
+  if (inputs.levelPoints) {
+    const overrides = levelPointOverrides(inputs.levelPoints);
+    for (const b of breakdown) {
+      const level = b.key ? overrides[b.key as CriterionKey] : undefined;
+      if (b.pillar !== undefined && level !== undefined) {
+        b.passed = level;
+        b.note = `${b.note} ${LEVEL_POINT_NOTE}`;
       }
     }
   }

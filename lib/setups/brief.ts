@@ -152,6 +152,7 @@ export interface BriefInput {
     entrySource?: "priorYear" | "allTime";
     entryLevelYear?: number;
     entryRegained?: true;
+    entryPolarity?: true;
     entryAwaitsCrossing?: true;
     stopBehindOldLevel?: boolean;
   } | null;
@@ -160,7 +161,7 @@ export interface BriefInput {
   daily: Bar[];
   tests: MultipleTopsReading | null;
   campaign: Pick<CampaignLedger, "trend" | "legs" | "greatestCounterMove" | "currentCounterMove" | "spaceOverbalanced"> | null;
-  setAside: { direction: "bullish" | "bearish"; inDoubt?: boolean } | null;
+  setAside: { direction: "bullish" | "bearish"; inDoubt?: boolean; setupKind?: "reversion" | "continuation" } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +455,18 @@ function setAsidePoint(setAside: BriefInput["setAside"]): Point | null {
       },
     };
   }
+  // Since 2026-12-10 a buy that stands is the setup whatever the trend
+  // (`EntryAlignment.buyWhenBoth`), so the sale set aside can be the one with the trend.
+  if (setAside.setupKind === "continuation") {
+    return {
+      favors,
+      rule: "setAside",
+      text: {
+        plain: `A ${favors} point with the trend also lined up, but this buy at its level comes first.`,
+        full: `A ${favors} entry with the trend also armed and was set aside: when both sides have an entry, the buy at its level is the setup.`,
+      },
+    };
+  }
   return {
     favors,
     rule: "setAside",
@@ -516,6 +529,22 @@ function entryReason(input: BriefInput, levels: NonNullable<BriefInput["levels"]
   // The crossed level: an old top crossed (a buy) or bottom broken (a sell);
   // when regained, an old bottom won back (a buy) or top lost (a sell).
   const old = levels.entryRegained ? (buy ? "low" : "high") : buy ? "high" : "low";
+  if (levels.entryKind === "oldLevel" && (levels.entryPolarity || levels.entrySource)) {
+    rules.push("entryOldLevel");
+    // The level is a high when a buy reads an old top (polarity), else a low.
+    const side = (levels.entryPolarity ? buy : !buy) ? "high" : "low";
+    const which =
+      levels.entrySource === "allTime"
+        ? `the record ${side}`
+        : levels.entrySource === "priorYear" && levels.entryLevelYear
+          ? `the ${levels.entryLevelYear} ${side}`
+          : `an old ${side}`;
+    const role = levels.entryPolarity ? `, which now acts as ${buy ? "support" : "resistance"},` : "";
+    return {
+      plain: `${which}, waiting for price to come back to it`,
+      full: `an order resting at ${which}${role} ${buy ? "bought" : "sold"} on the return to it`,
+    };
+  }
   if (levels.entryKind === "oldLevel") {
     rules.push("entryOldLevel");
     return {

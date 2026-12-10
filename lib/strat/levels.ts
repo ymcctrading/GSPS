@@ -392,6 +392,8 @@ export interface EntrySource {
   entryLevelYear?: number;
   /** A crossing that regained an old level after a break (`TradeLevels.entryRegained`). */
   entryRegained?: true;
+  /** An old level of the other kind bought on the return to it (`TradeLevels.entryPolarity`). */
+  entryPolarity?: true;
   /** A crossing not yet made by a daily close 3 points past (`TradeLevels.entryAwaitsCrossing`). */
   entryAwaitsCrossing?: true;
   /** A held bottom's rule (`TradeLevels.holdBasis`). */
@@ -431,7 +433,13 @@ export function gannEntrySource(trigger: GannEntryTrigger): EntrySource {
               ? "narrow week broken down"
             : `single ${long ? "bottom" : "top"}`
         : trigger.kind === "oldLevel"
-          ? `${multiple} ${long ? "bottom" : "top"}`
+          ? trigger.polarity
+            ? long
+              ? "old top as support"
+              : "old bottom as resistance"
+            : trigger.source !== "swing"
+              ? `${trigger.source === "allTime" ? "record" : "previous year's"} ${long ? "bottom" : "top"}`
+              : `${multiple} ${long ? "bottom" : "top"}`
           : trigger.regained
             ? long
               ? "regained old bottom"
@@ -450,8 +458,9 @@ export function gannEntrySource(trigger: GannEntryTrigger): EntrySource {
                 ? "swing-top crossing"
                 : "swing-bottom break",
     entryKind: trigger.kind,
-    ...(trigger.kind === "crossing" && trigger.source !== "swing" ? { entrySource: trigger.source } : {}),
-    ...(trigger.kind === "crossing" && trigger.source === "priorYear" && trigger.levelYear !== undefined ? { entryLevelYear: trigger.levelYear } : {}),
+    ...(trigger.kind !== "hold" && trigger.source !== "swing" ? { entrySource: trigger.source } : {}),
+    ...(trigger.kind !== "hold" && trigger.source === "priorYear" && trigger.levelYear !== undefined ? { entryLevelYear: trigger.levelYear } : {}),
+    ...(trigger.kind === "oldLevel" && trigger.polarity ? { entryPolarity: true as const } : {}),
     ...(trigger.kind === "crossing" && trigger.regained ? { entryRegained: true as const } : {}),
     ...(trigger.kind === "crossing" && !trigger.held ? { entryAwaitsCrossing: true as const } : {}),
     ...(trigger.kind === "hold" && trigger.holdBasis ? { holdBasis: trigger.holdBasis } : {}),
@@ -536,6 +545,7 @@ export function computeTradeLevels(
       ...(pattern.entrySource ? { entrySource: pattern.entrySource } : {}),
       ...(pattern.entryLevelYear !== undefined ? { entryLevelYear: pattern.entryLevelYear } : {}),
       ...(pattern.entryRegained ? { entryRegained: true as const } : {}),
+      ...(pattern.entryPolarity ? { entryPolarity: true as const } : {}),
       ...(pattern.entryAwaitsCrossing ? { entryAwaitsCrossing: true as const } : {}),
       ...(pattern.holdBasis ? { holdBasis: pattern.holdBasis } : {}),
       entry: round(entry),
@@ -684,6 +694,7 @@ export function computeTradeLevels(
     ...(pattern.entrySource ? { entrySource: pattern.entrySource } : {}),
     ...(pattern.entryLevelYear !== undefined ? { entryLevelYear: pattern.entryLevelYear } : {}),
     ...(pattern.entryRegained ? { entryRegained: true as const } : {}),
+    ...(pattern.entryPolarity ? { entryPolarity: true as const } : {}),
     ...(pattern.entryAwaitsCrossing ? { entryAwaitsCrossing: true as const } : {}),
     ...(pattern.holdBasis ? { holdBasis: pattern.holdBasis } : {}),
     entry: round(entry),

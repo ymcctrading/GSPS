@@ -124,6 +124,7 @@ describe("setup brief", () => {
       input,
       { ...input, side: "buy", levels: { ...input.levels!, entry: 46.5, stop: 42.68, tp1: 51.12, tp2: 54.16, mtp: 58.22, entryKind: "oldLevel", entryRegained: undefined } },
       { ...input, levels: { ...input.levels!, entryAwaitsCrossing: true }, setAside: { direction: "bullish", inDoubt: true } },
+      { ...input, side: "buy", setAside: { direction: "bearish", setupKind: "continuation" } },
       { ...input, levels: null },
     ];
     for (const v of variants) {

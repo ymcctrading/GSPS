@@ -230,6 +230,15 @@ export interface GannEntryTrigger {
    * for weeks without a 3-point break (A-ENTRY-10).
    */
   holdBasis?: GannHoldBasis;
+  /**
+   * `oldLevel` only: an old level of the other kind, an old top bought on the
+   * decline back to it (an old bottom sold on the rally up to it), Gann's
+   * polarity (`computeGannPolarityEntry`). That function also offers a
+   * previous campaign's level of the same kind, with `source` saying which.
+   */
+  polarity?: true;
+  /** `computeGannPolarityEntry` only: the swing the current approach to the level began at, so each test is its own buy. */
+  testFrom?: string;
 }
 
 function buffered(price: number, direction: 1 | -1, bufferPct?: number): number {
@@ -426,6 +435,206 @@ export function computeGannOldLevelEntry(
     swingDays,
     source: "swing",
     formedAt: bars[pivot.index].t,
+  };
+}
+
+/**
+ * Gann's polarity buying point: an old top or an old bottom that price has
+ * come back down to from above is a buy, and the mirror is a sell (a rally up
+ * to an old bottom or an old top from below).
+ *
+ * Gann, Tier A: "My rule is that old tops become bottoms and old bottoms
+ * later become tops" (ref: SRC-004 pp.13-14, the Dow at the 1919 top in June
+ * 1931); "Watch bottoms and tops of previous campaigns ... the further back
+ * they are, the more important" (pp.23-24; in bear markets old tops act as
+ * support, p.24); and "BUY at OLD BOTTOMS or OLD TOPS. When a commodity
+ * declines to an OLD BOTTOM or to an OLD TOP, it is always a buying point
+ * with a STOP LOSS ORDER ... it is safe to buy when a commodity reacts to OLD
+ * TOPS the first, second, or third time, but when it declines to the same
+ * level the fourth time, it is dangerous to buy" (ref: SRC-007, Rules to
+ * Determine Buying Levels, Rule 1, pp.39-40). The stop is 3 points the other
+ * side of the level, his safest stop (ref: SRC-004 p.46).
+ *
+ * Before this (2026-12-09), GSPS read an old top only as a line to cross on
+ * the way up or to lose on the way down, and an old bottom only as a double
+ * bottom of the same kind, so a decline back to an old top was never a buy:
+ * MSTR fell to its December 2023 top of 68.62 and the only buy armed was a
+ * crossing of a November swing top at 145.89. Polarity was half built.
+ *
+ * Levels read: the monthly chart's previous years' and record tops and
+ * bottoms (`older`, the further back ones), and the 3-Day Chart's swing tops
+ * for a buy (bottoms for a sell); the same-kind swing level is the double
+ * bottom, `computeGannOldLevelEntry`. A level counts while price stands on
+ * the far side of it and no close has gone 3 points through it since price
+ * last crossed it by 3 points. Tests are the 3-Day Chart's bottoms within 3
+ * points of the level since then: after three, none (Rule 1's fourth time).
+ * Of the levels standing, the nearest under the price (over it for a sell),
+ * since a resting order fills at the first one reached; on two readings of
+ * one level, the older (p.24).
+ *
+ * Engineering choices, labelled: a level is "come back to" only while the
+ * last close stands more than a third of its 3 points past it (the buy is a
+ * resting order the price has to reach, as the double bottom's is); the
+ * order is offered only within 3 times Gann's 5-point risk cap of the price,
+ * so a level years away does not price a plan; `testFrom` dates the swing the
+ * current approach began at, so each test is its own buy.
+ *
+ * Three-question basis: 1. Gann, as cited, Tier A. 2. No periodicity claim;
+ * Dewey's checklist does not apply. 3. Polarity: one level, two roles, and
+ * the role is the side price stands on.
+ */
+export function computeGannPolarityEntry(
+  bars: Bar[],
+  direction: TriggerDirection,
+  older: OlderGannLevel[] = [],
+  swingDays: number = ENTRY_TRIGGER_SWING_DAYS,
+  /**
+   * Read only previous campaigns' levels (the monthly chart's previous years
+   * and record), not the 3-Day Chart's swing tops: "Watch bottoms and tops of
+   * previous campaigns" (ref: SRC-004 pp.23-24).
+   */
+  campaignOnly = false,
+): GannEntryTrigger | null {
+  if (bars.length < 2) return null;
+  const pivots = swingPivots(bars, swingDays);
+  const sign = direction === "bullish" ? 1 : -1;
+  const last = bars[bars.length - 1];
+  const price = last.c;
+  // The swing levels of the opposite kind: a buy reads old tops.
+  const swingKind = direction === "bullish" ? "top" : "bottom";
+  const testKind = direction === "bullish" ? "bottom" : "top";
+  type Level = { price: number; kind: "top" | "bottom"; source: GannLevelSource; formedAt: string; from: number; levelYear?: number };
+  const levels: Level[] = pivots
+    .filter((p) => !campaignOnly && p.kind === swingKind)
+    .map((p) => ({ price: p.price, kind: p.kind, source: "swing" as const, formedAt: bars[p.index].t, from: p.index + 1 }));
+  for (const l of older) {
+    const from = bars.findIndex((b) => b.t.slice(0, 10) >= l.crossFrom);
+    if (from < 0) continue;
+    levels.push({ price: l.price, kind: l.kind, source: l.source, formedAt: l.formedAt, from, ...(l.year !== undefined ? { levelYear: l.year } : {}) });
+  }
+  let best: (Level & { tests: number; testFrom: string }) | null = null;
+  for (const l of levels) {
+    const points = threePoints(l.price);
+    // Price stands on the far side, short of the level by more than the
+    // reaction buy's 1 point: the order rests for the price to come back.
+    if (!(sign * (price - l.price) > points / 3)) continue;
+    if (Math.abs(price - l.price) > 3 * (5 / 3) * threePoints(price)) continue;
+    // Since price last crossed the level by 3 points to this side, no close
+    // 3 points back through it. A swing top counts from after it formed; it
+    // has to be crossed first. An older level the chart opens beyond was
+    // crossed before the chart, and counts from the chart's start.
+    let crossedAt = -1;
+    let broken = false;
+    for (let i = Math.max(l.from, 0); i < bars.length; i++) {
+      const c = bars[i].c;
+      if (sign * (c - (l.price + sign * points)) >= 0) {
+        if (crossedAt < 0 || broken) crossedAt = i;
+        broken = false;
+      } else if (sign * (c - (l.price - sign * points)) <= 0) {
+        broken = true;
+      }
+    }
+    if (broken) continue;
+    if (crossedAt < 0) {
+      if (l.source === "swing") continue;
+      const opening = bars[Math.max(l.from, 0)];
+      if (!opening || sign * (opening.c - l.price) <= 0) continue;
+      crossedAt = Math.max(l.from, 0);
+    }
+    // Tests since the crossing: the 3-Day Chart's bottoms within 3 points.
+    const tests = pivots.filter((p) => p.kind === testKind && p.index >= crossedAt && Math.abs(p.price - l.price) <= points).length;
+    if (tests >= 3) continue;
+    // The approach this order buys: from the last swing top (bottom for a sell).
+    const approach = [...pivots].reverse().find((p) => p.kind !== testKind && p.index >= crossedAt);
+    const testFrom = bars[approach ? approach.index : crossedAt].t;
+    const nearer = !best || sign * (l.price - best.price) > 0;
+    const same = best !== null && sameGannLevel(l.price, best.price);
+    if (same ? l.formedAt < best!.formedAt : nearer) best = { ...l, tests, testFrom };
+  }
+  if (!best) return null;
+  const points = threePoints(best.price);
+  const reactionStop = best.price - sign * points;
+  const pivot: SwingPivot = { index: -1, price: best.price, kind: best.kind };
+  const opposite = [...pivots].reverse().find((p) => p.kind === swingKind) ?? pivot;
+  return {
+    kind: "oldLevel", direction, triggerPrice: best.price, stopPrice: reactionStop, pivot, level: best.price,
+    reactionEntry: best.price, reactionStop, protectivePivot: opposite, held: false, crossedAt: null, tests: best.tests,
+    swingDays, source: best.source, formedAt: best.formedAt, testFrom: best.testFrom,
+    // An old top for a buy (old bottom for a sell): the level's role turned.
+    ...(best.kind === swingKind ? { polarity: true as const } : {}),
+    ...(best.levelYear !== undefined ? { levelYear: best.levelYear } : {}),
+  };
+}
+
+/**
+ * A previous campaign's level that has held: price has stood within 3 points
+ * of an old top or bottom (any previous year's, or the record) for two weeks
+ * or more without a close 3 points through it, so it is bought at the last
+ * close with the stop 3 points under the level (sold, the mirror, over it).
+ *
+ * Gann, Tier A: "Single bottom: after a reaction, wait until it holds a level
+ * 2-3 weeks, buy with a stop 3 points under" (ref: SRC-004 p.20); "a stock
+ * holding its all-time low for weeks or months without a 3-point break is a
+ * buy with a stop 3 points under" (p.24); "Watch bottoms and tops of previous
+ * campaigns" (pp.23-24); old tops become bottoms (pp.13-14). GSPS applied the
+ * hold to the record low alone (`holdBasis: "record"`); this reads it at every
+ * previous campaign's level, of either kind, on either side.
+ *
+ * Engineering choices, labelled: "2-3 weeks" is `HOLD_WEEKS_MIN_DAYS`
+ * calendar days, counted from the day price came within 3 points of the level
+ * (from the near side or the far one); the break is a close, as every other
+ * 3-point break here; the stop stays within Gann's 5-point risk cap of the
+ * last close; of several levels that held, the oldest (p.24). `testFrom` dates
+ * the stay, so each stay is bought once.
+ *
+ * Three-question basis: 1. Gann, as cited, Tier A. 2. A duration Gann gives
+ * from observation, not a cycle; Dewey's checklist does not apply. 3. Polarity
+ * (the level's role is the side price holds on) joined with Rhythm (a test
+ * that stops making progress has run its course): level x time.
+ */
+export function computeGannLevelHoldEntry(
+  bars: Bar[],
+  direction: TriggerDirection,
+  older: OlderGannLevel[] = [],
+  swingDays: number = ENTRY_TRIGGER_SWING_DAYS,
+): GannEntryTrigger | null {
+  if (bars.length < 2) return null;
+  const sign = direction === "bullish" ? 1 : -1;
+  const last = bars[bars.length - 1];
+  const entry = last.c;
+  let best: { level: OlderGannLevel; stay: number; stop: number } | null = null;
+  for (const l of older) {
+    const points = threePoints(l.price);
+    const stop = l.price - sign * points;
+    // Standing on the level's own side, within 3 points of it.
+    if (!(sign * (entry - l.price) >= -points / 3) || Math.abs(entry - l.price) > points) continue;
+    // The stay: back from the last session while price stayed within 3 points.
+    let stay = bars.length;
+    while (stay > 0 && Math.abs((sign === 1 ? bars[stay - 1].l : bars[stay - 1].h) - l.price) <= points) stay--;
+    if (stay >= bars.length) continue;
+    if (calendarDays(bars[stay].t, last.t) < HOLD_WEEKS_MIN_DAYS) continue;
+    // No close 3 points through the level that has not since been regained by
+    // a close 3 points back past it (ref: SRC-004 p.30): a broken level is
+    // the crossing rule's, not a hold.
+    let broken = false;
+    for (const bar of bars) {
+      if (sign * (bar.c - stop) <= 0) broken = true;
+      else if (sign * (bar.c - (l.price + sign * points)) >= 0) broken = false;
+    }
+    if (broken) continue;
+    if (!withinRiskCap(entry, stop)) continue;
+    if (!best || l.formedAt < best.level.formedAt) best = { level: l, stay, stop };
+  }
+  if (!best) return null;
+  const pivots = swingPivots(bars, swingDays);
+  const pivot: SwingPivot = { index: -1, price: best.level.price, kind: best.level.kind };
+  const opposite = [...pivots].reverse().find((p) => p.kind === (direction === "bullish" ? "top" : "bottom")) ?? pivot;
+  return {
+    kind: "hold", direction, triggerPrice: entry, stopPrice: best.stop, pivot, level: best.level.price,
+    reactionEntry: entry, reactionStop: best.stop, protectivePivot: opposite, held: false, crossedAt: null,
+    swingDays, source: best.level.source, formedAt: best.level.formedAt, holdBasis: "weeks", testFrom: bars[best.stay].t,
+    ...(best.level.year !== undefined ? { levelYear: best.level.year } : {}),
+    ...(best.level.kind === (direction === "bullish" ? "top" : "bottom") ? { polarity: true as const } : {}),
   };
 }
 
@@ -813,11 +1022,17 @@ export function selectGannEntry(
   bearMarket = true,
   /** Whether the main trend is up, so a bull-market reaction may be bought on the days form (A-ENTRY-08). */
   bullMarket = true,
+  /** Offer the polarity buying point (`computeGannPolarityEntry`); "campaign" reads previous campaigns' levels only. */
+  polarity: boolean | "campaign" = false,
+  /** Offer a previous campaign's level that has held (`computeGannLevelHoldEntry`); "buys" on the long side only. */
+  levelHold: boolean | "buys" = false,
 ): GannEntryTrigger | null {
   const candidates = [
     computeGannEntryTrigger(bars, direction, swingDays, undefined, true, older),
     computeGannOldLevelEntry(bars, direction, swingDays),
     computeGannHoldEntry(bars, direction, older, swingDays, bearMarket, bullMarket),
+    polarity ? computeGannPolarityEntry(bars, direction, older, swingDays, polarity === "campaign") : null,
+    levelHold === true || (levelHold === "buys" && direction === "bullish") ? computeGannLevelHoldEntry(bars, direction, older, swingDays) : null,
   ].filter((t): t is GannEntryTrigger => t !== null);
   if (candidates.length === 0) return null;
   const price = bars[bars.length - 1].c;

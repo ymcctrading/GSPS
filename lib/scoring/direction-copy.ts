@@ -66,6 +66,8 @@ export function structuralTriggerHeadline(
   levelYear?: number,
   /** A level regained after a break (A-TREND-10). */
   regained?: boolean,
+  /** An old level of the other kind, bought (sold) on the return to it. */
+  polarity?: boolean,
 ): string {
   if (entryKind === "hold" && holdBasis === "narrowWeek") {
     // The sell after a narrow week and a sharp drop on large volume (A-ENTRY-19).
@@ -83,6 +85,21 @@ export function structuralTriggerHeadline(
     return up
       ? `A buy at the last close, ${held}, with the stop just under the low.`
       : `A sell at the last close, ${held}, with the stop just over the high.`;
+  }
+  if (entryKind === "oldLevel" && (polarity || entrySource)) {
+    const up = direction === "bullish";
+    // The level is a high when a buy reads an old top (polarity), else a low.
+    const high = polarity ? up : !up;
+    const level =
+      entrySource === "priorYear"
+        ? priorYearLevelName(high, levelYear)
+        : entrySource === "allTime"
+          ? high ? "the old record high" : "the old record low"
+          : high ? "an old swing high" : "an old swing low";
+    const role = polarity ? `, now ${up ? "support" : "resistance"},` : "";
+    return up
+      ? `A buy resting at ${level}${role} on the decline back to it, with the stop just under it.`
+      : `A sell resting at ${level}${role} on the rally back to it, with the stop just over it.`;
   }
   if (entryKind === "oldLevel") {
     return direction === "bullish"

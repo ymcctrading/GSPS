@@ -32,7 +32,7 @@ vi.mock("@/lib/scan/entrySelection", async () => {
     ...actual,
     chooseSessionEntry: (...args: Parameters<typeof actual.chooseSessionEntry>) => {
       if (!reversionOnly.on) return actual.chooseSessionEntry(...args);
-      const reversion = actual.armSessionEntries(...args).find((a) => a.setupKind === "reversion");
+      const reversion = actual.armSessionEntries(args[0], args[1], args[2]).find((a) => a.setupKind === "reversion");
       return reversion ? { ...reversion, setAside: null, inDoubt: false } : null;
     },
   };
@@ -220,15 +220,19 @@ describe("the replay buys a held bottom at the last close", () => {
   const session = (tail: Array<ReturnType<typeof candle>>) =>
     [...Array.from({ length: 44 }, () => candle(H.reactionEntry * 1.004)), ...tail].map((b, i) => ({ ...b, t: stamp(i), v: 1000 }));
 
-  it("sets the held bottom aside when the with-trend point arms too (never buck the trend)", () => {
+  it("buys the held bottom when the with-trend sale arms too (each buying point stands; 2026-12-10)", () => {
     const r = replay("TEST", session([candle(H.reactionEntry + 0.03), candle(H.reactionEntry * 1.004), candle(H.reactionEntry * 1.004)]), { targetR: 2, dailyBars: DAILY });
-    expect(r.trades.filter((t) => t.direction === "bullish")).toHaveLength(0);
-    // Both sides armed, and the chooser took the one with the trend.
+    expect(r.trades.filter((t) => !t.derived && t.direction === "bullish")).toHaveLength(1);
+    // Both sides armed: the buy is the setup, the with-trend sale set aside.
     const macro = buildMacroContext(DAILY, DAILY[DAILY.length - 1].c).macroTrends;
     const chosen = chooseSessionEntry(macro, gannEntryOf(DAILY, [], macro), DAILY[DAILY.length - 1].c);
-    expect(chosen?.setupKind).toBe("continuation");
-    expect(chosen?.trigger.direction).toBe("bearish");
-    expect(chosen?.setAside).toEqual({ setupKind: "reversion", direction: "bullish" });
+    expect(chosen?.setupKind).toBe("reversion");
+    expect(chosen?.trigger.direction).toBe("bullish");
+    expect(chosen?.setAside).toEqual({ setupKind: "continuation", direction: "bearish" });
+    // Before 2026-12-10 the trend chose, and the held bottom was set aside.
+    const byTrend = chooseSessionEntry(macro, gannEntryOf(DAILY, [], macro), DAILY[DAILY.length - 1].c, { buyWhenBoth: false });
+    expect(byTrend?.trigger.direction).toBe("bearish");
+    expect(byTrend?.setAside).toEqual({ setupKind: "reversion", direction: "bullish" });
   });
 
   describe("on the reversion side alone", () => {

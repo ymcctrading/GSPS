@@ -19,7 +19,7 @@ vi.mock("@/lib/scan/entrySelection", async () => {
     // The replay takes one entry a session (`chooseSessionEntry`); here it is
     // always the reversion, so the reaction rule is read on that side alone.
     chooseSessionEntry: (...args: Parameters<typeof actual.chooseSessionEntry>) => {
-      const reversion = actual.armSessionEntries(...args).find((a) => a.setupKind === "reversion");
+      const reversion = actual.armSessionEntries(args[0], args[1], args[2]).find((a) => a.setupKind === "reversion");
       return reversion ? { ...reversion, setAside: null } : null;
     },
   };

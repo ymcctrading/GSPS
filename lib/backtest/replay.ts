@@ -75,6 +75,8 @@ import {
   chooseSessionEntry,
   entryChart,
   gannEntryOf,
+  ENTRY_ALIGNMENT,
+  type EntryAlignment,
   isWithGannTrend,
   preferWithTrend,
   twoSidedDoubt,
@@ -144,6 +146,7 @@ import {
 import { splitAdjustedSharesAsOf, type SharesPoint } from "@/lib/data/instrumentReference";
 import type { Inception } from "@/lib/gann/incorporationCycle";
 import { contextFactorsFor } from "@/lib/gann/contextFactors";
+import { readCounterSwing } from "@/lib/gann/counterSwing";
 import { computeRuleOfThree, type RuleOfThreeReading } from "@/lib/gann/ruleOfThree";
 import { computeTimePriceSquare, type TimePriceSquareReading } from "@/lib/gann/timePriceSquare";
 import { computeVolumeClimax, type VolumeClimaxReading } from "@/lib/gann/volumeClimax";
@@ -164,6 +167,26 @@ export const CRYPTO_BARS_PER_SESSION = 96;
 export const MIN_DAILY_BARS_FOR_SCORE = MIN_DAILY_BARS_FOR_SCAN;
 
 export interface ReplayOptions {
+  /**
+   * How the buying points are read as one system (`EntryAlignment`,
+   * `lib/scan/entrySelection.ts`). Absent, the live default
+   * (`ENTRY_ALIGNMENT`), so a cell can measure a reading before it goes live.
+   */
+  entryAlignment?: EntryAlignment;
+  /**
+   * How the session's side is chosen (study, 2026-12-10; owner, 2026-12-09:
+   * "for Gann to score both a sell and buy and default to sell, when more
+   * support for buying was present, is a flaw"). "trend" (the default) is
+   * production's: `chooseSessionEntry`, which since 2026-12-10 takes the buy
+   * when both sides armed (`EntryAlignment.buyWhenBoth`). "both" arms both sides' buying points, each
+   * carrying both sides' cases (`ReplayTrade.sideCase`), so a study can read
+   * any side rule from one run. "evidence" reads the buy case and the sell
+   * case from the same nine points and arms only the side whose case leads by
+   * `evidenceMargin` points or more; neither leading is no trade.
+   */
+  sideRule?: SideRule;
+  /** The lead in points "evidence" needs (default 2). At 0, a tie goes to the trend's side. */
+  evidenceMargin?: number;
   /**
    * The data delay modeled, in milliseconds (DATA-DELAY-001). Defaults to the
    * feed's contract for the symbol (`replayFeedDelayMs`: 15 minutes for a US
@@ -372,7 +395,7 @@ export interface ReplayOptions {
    * unchanged, so the same trades can be compared on lateness and accuracy.
    * The live scan never reads it.
    */
-  scoreRule?: "current" | "early";
+  scoreRule?: "current" | "early" | "level";
   /**
    * Measurement only: switch named Gann exit rules off inside the replay's
    * walk, to ask what the same trades would have done without them (the
@@ -677,6 +700,8 @@ export interface ReplayTrade {
    * different things.
    */
   score?: number;
+  /** Both sides' cases for the session it armed on, when `sideRule` is not "trend" (`SideCase`). */
+  sideCase?: Record<"bullish" | "bearish", SideCase>;
   outputState?: ScanDecision["outputState"];
   /**
    * Which of the score's criteria passed on this setup, keyed by the stable
@@ -1068,6 +1093,36 @@ interface SessionArm {
   context: MacroContext;
   triggers: SessionTrigger[];
   largeCap: boolean;
+  /** Both sides' cases, read when `sideRule` is not "trend". */
+  cases?: Record<"bullish" | "bearish", SideCase>;
+}
+
+/** How the session's side is chosen (`ReplayOptions.sideRule`). */
+export type SideRule = "trend" | "both" | "evidence";
+
+/**
+ * One side's case for a session, read from the sessions before it: the nine
+ * points with its buying point when it has one (`armed`), the same with three
+ * read at the early buying point (`early`, `lib/scoring/earlyPoints.ts`), the
+ * holds that would hold it, and each point passed as a 0/1 string in
+ * `CRITERION_KEYS` order.
+ */
+export interface SideCase {
+  armed: boolean;
+  score: number;
+  early: number;
+  holds: number;
+  pillars: string;
+  earlyPillars: string;
+  /** The nine points with the early points and time and volume on the swing against it (`scoreRule` "level"). */
+  level: number;
+  levelPillars: string;
+}
+
+function pillarMask(decision: ScanDecision): string {
+  const passed = new Map<string, boolean>();
+  for (const item of decision.breakdown) if (item.key) passed.set(item.key, item.passed);
+  return CRITERION_KEYS.map((k) => (passed.get(k) ? "1" : "0")).join("");
 }
 
 /** The series a session's reading is built from (a subset of `ReplayOptions`). */
@@ -1222,13 +1277,19 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     sessionPlans,
     plansOnly = false,
     inUniverse,
+    entryAlignment = ENTRY_ALIGNMENT,
+    sideRule = "trend",
+    evidenceMargin = 2,
   } = options;
+  if (sideRule !== "trend" && sideRule !== "both" && sideRule !== "evidence") throw new Error(`Unknown sideRule ${JSON.stringify(sideRule)}`);
   const profile = exitProfile === undefined ? null : getExitProfile(exitProfile);
   if (exitProfile !== undefined && !profile) throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)}`);
   if (profile && protectProfits) throw new Error("exitProfile and protectProfits both set the exit legs; pick one");
   if (profile && exitRule !== "structure") throw new Error(`exitProfile needs exitRule "structure" (got "${exitRule}")`);
-  if (scoreRule !== "current" && scoreRule !== "early") throw new Error(`Unknown scoreRule ${JSON.stringify(scoreRule)} (expected "current" or "early")`);
-  const early = scoreRule === "early";
+  if (scoreRule !== "current" && scoreRule !== "early" && scoreRule !== "level") throw new Error(`Unknown scoreRule ${JSON.stringify(scoreRule)} (expected "current", "early" or "level")`);
+  // "level" reads the early points and two more on the swing against the trade.
+  const early = scoreRule === "early" || scoreRule === "level";
+  const level = scoreRule === "level";
   // The highest high before a fill (the owner's all-time-high rule): the
   // completed daily sessions and the months closed before the fill's month,
   // over the longest monthly history the run holds.
@@ -1330,7 +1391,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // before the session (item 5 step 3).
       const chart = entryChart(dailyBars, monthlyBars ?? [], date);
       const entryDaily = chart.bars;
-      const reactionEntryOf = gannEntryOf(entryDaily, chart.older, context.macroTrends);
+      const reactionEntryOf = gannEntryOf(entryDaily, chart.older, context.macroTrends, entryAlignment);
       // The legacy entry rules read their own triggers, so their doubt
       // (`twoSidedDoubt`, via `chooseSessionEntry`) can differ from the live
       // scan's; the production cell is "reaction", where the two match.
@@ -1346,7 +1407,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         breakawayVolume:
           restsWithoutCrossing(trigger.kind) ||
           breakawayVolumeMet(entryDaily, trigger.direction, gannBreakLine(trigger.reactionEntry, trigger.reactionStop)),
-        pivotAt: trigger.formedAt,
+        // A polarity level is bought once a test (`testFrom`), not once a level.
+        pivotAt: trigger.testFrom ? `${trigger.formedAt}~${trigger.testFrom}` : trigger.formedAt,
       });
       // The one buying point the live scan shows for the session
       // (`chooseSessionEntry`): the one with the trend when it armed, else the
@@ -1355,15 +1417,69 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // reversion against the trend, which the live scan sets aside: "never
       // buck the trend" (never-failing rule 5, ref: SRC-007 pp. 43-45; review of
       // #395, finding 4).
-      if (entryDaily.length > 0) {
-        const chosen = chooseSessionEntry(context.macroTrends, entryOf, entryDaily[entryDaily.length - 1].c);
-        if (chosen) triggers.push(sessionTrigger(chosen.setupKind, chosen.trigger, chosen.inDoubt));
+      const largeCap = isLargeCapStock(symbol, assetClass, readLiquidity(priorSessions));
+      let cases: SessionArm["cases"];
+      if (sideRule === "trend") {
+        if (entryDaily.length > 0) {
+          const chosen = chooseSessionEntry(context.macroTrends, entryOf, entryDaily[entryDaily.length - 1].c, entryAlignment);
+          if (chosen) triggers.push(sessionTrigger(chosen.setupKind, chosen.trigger, chosen.inDoubt));
+        }
+      } else if (entryDaily.length > 0 && priorSessions.length > 0) {
+        // Both sides read by the same nine points, from the same sessions.
+        const inDoubt = twoSidedDoubt(context.macroTrends, entryOf);
+        const executionAtr = atr(priorSessions.slice(-30), 14);
+        const hourlyTrend = readTrend(rollUp(priorSessions.slice(-400), (b) => b.t.slice(0, 13)), "1Hour");
+        const lastClose = priorSessions[priorSessions.length - 1].c;
+        const sides = ["bullish", "bearish"] as const;
+        const read = sides.map((side) => {
+          const trigger = entryOf(side);
+          const setupKind: SetupKind = isWithGannTrend(context.macroTrends, side) ? "continuation" : "reversion";
+          let current: ScanDecision;
+          let levels: TradeLevels | null = null;
+          let holds = 0;
+          if (trigger) {
+            const scored = scoreSetup({
+              context, pattern: null, gannTrigger: trigger, history: priorSessions, executionAtr, assetClass, largeCap, setupKind,
+              breakaway: readBreakaway(entryDaily, trigger), monthlyWarning, inDoubt, weights, readHolds: true,
+            });
+            current = scored.decision;
+            levels = scored.levels;
+            holds = scored.holdsFired?.length ?? 0;
+          } else {
+            current = scoreSide({ context, direction: side, gannTrigger: null, levels: null, hourlyTrend, executionAtr, assetClass, setupKind, pattern: null, weights, early: false, lastClose });
+          }
+          const earlyRead = scoreSide({ context, direction: side, gannTrigger: trigger, levels, hourlyTrend, executionAtr, assetClass, setupKind, pattern: null, weights, early: true, lastClose });
+          const levelRead = scoreSide({ context, direction: side, gannTrigger: trigger, levels, hourlyTrend, executionAtr, assetClass, setupKind, pattern: null, weights, early: true, level: true, lastClose });
+          const sideCase: SideCase = {
+            armed: trigger !== null,
+            score: current.score,
+            early: earlyRead.score,
+            holds,
+            pillars: pillarMask(current),
+            earlyPillars: pillarMask(earlyRead),
+            level: levelRead.score,
+            levelPillars: pillarMask(levelRead),
+          };
+          return { side, trigger, setupKind, sideCase };
+        });
+        cases = { bullish: read[0].sideCase, bearish: read[1].sideCase };
+        if (sideRule === "both") {
+          for (const r of read) if (r.trigger) triggers.push(sessionTrigger(r.setupKind, r.trigger, inDoubt));
+        } else {
+          const points = (c: SideCase) => (level ? c.level : early ? c.early : c.score);
+          const lead = points(cases.bullish) - points(cases.bearish);
+          const winner =
+            lead >= evidenceMargin && lead > 0
+              ? read[0]
+              : -lead >= evidenceMargin && lead < 0
+                ? read[1]
+                : lead === 0 && evidenceMargin <= 0
+                  ? read.find((r) => isWithGannTrend(context.macroTrends, r.side)) ?? null
+                  : null;
+          if (winner?.trigger) triggers.push(sessionTrigger(winner.setupKind, winner.trigger, inDoubt));
+        }
       }
-      arm = {
-        context,
-        triggers,
-        largeCap: isLargeCapStock(symbol, assetClass, readLiquidity(priorSessions)),
-      };
+      arm = { context, triggers, largeCap, ...(cases ? { cases } : {}) };
     }
     armByDate.set(date, arm);
     return arm;
@@ -1411,7 +1527,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     const member = !inUniverse || inUniverse(date);
     if (!member && !sessionPlans) continue;
     const arm = sessionArm(date);
-    if (sessionPlans && !sessionPlans.has(date)) sessionPlans.set(date, arm ? sessionDailyPlan(arm, history, armPrice, assetClass, weights, early) : null);
+    if (sessionPlans && !sessionPlans.has(date)) sessionPlans.set(date, arm ? sessionDailyPlan(arm, history, armPrice, assetClass, weights, early, level) : null);
     if (plansOnly || !arm || !member) continue;
 
     for (const { setupKind, trigger, breakaway, monthlyWarning, inDoubt, breakawayVolume, pivotAt } of arm.triggers) {
@@ -1671,6 +1787,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         inDoubt,
         weights,
         early,
+        level,
       });
       const decision = scored.decision;
 
@@ -1757,6 +1874,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
             barMinutes: barMinutesAt(bars, i - 1),
           }), sessionPlanReady.get(planKey)),
           largeCap,
+          ...(arm.cases ? { sideCase: arm.cases } : {}),
           yearCycleHits: monthlyBars ? yearCycleHitsAt(monthlyBars, firingBar.t, trigger.direction) : undefined,
           selectionStrength: selectionStrength(trigger.direction, arm.context.disclosedRules.leadership, arm.context.disclosedRules.weakStock, arm.context.pillarFacts.universeRank),
           barsHeld: 1,
@@ -1828,6 +1946,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
             barMinutes: barMinutesAt(bars, f),
           }), sessionPlanReady.get(planKey)),
           largeCap,
+          ...(arm.cases ? { sideCase: arm.cases } : {}),
           yearCycleHits: monthlyBars ? yearCycleHitsAt(monthlyBars, fillBar.t, trigger.direction) : undefined,
           selectionStrength: selectionStrength(trigger.direction, arm.context.disclosedRules.leadership, arm.context.disclosedRules.weakStock, arm.context.pillarFacts.universeRank),
           barsHeld: walked.barsHeld,
@@ -1897,6 +2016,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
             barMinutes: barMinutesAt(bars, f),
           }), sessionPlanReady.get(planKey)),
         largeCap,
+        ...(arm.cases ? { sideCase: arm.cases } : {}),
         yearCycleHits: monthlyBars ? yearCycleHitsAt(monthlyBars, fillBar.t, trigger.direction) : undefined,
         selectionStrength: selectionStrength(trigger.direction, arm.context.disclosedRules.leadership, arm.context.disclosedRules.weakStock, arm.context.pillarFacts.universeRank),
         crossedLevel: planLevel,
@@ -2511,7 +2631,7 @@ function priceTradeLevels(input: {
  * delayed feed carry `applyDataLagHold` (Execute held to Watch), so the
  * Execute/Watch split read here is the verdict without that hold.
  */
-function sessionDailyPlan(arm: SessionArm, history: Bar[], armPrice: number, assetClass: AssetClass, weights?: CriterionWeights, early = false): SessionDailyPlan | null {
+function sessionDailyPlan(arm: SessionArm, history: Bar[], armPrice: number, assetClass: AssetClass, weights?: CriterionWeights, early = false, level = false): SessionDailyPlan | null {
   const chosen = preferWithTrend(arm.triggers);
   if (!chosen || history.length === 0) return null;
   const executionAtr = atr(history.slice(-30), 14);
@@ -2529,6 +2649,7 @@ function sessionDailyPlan(arm: SessionArm, history: Bar[], armPrice: number, ass
     inDoubt: chosen.inDoubt,
     weights,
     early,
+    level,
   });
   if (!levels || isStopBreached(chosen.trigger.direction, levels.stopLoss, armPrice)) return null;
   // An expired plan is Reject live, so the intraday route never serves it.
@@ -2577,6 +2698,82 @@ function withPlanReady(factors: Record<string, boolean>, ready: boolean | undefi
 }
 
 /**
+ * The nine-point reading of one side, as `scoreSetup` scores it before the
+ * holds: with the side's buying point and plan when it has one, and with
+ * none (no indication, no stop behind an old level) when it has not.
+ */
+function scoreSide(input: {
+  context: MacroContext;
+  direction: "bullish" | "bearish";
+  gannTrigger: GannEntryTrigger | null;
+  levels: TradeLevels | null;
+  hourlyTrend: TrendReading;
+  executionAtr: number;
+  assetClass: AssetClass;
+  setupKind: SetupKind;
+  pattern: StratPattern | null;
+  weights?: CriterionWeights;
+  early: boolean;
+  /** Also read time and volume on the swing against the trade (`ReplayOptions.scoreRule` "level"). */
+  level?: boolean;
+  /** The price an early reading is taken at when there is no plan (the last close). */
+  lastClose?: number;
+}): ScanDecision {
+  const { context, direction, gannTrigger, levels, hourlyTrend, executionAtr, assetClass, setupKind, pattern, weights, early, level = false, lastClose } = input;
+  const swing = level ? readCounterSwing(context.dailyChart, direction) : null;
+  // Read at the plan's entry, where the trade will be taken; with no plan, at
+  // the last closed price.
+  const earlyAt = early ? (levels?.entry ?? lastClose) : undefined;
+  const earlyFactors = earlyAt !== undefined && Number.isFinite(earlyAt)
+    ? contextFactorsFor(context.disclosedRules, direction, earlyAt, levels?.takeProfit1)
+    : early ? {} : null;
+  return computeScore({
+    direction,
+    macroTrends: context.macroTrends,
+    hourlyTrend,
+    swingChart: context.swingChart,
+    campaignLeg: context.campaignLeg,
+    ruleOfThree: context.ruleOfThree,
+    ruleOfThreeWeekly: context.ruleOfThreeWeekly,
+    ruleOfThreeMonthly: context.ruleOfThreeMonthly,
+    timePriceSquare: context.timePriceSquare,
+    volumeClimax: context.volumeClimax,
+    boilingPoint: context.boilingPoint,
+    gann: context.gann,
+    nearSupportResistance: context.nearSupportResistance,
+    srMatch: srMatchForSide(context.srMatches, direction),
+    pattern,
+    gannTrigger,
+    momentumElevated: context.momentumElevated,
+    levels,
+    stopAtrMultiple: levels && executionAtr > 0 ? levels.riskPerShare / executionAtr : null,
+    assetClass,
+    setupKind,
+    atrPct: context.atrPct,
+    pillarFacts: context.pillarFacts,
+    ...(weights ? { weights } : {}),
+    ...(earlyFactors
+      ? {
+          earlyPoints: {
+            withWeeklyTrend: earlyFactors.withWeeklyTrend,
+            leanedOnLevelTestedThreePlus: earlyFactors.leanedOnLevelTestedThreePlus,
+            onPatternAngle: earlyFactors.onPatternAngle,
+          },
+        }
+      : {}),
+    ...(level
+      ? {
+          levelPoints: {
+            reactionTimed: swing?.timed === true,
+            // The long's warning from the stock's turnover still stands, as in the volume pillar.
+            reactionVolumeDrying: swing?.volumeDrying === true && (direction === "bearish" || context.pillarFacts.capitalWarning !== true),
+          },
+        }
+      : {}),
+  });
+}
+
+/**
  * Rebuild the verdict the scanner would have shown for one armed setup.
  *
  * Reads only sessions strictly before the day being traded. That is stricter
@@ -2602,8 +2799,10 @@ function scoreSetup(input: {
   readHolds?: boolean;
   /** Read three points at their early buying point (`ReplayOptions.scoreRule` "early"). */
   early?: boolean;
+  /** Read time and volume on the swing against the trade (`ReplayOptions.scoreRule` "level"). */
+  level?: boolean;
 }): { decision: ScanDecision; levels: TradeLevels | null; holdsFired?: ReplayHoldKey[] } {
-  const { context, pattern, gannTrigger, history, executionAtr, assetClass, largeCap, setupKind, breakaway, monthlyWarning, inDoubt, weights, readHolds = false, early = false } = input;
+  const { context, pattern, gannTrigger, history, executionAtr, assetClass, largeCap, setupKind, breakaway, monthlyWarning, inDoubt, weights, readHolds = false, early = false, level = false } = input;
 
   // The last 400 candles is ~15 sessions of hourly context, which is more than
   // readTrend looks back over and keeps the roll-up cheap.
@@ -2611,49 +2810,9 @@ function scoreSetup(input: {
   const hourlyTrend = readTrend(hourlyBars, "1Hour");
 
   const levels = priceTradeLevels({ context, gannTrigger, history, executionAtr, assetClass, largeCap });
-  // Read at the plan's entry, where the trade will be taken; with no plan, at
-  // the last closed price.
-  const earlyAt = early ? (levels?.entry ?? history[history.length - 1]?.c) : undefined;
-  const earlyFactors = earlyAt !== undefined && Number.isFinite(earlyAt)
-    ? contextFactorsFor(context.disclosedRules, gannTrigger.direction, earlyAt, levels?.takeProfit1)
-    : early ? {} : null;
 
   const decision = withDecisionState(applyReadyNowHold(applyFigureCrossingHold(applyMainTrendHold(applyCampaignSectionHold(applyWeakStockHold(applyRuleFollowingHold(applyTimeWindowHold(applyFailedTopHold(applyDistributionBreakdownHold(applyMonthlyBreakHold(applyTwoSidedDoubtHold(applyBreakawayHold(
-    computeScore({
-      direction: gannTrigger.direction,
-      macroTrends: context.macroTrends,
-      hourlyTrend,
-      swingChart: context.swingChart,
-      campaignLeg: context.campaignLeg,
-      ruleOfThree: context.ruleOfThree,
-      ruleOfThreeWeekly: context.ruleOfThreeWeekly,
-      ruleOfThreeMonthly: context.ruleOfThreeMonthly,
-      timePriceSquare: context.timePriceSquare,
-      volumeClimax: context.volumeClimax,
-      boilingPoint: context.boilingPoint,
-      gann: context.gann,
-      nearSupportResistance: context.nearSupportResistance,
-      srMatch: srMatchForSide(context.srMatches, gannTrigger.direction),
-      pattern,
-      gannTrigger,
-      momentumElevated: context.momentumElevated,
-      levels,
-      stopAtrMultiple: levels && executionAtr > 0 ? levels.riskPerShare / executionAtr : null,
-      assetClass,
-      setupKind,
-      atrPct: context.atrPct,
-      pillarFacts: context.pillarFacts,
-      ...(weights ? { weights } : {}),
-      ...(earlyFactors
-        ? {
-            earlyPoints: {
-              withWeeklyTrend: earlyFactors.withWeeklyTrend,
-              leanedOnLevelTestedThreePlus: earlyFactors.leanedOnLevelTestedThreePlus,
-              onPatternAngle: earlyFactors.onPatternAngle,
-            },
-          }
-        : {}),
-    }), breakaway), inDoubt, breakaway), monthlyWarning, gannTrigger.direction), context.disclosedRules.distributionStanding ?? null, gannTrigger.direction),
+    scoreSide({ context, direction: gannTrigger.direction, gannTrigger, levels, hourlyTrend, executionAtr, assetClass, setupKind, pattern, weights, early, level, lastClose: history[history.length - 1]?.c }), breakaway), inDoubt, breakaway), monthlyWarning, gannTrigger.direction), context.disclosedRules.distributionStanding ?? null, gannTrigger.direction),
     context.disclosedRules.multipleTops, gannTrigger.direction, levels), setupKind, () => context.windowTurn(gannTrigger.direction)), context.disclosedRules.ruleFollowing),
     // A-SELECTION-04: a buy in a weak stock holds to Watch, as on the live scan.
     context.disclosedRules.weakStock, gannTrigger.direction),

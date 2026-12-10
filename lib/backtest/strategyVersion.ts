@@ -1100,4 +1100,14 @@
 // definite change in trend"; Commodities p. 255, "when in doubt, keep out";
 // never-failing rule 6), live and in the replay, and the card names the other
 // side. Live verdicts and replay buckets move; trades don't.
-export const STRATEGY_VERSION = "2026-11-11-two-sided-doubt";
+// 2026-12-10-buy-when-both (owner, 2026-12-09, the MSTR case: "for Gann to
+// score both a sell and buy and default to sell, when more support for buying
+// was present, is a flaw"). Each side's buying point stands on its own, and
+// when both stand the buy is the setup; the weighted trend no longer sets it
+// aside (`EntryAlignment.buyWhenBoth`, `chooseSessionEntry`, and the scan's
+// asked-for sale in `scanTicker.ts`; ref: SRC-007 pp. 39-40 Rule 1; ref:
+// SRC-004 p. 48, the level that holds is the trend turning). Six-year replay,
+// 826 large caps, production cell: buys +1,806R against +1,028R, better in
+// every year 2021-2026; the with-trend sales it no longer shows lost in every
+// year. Live setups and replay trades move.
+export const STRATEGY_VERSION = "2026-12-10-buy-when-both";

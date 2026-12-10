@@ -50,6 +50,13 @@ describe("scan plans carry the reaction pair", () => {
         oldLevel++;
         continue;
       }
+      if (r.levels.entryKind === "hold") {
+        // A level that held, bought at the last close: the stop is on the far
+        // side, within the 5-point cap (A-STOP-02; computeGannLevelHoldEntry).
+        expect(sign * (r.levels.entry - r.levels.stopLoss)).toBeGreaterThan(0);
+        expect(Math.abs(r.levels.entry - r.levels.stopLoss)).toBeLessThanOrEqual((5 / 3) * threePoints(r.levels.entry) + 0.02);
+        continue;
+      }
       const level = gannCrossedLevel(r.levels.entry, r.levels.stopLoss);
       const point = threePoints(level) / 3;
       expect(r.levels.entry).toBeCloseTo(level + sign * point, 1);

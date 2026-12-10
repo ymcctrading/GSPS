@@ -128,6 +128,62 @@ export function isWithGannTrend(trends: Pick<TrendReading, "timeframe" | "direct
 type EntryOf = (direction: EntryDirection) => GannEntryTrigger | null;
 
 /**
+ * How the buying points are read as one system (2026-12-09, owner: "Gann's
+ * rules are all congruent and aligned"). Two readings, each off until its
+ * replay measurement says otherwise, so every surface reads the same switch:
+ *
+ * - `polarity`: an old top price has come back down to is a buy, and an old
+ *   bottom a rally has come up to is a sell (`computeGannPolarityEntry`; ref:
+ *   SRC-004 pp.13-14, 24; ref: SRC-007 Rule 1, pp.39-40).
+ * - `olderLevelGoverns`: when the buying point with the trend and the one
+ *   against it both stand, the one at a previous campaign's level (a previous
+ *   year's or the record top or bottom) governs over one at a younger level:
+ *   "the further back they are, the more important" (ref: SRC-004 p.24). The
+ *   trend still decides between levels of one age (`preferWithTrend`).
+ */
+export interface EntryAlignment {
+  /** true reads swing tops and previous campaigns' levels; "campaign" the latter only (ref: SRC-004 pp.23-24). */
+  polarity?: boolean | "campaign";
+  /**
+   * A previous campaign's level, either kind, bought once price has held
+   * within 3 points of it two weeks without a 3-point break
+   * (`computeGannLevelHoldEntry`; ref: SRC-004 pp.20, 24).
+   */
+  levelHold?: boolean | "buys";
+  olderLevelGoverns?: boolean;
+  /**
+   * Each side's buying point stands on its own, and when both stand the buy
+   * is the setup: the trend no longer sets a buy at its level aside (owner,
+   * 2026-12-09, the MSTR case; ref: SRC-007 pp. 39-40 Rule 1, "it is always a
+   * buying point"; ref: SRC-004 p. 48, the level that holds is the trend
+   * turning). Measured 2026-12-10 on the six-year replay: when both sides
+   * armed, the with-trend sells production took lost in all six years and the
+   * buys it set aside earned in five and broke even in the sixth.
+   */
+  buyWhenBoth?: boolean;
+}
+
+/**
+ * What every surface reads unless a replay cell asks otherwise.
+ *
+ * `levelHold: "buys"` was chosen to go live on 2026-12-09 (owner, "Live on
+ * buys only"), then parked for the whole-setup redesign. Six-year replay, 826 large caps, both sides
+ * on: buys +0.033R a trade against +0.029R (+0.001 vs −0.004 in 2020-23,
+ * +0.059 vs +0.058 in 2024-26), 9,789 more buys, +445R; inside the 95% CI.
+ * Sells gained nothing per trade, so they stay off. Execute buys read
+ * −0.072R against −0.055R in that run, reported weekly. Polarity and
+ * `olderLevelGoverns` measured worse and stay off.
+ *
+ * `buyWhenBoth` live since 2026-12-10 (owner, 2026-12-09: the MSTR case,
+ * "for Gann to score both a sell and buy and default to sell, when more
+ * support for buying was present, is a flaw"). Six-year replay, 826 large
+ * caps, production cell: buys +1,806R against +1,028R (+0.044 against +0.030R
+ * a trade), better in every year 2021-2026; the with-trend sells it no longer
+ * shows lost in every year. Execute buys unchanged (608 against 603 trades).
+ */
+export const ENTRY_ALIGNMENT: Readonly<EntryAlignment> = Object.freeze({ polarity: false, olderLevelGoverns: false, levelHold: false, buyWhenBoth: true });
+
+/**
  * The trends a surface can read from the bars it holds: the monthly chart when
  * it has monthly bars, the weekly chart rolled from the daily, and the daily
  * (A-TREND-01, W006 p.19). For the surfaces that don't fetch the full scan's
@@ -153,13 +209,14 @@ export function gannEntryOf(
   bars: Bar[],
   older: OlderGannLevel[],
   trends: Pick<TrendReading, "timeframe" | "direction">[],
+  alignment: EntryAlignment = ENTRY_ALIGNMENT,
 ): EntryOf {
   const main = gannMacroDirection(trends);
   // Read once a side: a session asks each side more than once (the
   // reversion, the with-trend point, `twoSidedDoubt`).
   const memo = new Map<EntryDirection, GannEntryTrigger | null>();
   return (d) => {
-    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish"));
+    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish", alignment.polarity ?? false, alignment.levelHold ?? false));
     return memo.get(d)!;
   };
 }
@@ -206,6 +263,7 @@ export function chooseSessionEntry(
   trends: Pick<TrendReading, "timeframe" | "direction">[],
   entryOf: EntryOf,
   price: number,
+  alignment: EntryAlignment = ENTRY_ALIGNMENT,
 ): {
   setupKind: SetupKind;
   trigger: GannEntryTrigger;
@@ -218,8 +276,23 @@ export function chooseSessionEntry(
   /** Both sides armed with no trend on any chart (`twoSidedDoubt`). */
   inDoubt: boolean;
 } | null {
+  if (alignment.buyWhenBoth) {
+    const buy = entryOf("bullish");
+    if (buy) {
+      const sell = entryOf("bearish");
+      const inDoubt = twoSidedDoubt(trends, entryOf);
+      return {
+        setupKind: isWithGannTrend(trends, "bullish") ? "continuation" : "reversion",
+        trigger: buy,
+        setAside: sell
+          ? { setupKind: isWithGannTrend(trends, "bearish") ? "continuation" : "reversion", direction: "bearish", ...(inDoubt ? { inDoubt: true } : {}) }
+          : null,
+        inDoubt,
+      };
+    }
+  }
   const armed = armSessionEntries(trends, entryOf, price);
-  const chosen = preferWithTrend(armed);
+  const chosen = alignment.olderLevelGoverns ? preferOlderLevel(armed) : preferWithTrend(armed);
   if (!chosen) return null;
   const other = armed.find((a) => a !== chosen && a.trigger.direction !== chosen.trigger.direction);
   if (other) return { ...chosen, setAside: { setupKind: other.setupKind, direction: other.trigger.direction }, inDoubt: false };
@@ -282,6 +355,24 @@ export function twoSidedDoubt(trends: Pick<TrendReading, "timeframe" | "directio
  */
 export function preferWithTrend<T extends { setupKind: SetupKind }>(armed: readonly T[]): T | null {
   return armed.find((a) => a.setupKind === "continuation") ?? armed[0] ?? null;
+}
+
+/** A previous campaign's level: a previous year's or the record top or bottom, read from the monthly chart. */
+function campaignLevel(t: GannEntryTrigger): boolean {
+  return t.source === "priorYear" || t.source === "allTime";
+}
+
+/**
+ * `olderLevelGoverns`: the point against the trend is taken over the one with
+ * it only when its level is a previous campaign's and formed before the
+ * with-trend point's level ("the further back they are, the more important",
+ * ref: SRC-004 p.24). Otherwise the trend decides (`preferWithTrend`).
+ */
+export function preferOlderLevel<T extends { setupKind: SetupKind; trigger: GannEntryTrigger }>(armed: readonly T[]): T | null {
+  const withTrend = armed.find((a) => a.setupKind === "continuation");
+  const against = armed.find((a) => a.setupKind === "reversion" && (!withTrend || a.trigger.direction !== withTrend.trigger.direction));
+  if (withTrend && against && campaignLevel(against.trigger) && against.trigger.formedAt < withTrend.trigger.formedAt) return against;
+  return preferWithTrend(armed);
 }
 
 /**
