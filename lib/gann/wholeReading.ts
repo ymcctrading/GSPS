@@ -57,6 +57,7 @@ import type { OlderGannLevel } from "@/lib/gann/entryTrigger";
 import { THREE_DAY_CHART, WEEKLY_SWING_CHART, walkSwingChart, type SwingDirection } from "@/lib/gann/swingChart";
 import { pricePoint, threePoints } from "@/lib/gann/pointScale";
 import { toWeeklyBars } from "@/lib/gann/disclosedRules";
+import { computeDecadeCycle } from "@/lib/gann/decadeCycle";
 
 export type ReadingSide = "bullish" | "bearish";
 
@@ -73,7 +74,7 @@ export const READING_PARTS = [
 ] as const;
 export type ReadingPart = (typeof READING_PARTS)[number];
 
-export type ReadingVeto = "noLevel" | "doubt" | "narrowRange" | "fourthTest";
+export type ReadingVeto = "noLevel" | "doubt" | "narrowRange" | "fourthTest" | "saleNotBearYear";
 export type ReadingState = "execute" | "watch" | "none";
 
 export interface ReadingLevel {
@@ -113,6 +114,14 @@ export interface WholeReadingInput {
   monthly: Bar[];
   /** Older levels from the monthly chart (`olderGannLevels`). */
   older?: readonly OlderGannLevel[];
+  /**
+   * The annual forecast, the checklist's first part (ref: SRC-001 F-17 item 1):
+   * "bear year + all three down ⇒ short". With "bearYearAllDown" a sale stands
+   * only in a bear year by the decade's character (`decadeCycle.ts`, ref:
+   * SRC-001 Ch.7 PDF 223-224) with the monthly, weekly and daily all down.
+   * W1 ("any") left the annual forecast out; W2 restores it.
+   */
+  saleRule?: "any" | "bearYearAllDown";
 }
 
 /** Sessions a test of a level is read over (engineering choice). */
@@ -415,6 +424,10 @@ export function readWholeSetup(input: WholeReadingInput): WholeReading {
   if (inNarrowRange(daily)) vetoes.push("narrowRange");
   // "The 4th time ... it nearly always goes through": three earlier tests and this one.
   if (level.priorTests >= 3) vetoes.push("fourthTest");
+  if (side === "bearish" && input.saleRule === "bearYearAllDown") {
+    const year = computeDecadeCycle(new Date(dayOf(daily[daily.length - 1].t) + DAY_MS + 17 * 3_600_000)).currentBias;
+    if (year !== "bearish" || !votes.every((t) => t === "bearish")) vetoes.push("saleNotBearYear");
+  }
 
   const asOfMs = dayOf(daily[daily.length - 1].t) + DAY_MS;
   const parts = emptyParts();

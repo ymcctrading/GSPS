@@ -123,3 +123,25 @@ describe("readWholeSetup", () => {
     }
   });
 });
+
+describe("readWholeSetup sale rule", () => {
+  it("vetoes a sale outside a bear year with all three trends down when the annual forecast is read", () => {
+    // A decline back up into an old bottom: a sale at resistance.
+    const bars: Bar[] = [];
+    let i = 0;
+    for (let k = 0; k < 30; k++) bars.push(flat(i++, 120 - k * 0.5));
+    for (let k = 0; k < 6; k++) bars.push(flat(i++, 105 + k)); // bottom 105, rally
+    for (let k = 0; k < 20; k++) bars.push(flat(i++, 110 - k)); // breaks 105, runs to 91
+    for (let k = 0; k < 10; k++) bars.push(flat(i++, 91 + k * 1.3)); // rally back toward 105
+    bars.push(bar(i++, 104, 104.8, 103, 103.5, 3_000));
+    bars.push(bar(i++, 103.5, 104, 102, 102.2));
+    const any = readWholeSetup({ daily: bars, monthly: [], saleRule: "any" });
+    const gated = readWholeSetup({ daily: bars, monthly: [], saleRule: "bearYearAllDown" });
+    if (any.side === "bearish") {
+      // No monthly bars: the monthly trend is unread, so "all three down" cannot hold.
+      expect(gated.vetoes).toContain("saleNotBearYear");
+      expect(gated.state).toBe("none");
+    }
+    expect(gated.side === any.side).toBe(true);
+  });
+});
