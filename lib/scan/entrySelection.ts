@@ -149,12 +149,22 @@ export interface EntryAlignment {
    * within 3 points of it two weeks without a 3-point break
    * (`computeGannLevelHoldEntry`; ref: SRC-004 pp.20, 24).
    */
-  levelHold?: boolean;
+  levelHold?: boolean | "buys";
   olderLevelGoverns?: boolean;
 }
 
-/** What every surface reads unless a replay cell asks otherwise. */
-export const ENTRY_ALIGNMENT: Readonly<EntryAlignment> = Object.freeze({ polarity: false, olderLevelGoverns: false });
+/**
+ * What every surface reads unless a replay cell asks otherwise.
+ *
+ * `levelHold: "buys"` was chosen to go live on 2026-12-09 (owner, "Live on
+ * buys only"), then parked for the whole-setup redesign. Six-year replay, 826 large caps, both sides
+ * on: buys +0.033R a trade against +0.029R (+0.001 vs −0.004 in 2020-23,
+ * +0.059 vs +0.058 in 2024-26), 9,789 more buys, +445R; inside the 95% CI.
+ * Sells gained nothing per trade, so they stay off. Execute buys read
+ * −0.072R against −0.055R in that run, reported weekly. Polarity and
+ * `olderLevelGoverns` measured worse and stay off.
+ */
+export const ENTRY_ALIGNMENT: Readonly<EntryAlignment> = Object.freeze({ polarity: false, olderLevelGoverns: false, levelHold: false });
 
 /**
  * The trends a surface can read from the bars it holds: the monthly chart when
@@ -189,7 +199,7 @@ export function gannEntryOf(
   // reversion, the with-trend point, `twoSidedDoubt`).
   const memo = new Map<EntryDirection, GannEntryTrigger | null>();
   return (d) => {
-    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish", alignment.polarity ?? false, alignment.levelHold === true));
+    if (!memo.has(d)) memo.set(d, selectGannEntry(bars, d, older, undefined, main === "bearish", main === "bullish", alignment.polarity ?? false, alignment.levelHold ?? false));
     return memo.get(d)!;
   };
 }

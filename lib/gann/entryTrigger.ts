@@ -1024,15 +1024,15 @@ export function selectGannEntry(
   bullMarket = true,
   /** Offer the polarity buying point (`computeGannPolarityEntry`); "campaign" reads previous campaigns' levels only. */
   polarity: boolean | "campaign" = false,
-  /** Offer a previous campaign's level that has held (`computeGannLevelHoldEntry`). */
-  levelHold = false,
+  /** Offer a previous campaign's level that has held (`computeGannLevelHoldEntry`); "buys" on the long side only. */
+  levelHold: boolean | "buys" = false,
 ): GannEntryTrigger | null {
   const candidates = [
     computeGannEntryTrigger(bars, direction, swingDays, undefined, true, older),
     computeGannOldLevelEntry(bars, direction, swingDays),
     computeGannHoldEntry(bars, direction, older, swingDays, bearMarket, bullMarket),
     polarity ? computeGannPolarityEntry(bars, direction, older, swingDays, polarity === "campaign") : null,
-    levelHold ? computeGannLevelHoldEntry(bars, direction, older, swingDays) : null,
+    levelHold === true || (levelHold === "buys" && direction === "bullish") ? computeGannLevelHoldEntry(bars, direction, older, swingDays) : null,
   ].filter((t): t is GannEntryTrigger => t !== null);
   if (candidates.length === 0) return null;
   const price = bars[bars.length - 1].c;
