@@ -38,6 +38,8 @@ import {
   planTradeId,
   readDailyRange,
   type PlanStockLine,
+  autoLossCap,
+  weekdaysToExpiry,
 } from "@/lib/brokers/option-plan";
 
 const quote = (ap: number, bp: number, delta?: number) => ({ latestQuote: { ap, bp }, ...(delta != null ? { greeks: { delta } } : {}) });
@@ -109,6 +111,31 @@ describe("the plan's contract filter", () => {
 describe("the plan's exits", () => {
   const stock = { side: "long" as const, price: 52, stop: 48, tp1: 56 };
   const base = { avgEntry: 0.1, current: 0.12, armed: false, stock, toClose: 300, weekday: 2 };
+
+  it("the tested rule (owner, 2026-12-10): stock stop and cut any time; at the close, up 20% or within 2 trading days of expiry; no break-even or TP1 sale", () => {
+    const t = { ...base, rule: "tested" as const, daysToExpiry: 15 };
+    expect(planExit({ ...t, stock: { ...stock, price: 48 } })).toBe("stock_stop");
+    expect(planExit({ ...t, current: 0.05 })).toBe("cut");
+    expect(planExit(t)).toBeNull(); // up 20% mid-session: held to the close
+    expect(planExit({ ...t, toClose: 51 })).toBe("close_gain");
+    expect(planExit({ ...t, toClose: 51, current: 0.119 })).toBeNull();
+    expect(planExit({ ...t, current: 0.1, armed: true, toClose: 51 })).toBeNull(); // no break-even
+    expect(planExit({ ...t, current: 0.11, stock: { ...stock, price: 56.1 }, toClose: 51 })).toBeNull(); // no TP1 sale
+    expect(planExit({ ...t, current: 0.09, daysToExpiry: 2 })).toBeNull();
+    expect(planExit({ ...t, current: 0.09, daysToExpiry: 2, toClose: 51 })).toBe("expiry_window");
+    expect(planExit({ ...t, current: 0.09, daysToExpiry: 3, toClose: 51 })).toBeNull();
+    expect(planExit({ ...t, current: 0.09, expiresToday: true, daysToExpiry: 0, toClose: 51 })).toBe("expiry_window");
+    expect(planExit({ ...t, current: 0.09, weekday: 5, toClose: 51 })).toBeNull(); // Friday switch off
+    expect(planExit({ ...t, current: 0.09, weekday: 5, toClose: 51, fridayCloseOut: true })).toBe("close_out");
+    expect(planExit({ ...t, stock: null })).toBe("trade_closed");
+  });
+
+  it("counts trading days to expiry, weekends out", () => {
+    expect(weekdaysToExpiry("2026-11-20", "2026-11-27")).toBe(5);
+    expect(weekdaysToExpiry("2026-11-25", "2026-11-27")).toBe(2);
+    expect(weekdaysToExpiry("2026-11-27", "2026-11-27")).toBe(0);
+    expect(weekdaysToExpiry("2026-11-28", "2026-11-27")).toBe(0);
+  });
 
   it("sells on the stock's stop, the app's close, half the cost, break-even once armed, the stock's TP1, and Friday's close", () => {
     expect(planExit(base)).toBeNull();
@@ -187,6 +214,17 @@ describe("the plan's brakes", () => {
   });
 });
 
+describe("autoLossCap", () => {
+  it("is half the premium paid, in dollars, to the cent; nothing for a bad fill", () => {
+    expect(autoLossCap(0.25, 1)).toBe(12.5);
+    expect(autoLossCap(0.09, 2)).toBe(9);
+    expect(autoLossCap(0.333, 1)).toBe(16.65);
+    expect(autoLossCap(0, 1)).toBe(0);
+    expect(autoLossCap(Number.NaN, 1)).toBe(0);
+    expect(autoLossCap(0.2, 0)).toBe(0);
+  });
+});
+
 describe("optionPlanPass", () => {
   const events: Record<string, unknown>[] = [];
   let armedRows: Record<string, unknown>[] = [];
@@ -228,8 +266,10 @@ describe("optionPlanPass", () => {
     expect(r.errors).toEqual([]);
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(1, creds, expect.objectContaining({ symbol: CALL, side: "buy", qty: 1, type: "limit", limitPrice: 0.1, clientOrderId: `gsps-plan-${ID}-${MON_11}` }));
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(2, creds, expect.objectContaining({ symbol: CALL, side: "sell", qty: 1, limitPrice: 0.14 }));
-    expect(String(events[1].note)).toMatch(/\+50%/);
-    expect(events.map((e) => e.action)).toEqual(["plan_open", "plan_take_profit"]);
+    expect(String(events[2].note)).toMatch(/\+50%/);
+    // Every live buy carries its own loss cap at half the premium paid: 0.09 x 100 x 1 x 0.5.
+    expect(events.map((e) => e.action)).toEqual(["plan_open", "plan_loss_cap", "plan_take_profit"]);
+    expect(events[1]).toMatchObject({ symbol: CALL, mode: "live", stop_price: 4.5, status: "active" });
     expect(events[0]).toMatchObject({ position_id: ID, mode: "live", stop_price: 18 });
   });
 
@@ -263,6 +303,8 @@ describe("optionPlanPass", () => {
     expect(planSpreadLimit(10)).toBe(0.5);
     expect(planSpreadLimit(199.99)).toBe(0.5);
     expect(planSpreadLimit(200)).toBe(0.2);
+    expect(planSpreadLimit(10, "tested")).toBe(0.1);
+    expect(planSpreadLimit(500, "tested")).toBe(0.1);
     data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(0.1, 0.06, 0.3) }); // 40% wide
     alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
@@ -509,6 +551,20 @@ describe("optionPlanPass", () => {
     await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11, { contractRule: "expected_move", dailyRange: range });
     expect(range).toHaveBeenCalledWith("RUN", MON_11);
     expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: C30, side: "buy" }));
+  });
+
+  it("the expected-move contract carries the tested exit: sold at the close up 20%, no resting take-profit", async () => {
+    alpaca.listOrders.mockResolvedValue(bought("2026-11-18T15:00:00Z"));
+    alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "x1", status: "filled", filled_qty: "1", filled_avg_price: "0.12" });
+    const fri = { isOpen: true, nextClose: Date.parse("2026-11-20T21:00:00Z") };
+    const lines = [line({ positionId: ID2, openedAt: new Date(FRI_1540 - 600_000).toISOString() }), line()];
+    await optionPlanPass(supabase, creds, account, [held({ current_price: "0.11" }) as never], fri, lines, new Set(), Date.now() + 30_000, FRI_1540, { contractRule: "expected_move" });
+    expect(alpaca.closePosition).not.toHaveBeenCalled();
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    await optionPlanPass(supabase, creds, account, [held() as never], fri, lines, new Set(), Date.now() + 30_000, FRI_1540, { contractRule: "expected_move" });
+    expect(alpaca.closePosition).toHaveBeenCalledWith(creds, CALL);
+    expect(events.some((e) => (e as { note?: string }).note?.includes("up 20%"))).toBe(true);
   });
 
   it("is flat by Friday's close and buys nothing on a Friday", async () => {
