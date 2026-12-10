@@ -382,7 +382,18 @@ function emptyParts(): Record<ReadingPart, boolean> {
 export const EXECUTE_POINTS = 7;
 export const WATCH_POINTS = 4;
 
-export function readWholeSetup(input: WholeReadingInput): WholeReading {
+/**
+ * The same reading for a side and a level already chosen elsewhere: the
+ * production buying point's side and level (W3, the owner's pick 2026-12-10,
+ * "Test it on today's buy points"). The level part holds by construction;
+ * the time, trend, volume, space and angle parts, the vetoes, the
+ * indication and the state are read exactly as `readWholeSetup` reads them.
+ */
+export function readChecksFor(input: WholeReadingInput, side: ReadingSide, levelPrice: number): WholeReading {
+  return readWholeSetup(input, { side, levelPrice });
+}
+
+export function readWholeSetup(input: WholeReadingInput, forced?: { side: ReadingSide; levelPrice: number }): WholeReading {
   const { daily, monthly } = input;
   const longDaily = input.longDaily ?? daily;
   const trends = {
@@ -410,7 +421,12 @@ export function readWholeSetup(input: WholeReadingInput): WholeReading {
   const down = votes.filter((t) => t === "bearish").length;
 
   let side: ReadingSide | null = null;
-  if (buyLevel && !sellLevel) side = "bullish";
+  let forcedLevel: ReadingLevel | null = null;
+  if (forced) {
+    side = forced.side;
+    const tp = threePoints(forced.levelPrice);
+    forcedLevel = { price: forced.levelPrice, how: "test", priorTests: swingLevels.filter((p) => Math.abs(p - forced.levelPrice) <= tp).length };
+  } else if (buyLevel && !sellLevel) side = "bullish";
   else if (sellLevel && !buyLevel) side = "bearish";
   else if (buyLevel && sellLevel) {
     // Both stand at levels: the trend settles it, or the reading keeps out.
@@ -419,7 +435,7 @@ export function readWholeSetup(input: WholeReadingInput): WholeReading {
     else return none(["doubt"]);
   } else return none(["noLevel"]);
 
-  const level = side === "bullish" ? buyLevel! : sellLevel!;
+  const level = forcedLevel ?? (side === "bullish" ? buyLevel! : sellLevel!);
   const vetoes: ReadingVeto[] = [];
   if (inNarrowRange(daily)) vetoes.push("narrowRange");
   // "The 4th time ... it nearly always goes through": three earlier tests and this one.
