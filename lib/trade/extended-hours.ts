@@ -34,6 +34,7 @@
  * order the broker will work outside the open, which neither gives alone.
  */
 
+import { isCryptoSymbol } from "@/lib/market/cryptoSymbol";
 import { equitySession, isExtended, type MarketSession } from "@/lib/market/session";
 
 export interface ExtendedHoursOrder {
@@ -44,7 +45,7 @@ export interface ExtendedHoursOrder {
   sourcePlanId?: string;
 }
 
-const isCoin = (symbol: string) => symbol.includes("/");
+const isCoin = (symbol: string) => isCryptoSymbol(symbol);
 
 /** Why this extended-hours order can't be placed, or null. Null when the flag isn't set. */
 export function extendedHoursRefusal(input: ExtendedHoursOrder, automated: boolean): { error: string; code: string } | null {
@@ -81,4 +82,45 @@ export function sessionNote(now: Date = new Date()): string | null {
   const s = equitySession(now);
   if (!isExtended(s)) return null;
   return s === "pre" ? "Premarket now (4:00 to 9:30 AM ET)." : "After-hours now (4:00 to 8:00 PM ET).";
+}
+
+/**
+ * Trading hours (owner, 2026-12-10: "The paper orders that trade outside
+ * market hours should stop. We want to create an aligned environment").
+ * Paper keeps live's hours: a share or option order fills only while the
+ * regular session is open (9:30 AM to 4:00 PM ET), and a person's own
+ * extended-hours share limit also in the premarket and after-hours. A limit
+ * placed while the market is closed waits for the open; a market order or an
+ * option is refused, with nothing placed. A coin trades around the clock.
+ */
+export function regularSessionOpen(symbol: string, now: Date = new Date()): boolean {
+  return isCoin(symbol) || equitySession(now) === "regular";
+}
+
+/** True when this order may fill at this moment: the regular session, or an extended-hours share limit in the premarket or after-hours. */
+export function canFillNow(input: ExtendedHoursOrder, now: Date = new Date()): boolean {
+  if (regularSessionOpen(input.symbol, now)) return true;
+  return extendedHoursActive(input, now) && isExtended(equitySession(now));
+}
+
+/** Why this order can't be taken now because the market is closed, or null. */
+export function outsideHoursRefusal(
+  input: ExtendedHoursOrder,
+  orderType: "market" | "limit",
+  now: Date = new Date(),
+): { error: string; code: string } | null {
+  if (regularSessionOpen(input.symbol, now)) return null;
+  if (input.assetClass === "option") {
+    return {
+      error: "The market is closed. Options trade from 9:30 AM to 4:00 PM ET only. Nothing was placed.",
+      code: "market_closed_options",
+    };
+  }
+  if (orderType === "market") {
+    return {
+      error: "The market is closed (regular hours are 9:30 AM to 4:00 PM ET), so a market order can't fill now. Set a limit and the order waits for the open, or place it then. Nothing was placed.",
+      code: "market_closed",
+    };
+  }
+  return null;
 }

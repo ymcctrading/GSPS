@@ -662,6 +662,9 @@ export async function evaluateRestingOrders(
   for (const row of data ?? []) {
     const symbol = String(row.symbol);
     if (isOption(symbol)) continue;
+    // Paper keeps live's hours (owner, 2026-12-10): a resting share order
+    // fills only in the regular session; a coin trades around the clock.
+    if (assetClassOf(symbol) !== "crypto" && equitySession() !== "regular") continue;
     const limitPrice = Number(row.limit_price);
     const side = row.side === "sell" ? "sell" : "buy";
     if (!Number.isFinite(limitPrice)) continue;

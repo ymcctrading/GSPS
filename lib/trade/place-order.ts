@@ -46,7 +46,7 @@ import { loadProIntradayUsage, PRO_INTRADAY_DAILY_LOSS_LOCK_PCT } from "@/lib/pr
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { optionTermHold } from "@/lib/options/tierMode";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
-import { extendedHoursActive, extendedHoursRefusal } from "@/lib/trade/extended-hours";
+import { canFillNow, extendedHoursActive, extendedHoursRefusal, outsideHoursRefusal, regularSessionOpen } from "@/lib/trade/extended-hours";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import {
   envCreds,
@@ -998,9 +998,10 @@ async function placeChecked(
       notes.shortWarning = hardToBorrowWarning(input.symbol, asset);
     }
   }
-  // Outside the regular session an extended-hours order keeps its limit
-  // (lib/trade/extended-hours.ts): the broker takes nothing else then.
-  const atMarket = confirmed.atMarket && !extendedHoursActive(input);
+  // Outside the regular session a confirmed entry keeps its limit
+  // (lib/trade/extended-hours.ts): it waits for the open, or works in the
+  // extended session when the person asked for that.
+  const atMarket = confirmed.atMarket && !extendedHoursActive(input) && regularSessionOpen(input.symbol);
 
   // ---- Price-increment validation -----------------------------------------
   // A price between two valid increments is refused by the broker with
@@ -1037,6 +1038,9 @@ async function placeChecked(
   // the levels belong to a new position, and a reduction opens none.
   const useBracket = !isOption && !!input.attachLevels && !isProtective;
   const orderType = submittedLimitPrice ? "limit" : "market";
+  // Paper keeps live's hours (lib/trade/extended-hours.ts, owner 2026-12-10).
+  const closedRefused = outsideHoursRefusal(input, orderType);
+  if (closedRefused) return { status: 409, body: { ...closedRefused } };
 
   // The bracket legs are prices too, and they reach the broker the same way the
   // entry does — `String(stopLoss)`. They are computed by arithmetic on bar
@@ -1182,7 +1186,9 @@ async function placeChecked(
       }
       filled = true;
     } else {
-      const market = await quotePrice(input.symbol, fillAssetClass);
+      // Outside trading hours a limit rests and fills at the open
+      // (evaluateRestingOrders), as a day order does at the broker.
+      const market = canFillNow(input) ? await quotePrice(input.symbol, fillAssetClass) : null;
       if (market != null && isTriggered(input.side, submittedLimitPrice!, market)) {
         // A limit the person priced themselves (the protocol's own entry
         // goes at the market since never-failing rule 9), or one resting from
@@ -1740,7 +1746,7 @@ async function placeLiveChecked(
   const confirmed = isProtective ? { refusal: null, atMarket: false } : await confirmEntry(supabase, userId, input);
   if (confirmed.refusal) return confirmed.refusal;
   const extended = extendedHoursActive(input);
-  const atMarket = confirmed.atMarket && !extended;
+  const atMarket = confirmed.atMarket && !extended && regularSessionOpen(input.symbol);
 
   let submittedLimitPrice = atMarket ? undefined : input.limitPrice;
   let priceCheck: ReturnType<typeof validateLimitPrice> | null = null;
@@ -1813,6 +1819,9 @@ async function placeLiveChecked(
   }
 
   const orderType = submittedLimitPrice ? "limit" : "market";
+  // The same hours as paper: no market order queued while the market is closed.
+  const closedRefused = outsideHoursRefusal(input, orderType);
+  if (closedRefused) return { status: 409, body: { ...closedRefused } };
   const submittedAt = Date.now();
 
   let order: Awaited<ReturnType<typeof placeOrder>>;

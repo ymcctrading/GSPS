@@ -57,6 +57,10 @@ vi.mock("@/lib/trade/kill-switch", async () => {
 });
 
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 const connection = { connectionId: "conn-1", creds: { key: "k", secret: "s", mode: "live" as const } };
 

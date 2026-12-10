@@ -42,6 +42,10 @@ import { getOrCreateAccount } from "@/lib/brokers/simulator";
 import { lineLots, mergedLine, placeAutomatedPyramidAdds, type PyramidMarket } from "@/lib/automation/pyramid-adds";
 import { readPyramidAdd } from "@/lib/gann/pyramid";
 import { pricePoint } from "@/lib/gann/pointScale";
+import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+// The paper book keeps live's hours: pin the clock in the regular session.
+pinRegularSession();
 
 type Row = Record<string, unknown>;
 
