@@ -113,6 +113,8 @@ const EXIT_WORDS: Record<PlanExitReason | "take_profit" | "fade", string> = {
   break_even: "Back to its cost after a 50% gain.",
   tp1: "The stock reached the plan's first level.",
   close_out: "Closing out before the bell (its expiration day, or a Friday with the Friday switch on).",
+  close_gain: "Closed the day up 20% or more.",
+  expiry_window: "Two trading days or less to expiry.",
   take_profit: "Reached its profit target.",
   fade: "Volume faded after the surge.",
 };

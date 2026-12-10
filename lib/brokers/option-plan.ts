@@ -134,6 +134,15 @@ export const OPTION_PLAN = {
   entryStopsBeforeCloseMin: 15,
   /** Engineering choice: Friday's sales start this close to the close (two runs). */
   closeOutBeforeCloseMin: 55,
+  /**
+   * The tested exit (owner, 2026-12-10, decision card "Build the tested rule
+   * first"; /mnt options-study expected-move-vs-first-target-2026-12-09):
+   * sold at the first close up 20%, out on the stock's stop, out 2 trading
+   * days before expiry, and only on a narrow spread (under 10% of the ask).
+   */
+  testedCloseGain: 0.2,
+  testedExitDaysBefore: 2,
+  testedSpreadFrac: 0.1,
   /** Engineering choices: chains read in one run, and the strike band read. */
   chainsPerRun: 3,
   strikeBand: 0.5,
@@ -258,7 +267,7 @@ export function enteredLevel(side: "long" | "short", entry: number | null | unde
   return side === "long" ? price > entry : price < entry;
 }
 
-export type PlanExitReason = "trade_closed" | "stock_stop" | "cut" | "break_even" | "tp1" | "close_out";
+export type PlanExitReason = "trade_closed" | "stock_stop" | "cut" | "break_even" | "tp1" | "close_out" | "close_gain" | "expiry_window";
 /** Exits that may spend the reserved day trade. */
 export const EMERGENCY_EXITS: ReadonlySet<PlanExitReason> = new Set(["trade_closed", "stock_stop", "cut", "break_even"]);
 
@@ -278,12 +287,29 @@ export function planExit(p: {
   fridayCloseOut?: boolean;
   /** The contract expires today: sold before the close whatever the switch says. */
   expiresToday?: boolean;
+  /**
+   * `tested` (the owner's accounts, 2026-12-10): the stock's stop, the cut,
+   * the first close up 20% and out 2 trading days before expiry; no
+   * break-even, no TP1 sale. Unset: the earlier plan.
+   */
+  rule?: "tested";
+  /** Trading days (weekdays) from today to the contract's expiration; read by the tested rule. */
+  daysToExpiry?: number;
 }): PlanExitReason | null {
   if (!p.stock) return "trade_closed";
   const { side, price, stop, tp1 } = p.stock;
   if (Number.isFinite(price) && stop != null && (side === "long" ? price <= stop : price >= stop)) return "stock_stop";
   const priced = Number.isFinite(p.current) && p.avgEntry > 0;
   if (priced && p.current <= p.avgEntry * (1 - OPTION_PLAN.cut) + 1e-9) return "cut";
+  if (p.rule === "tested") {
+    // Read at the session's last two runs, so a "close" is the day's close.
+    const atClose = !(p.toClose > OPTION_PLAN.closeOutBeforeCloseMin);
+    if (!atClose) return null;
+    if (p.expiresToday || (p.daysToExpiry != null && p.daysToExpiry <= OPTION_PLAN.testedExitDaysBefore)) return "expiry_window";
+    if (priced && p.current >= p.avgEntry * (1 + OPTION_PLAN.testedCloseGain) - 1e-9) return "close_gain";
+    if (p.sameDay || (p.fridayCloseOut === true && p.weekday === 5)) return "close_out";
+    return null;
+  }
   if (priced && p.armed && p.current <= p.avgEntry) return "break_even";
   if (Number.isFinite(price) && tp1 != null && (side === "long" ? price >= tp1 : price <= tp1)) return "tp1";
   const closingDay = p.sameDay || p.expiresToday || (p.fridayCloseOut === true && p.weekday === 5);
@@ -298,6 +324,8 @@ const EXIT_NOTE: Record<PlanExitReason, string> = {
   break_even: "Back to its cost after a 50% gain; sold at break-even.",
   tp1: "The stock reached the trade's TP1; sold.",
   close_out: "Close-out before the bell (its expiration day, a Friday with the Friday switch on, or a same-day test); sold.",
+  close_gain: "Closing the day up 20% or more; sold at the close.",
+  expiry_window: "Two trading days or less to expiry; sold at the close.",
 };
 
 export interface PlanGateInput {
@@ -353,8 +381,22 @@ export function planEntryHold(g: PlanGateInput): string | null {
   return null;
 }
 
-/** The widest spread taken, as a fraction of the ask, at this trade budget. */
-export function planSpreadLimit(budget: number): number {
+/** The automatic loss cap on a filled live buy: the plan's cut (half the premium), in dollars, to the cent. */
+export function autoLossCap(premium: number, qty: number): number {
+  if (!(premium > 0) || !(qty > 0)) return 0;
+  return Math.round(premium * 100 * qty * OPTION_PLAN.cut * 100) / 100;
+}
+
+/** Weekdays after `today` up to and including `expiration` (YYYY-MM-DD); 0 on the expiration day. Holidays are not taken out (engineering choice). */
+export function weekdaysToExpiry(today: string, expiration: string): number {
+  let n = 0;
+  for (let d = today; d < expiration && n < 400; d = nextWeekday(d)) n++;
+  return n;
+}
+
+/** The widest spread taken, as a fraction of the ask, at this trade budget (the tested rule: 10% at any budget). */
+export function planSpreadLimit(budget: number, rule?: "tested"): number {
+  if (rule === "tested") return OPTION_PLAN.testedSpreadFrac;
   return budget < OPTION_PLAN.smallBudget - 1e-6 ? OPTION_PLAN.smallBudgetSpreadFrac : OPTION_PLAN.maxSpreadFrac;
 }
 
@@ -531,6 +573,8 @@ export async function optionPlanPass(
   // (ref: SRC-001 Ch. 19A, PDF 447, "good 30 days"), strike inside the
   // expected move. A same-day test keeps today's expiration.
   const expectedMove = !sameDay && opts.contractRule === "expected_move";
+  // The expected-move contract carries the tested exit (owner, 2026-12-10).
+  const exitRule: "tested" | undefined = opts.contractRule === "expected_move" ? "tested" : undefined;
   const minDays = sameDay ? 0 : expectedMove ? GANN_OPTION_DAYS : OPTION_PLAN.minDays;
   const dailyRange = opts.dailyRange ?? readDailyRange;
   const result: PlanResult = { placed: 0, held: [], errors: [] };
@@ -605,9 +649,11 @@ export async function optionPlanPass(
     const current = valueOf(p);
     const u = parseOccSymbol(p.symbol)?.underlying ?? "";
     const stock = line ? { side: line.side, price: num(ranges.get(u)?.price), stop: line.stop, tp1: line.tp1 } : null;
-    const expiresToday = parseOccSymbol(p.symbol)?.expiration === today;
+    const expiration = parseOccSymbol(p.symbol)?.expiration;
+    const expiresToday = expiration === today;
+    const daysToExpiry = expiration ? weekdaysToExpiry(today, expiration) : undefined;
     const memberHold = holdHonoured(overrides.get(p.symbol.toUpperCase())) && !expiresToday;
-    const planReason = planExit({ avgEntry: avg, current, armed: !!id && armed.has(id), stock, toClose, weekday, sameDay, fridayCloseOut, expiresToday });
+    const planReason = planExit({ avgEntry: avg, current, armed: !!id && armed.has(id), stock, toClose, weekday, sameDay, fridayCloseOut, expiresToday, rule: exitRule, daysToExpiry });
     if (memberHold && planReason) result.held.push(`${p.symbol}: ${planReason} sale not made; the member is holding it under their own loss cap.`);
     return { p, id: id ?? randomUUID(), avg, current, reason: memberHold ? null : planReason, memberHold };
   });
@@ -663,7 +709,8 @@ export async function optionPlanPass(
   for (const { p, id, avg, current, memberHold } of stillHeld) {
     if (Date.now() > deadline) break;
     // A held contract is the member's to run: no break-even arming, no resting take-profit.
-    if (memberHold) continue;
+    // The tested exit sells at the close instead of resting a take-profit.
+    if (memberHold || exitRule === "tested") continue;
     try {
       if (avg > 0 && Number.isFinite(current) && current >= avg * (1 + OPTION_PLAN.breakEvenAfter) - 1e-9 && !armed.has(id)) {
         armed.add(id);
@@ -793,7 +840,7 @@ export async function optionPlanPass(
       const perDay = expectedMove ? await dailyRange(sym, now).catch(() => null) : null;
       const c = chooseLiveContract(chain, {
         underlying: sym, type, underlyingPrice: price, budget, today, minDays, maxDays: OPTION_PLAN.maxDays,
-        maxSpreadFrac: planSpreadLimit(budget), openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
+        maxSpreadFrac: planSpreadLimit(budget, exitRule), openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
         ...(expectedMove ? { expectedMove: { perDay: perDay ?? NaN } } : { strikeTarget: l.tp1 }),
       });
       if ("reason" in c) {
@@ -815,8 +862,22 @@ export async function optionPlanPass(
         ...fills(s),
       }, mode);
       const got = num(s.filled_qty);
+      // Live: every filled buy carries its own loss cap at the plan's cut (half
+      // the premium paid), so the minute guard (`live-loss-guard.ts`) holds the
+      // loss between the plan's half-hourly runs (owner, 2026-12-09: "This $50
+      // is all you get. So it must be traded precisely"). The member may change
+      // or lift it on the Automation page.
+      const paid = num(s.filled_avg_price);
+      if (mode === "live" && got > 0 && paid > 0) {
+        const capDollars = autoLossCap(paid, got);
+        await logEvent(supabase, {
+          position_id: l.positionId, symbol: c.symbol, side: "long", action: "plan_loss_cap", qty: got, sim_price: null, stop_price: capDollars,
+          broker_order_id: null, status: "active", note: `Automatic loss cap: half the premium paid ($${capDollars.toFixed(2)} on ${got} at ${paid}).`,
+        }, mode).catch((e) => result.errors.push(`plan loss cap ${c.symbol}: ${e instanceof Error ? e.message : String(e)}`));
+      }
       // Bought today: its take-profit rests today only with a day trade to spare beyond the reserve.
-      if (got > 0 && free >= 1 + OPTION_PLAN.dayTradeReserve) {
+      // The tested exit rests none: it sells at the close.
+      if (exitRule !== "tested" && got > 0 && free >= 1 + OPTION_PLAN.dayTradeReserve) {
         const { order: tpOrder, tp } = await restTakeProfit(creds, c.symbol, got, num(s.filled_avg_price), `${CLIENT_PREFIX}tp-${l.positionId}-${now}`, tpGain);
         result.placed++;
         await logEvent(supabase, { position_id: l.positionId, symbol: c.symbol, side: "long", action: "plan_take_profit", qty: got, sim_price: null, stop_price: null, broker_order_id: tpOrder.id, status: tpOrder.status, note: `Limit ${tp} (${tpLabel}).` }, mode);
