@@ -82,6 +82,7 @@ import {
   twoSidedDoubt,
   rankArmedPatterns,
 } from "@/lib/scan/entrySelection";
+import { readWholeSetup, readingMask } from "@/lib/gann/wholeReading";
 import { isLargeCapStock } from "@/lib/strat/large-cap";
 import { readLiquidity } from "@/lib/scan/liquidity";
 import { levelCharts, mondayOf, yearCycleMonths } from "@/lib/scan/levelCharts";
@@ -702,6 +703,8 @@ export interface ReplayTrade {
   score?: number;
   /** Both sides' cases for the session it armed on, when `sideRule` is not "trend" (`SideCase`). */
   sideCase?: Record<"bullish" | "bearish", SideCase>;
+  /** The whole reading of the session it armed on (`sideRule` "whole", "wholeTrend" or "wholeLevel"). */
+  reading?: ReplayReading;
   outputState?: ScanDecision["outputState"];
   /**
    * Which of the score's criteria passed on this setup, keyed by the stable
@@ -1095,10 +1098,29 @@ interface SessionArm {
   largeCap: boolean;
   /** Both sides' cases, read when `sideRule` is not "trend". */
   cases?: Record<"bullish" | "bearish", SideCase>;
+  /** The whole reading, for the "whole" side rules. */
+  reading?: ReplayReading;
 }
 
 /** How the session's side is chosen (`ReplayOptions.sideRule`). */
-export type SideRule = "trend" | "both" | "evidence";
+export type SideRule = "trend" | "both" | "evidence" | "whole" | "wholeTrend" | "wholeLevel";
+
+/**
+ * The whole reading a session armed on (`lib/gann/wholeReading.ts`), for
+ * `sideRule` "whole" and its two parts alone: "wholeTrend" (the side the
+ * trends' majority reads, no level) and "wholeLevel" (the side the level
+ * reads, no trend, vetoes or gates), so a study can measure what the parts
+ * create together against each part alone.
+ */
+export interface ReplayReading {
+  side: "bullish" | "bearish" | null;
+  state: "execute" | "watch" | "none";
+  points: number;
+  mask: string;
+  vetoes: string;
+  againstAllThree: boolean;
+  indication: string | null;
+}
 
 /**
  * One side's case for a session, read from the sessions before it: the nine
@@ -1281,7 +1303,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     sideRule = "trend",
     evidenceMargin = 2,
   } = options;
-  if (sideRule !== "trend" && sideRule !== "both" && sideRule !== "evidence") throw new Error(`Unknown sideRule ${JSON.stringify(sideRule)}`);
+  if (!(["trend", "both", "evidence", "whole", "wholeTrend", "wholeLevel"] as string[]).includes(sideRule)) throw new Error(`Unknown sideRule ${JSON.stringify(sideRule)}`);
+  const wholeRule = sideRule === "whole" || sideRule === "wholeTrend" || sideRule === "wholeLevel";
   const profile = exitProfile === undefined ? null : getExitProfile(exitProfile);
   if (exitProfile !== undefined && !profile) throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)}`);
   if (profile && protectProfits) throw new Error("exitProfile and protectProfits both set the exit legs; pick one");
@@ -1419,7 +1442,31 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // #395, finding 4).
       const largeCap = isLargeCapStock(symbol, assetClass, readLiquidity(priorSessions));
       let cases: SessionArm["cases"];
-      if (sideRule === "trend") {
+      let reading: ReplayReading | undefined;
+      if (wholeRule) {
+        if (entryDaily.length > 0) {
+          const monthlyBefore = (monthlyBars ?? []).filter((b) => b.t.slice(0, 7) < date.slice(0, 7));
+          const longDaily = dailyBars.filter((b) => b.t.slice(0, 10) < date);
+          const r = readWholeSetup({ daily: entryDaily, longDaily, monthly: monthlyBefore, older: chart.older });
+          reading = {
+            side: r.side, state: r.state, points: r.points, mask: readingMask(r), vetoes: r.vetoes.join(","),
+            againstAllThree: r.againstAllThree, indication: r.indication?.kind ?? null,
+          };
+          let side: "bullish" | "bearish" | null = null;
+          if (sideRule === "whole") side = r.state === "none" ? null : r.side;
+          else if (sideRule === "wholeLevel") side = r.level ? r.side : null;
+          else {
+            const up = [r.trends.monthly, r.trends.weekly, r.trends.daily].filter((t) => t === "bullish").length;
+            const down = [r.trends.monthly, r.trends.weekly, r.trends.daily].filter((t) => t === "bearish").length;
+            side = up > down ? "bullish" : down > up ? "bearish" : null;
+          }
+          const trigger = side ? entryOf(side) : null;
+          if (side && trigger) {
+            const setupKind: SetupKind = isWithGannTrend(context.macroTrends, side) ? "continuation" : "reversion";
+            triggers.push(sessionTrigger(setupKind, trigger, false));
+          }
+        }
+      } else if (sideRule === "trend") {
         if (entryDaily.length > 0) {
           const chosen = chooseSessionEntry(context.macroTrends, entryOf, entryDaily[entryDaily.length - 1].c, entryAlignment);
           if (chosen) triggers.push(sessionTrigger(chosen.setupKind, chosen.trigger, chosen.inDoubt));
@@ -1479,7 +1526,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           if (winner?.trigger) triggers.push(sessionTrigger(winner.setupKind, winner.trigger, inDoubt));
         }
       }
-      arm = { context, triggers, largeCap, ...(cases ? { cases } : {}) };
+      arm = { context, triggers, largeCap, ...(cases ? { cases } : {}), ...(reading ? { reading } : {}) };
     }
     armByDate.set(date, arm);
     return arm;
@@ -1875,6 +1922,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           }), sessionPlanReady.get(planKey)),
           largeCap,
           ...(arm.cases ? { sideCase: arm.cases } : {}),
+          ...(arm.reading ? { reading: arm.reading } : {}),
           yearCycleHits: monthlyBars ? yearCycleHitsAt(monthlyBars, firingBar.t, trigger.direction) : undefined,
           selectionStrength: selectionStrength(trigger.direction, arm.context.disclosedRules.leadership, arm.context.disclosedRules.weakStock, arm.context.pillarFacts.universeRank),
           barsHeld: 1,
@@ -1947,6 +1995,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           }), sessionPlanReady.get(planKey)),
           largeCap,
           ...(arm.cases ? { sideCase: arm.cases } : {}),
+          ...(arm.reading ? { reading: arm.reading } : {}),
           yearCycleHits: monthlyBars ? yearCycleHitsAt(monthlyBars, fillBar.t, trigger.direction) : undefined,
           selectionStrength: selectionStrength(trigger.direction, arm.context.disclosedRules.leadership, arm.context.disclosedRules.weakStock, arm.context.pillarFacts.universeRank),
           barsHeld: walked.barsHeld,
@@ -2017,6 +2066,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           }), sessionPlanReady.get(planKey)),
         largeCap,
         ...(arm.cases ? { sideCase: arm.cases } : {}),
+          ...(arm.reading ? { reading: arm.reading } : {}),
         yearCycleHits: monthlyBars ? yearCycleHitsAt(monthlyBars, fillBar.t, trigger.direction) : undefined,
         selectionStrength: selectionStrength(trigger.direction, arm.context.disclosedRules.leadership, arm.context.disclosedRules.weakStock, arm.context.pillarFacts.universeRank),
         crossedLevel: planLevel,
