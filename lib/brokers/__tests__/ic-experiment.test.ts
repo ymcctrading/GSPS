@@ -8,7 +8,7 @@ const { alpaca, data } = vi.hoisted(() => ({
 vi.mock("@/lib/brokers/alpaca", () => alpaca);
 vi.mock("@/lib/data/alpaca", () => data);
 
-import { chooseCondor, chooseDebitSpread, chooseLongOption, exitReason, markValue, runIcExperiment, XIC, type Quote } from "@/lib/brokers/ic-experiment";
+import { allLegsUnbid, chooseCondor, chooseDebitSpread, chooseLongOption, exitReason, markValue, netFillOf, runIcExperiment, XIC, type Quote, type TradeRecord } from "@/lib/brokers/ic-experiment";
 
 const q = (strike: number, bid: number, ask: number, cp: "C" | "P" = "P", delta: number | null = null): Quote => ({
   symbol: `SPY261218${cp}${String(strike * 1000).padStart(8, "0")}`, strike, bid, ask, delta,
@@ -80,7 +80,7 @@ type Row = Record<string, unknown> & { id: number; created_at: string; action: s
 function fakeDb(rows: Row[]) {
   const supabase = {
     from: () => ({
-      select: () => ({ eq: () => ({ like: () => ({ order: async () => ({ data: rows.map((r) => ({ ...r })), error: null }) }) }) }),
+      select: () => ({ eq: () => ({ in: (_c: string, acts: string[]) => ({ order: () => ({ range: async (f: number, t: number) => ({ data: rows.filter((r) => acts.includes(String(r.action))).slice(f, t + 1).map((r) => ({ ...r })), error: null }) }) }) }) }),
       insert: async (r: Row) => { rows.push({ ...r, id: rows.length + 1, created_at: new Date(now).toISOString() }); return { error: null }; },
     }),
   } as unknown as SupabaseClient;
@@ -222,5 +222,73 @@ describe("runIcExperiment", () => {
     await runIcExperiment(db, paper, now + 5 * 60000);
     expect(alpaca.placeSpreadOrder.mock.calls.filter((c) => c[1].legs.length === 4)).toHaveLength(0);
     expect(rows.filter((r) => r.position_id === pre.position_id).at(-1)!.broker_order_id).toBe("late");
+  });
+
+  it("a send that throws after the broker accepted it is adopted, not marked an error", async () => {
+    const rows: Row[] = [];
+    let thrown = false;
+    alpaca.placeSpreadOrder.mockImplementation(async (_c: unknown, a: { legs: unknown[]; clientOrderId: string }) => {
+      if (a.legs.length === 4) { thrown = true; throw new Error("socket hang up"); }
+      return { id: "d1", status: "new" };
+    });
+    alpaca.getOrderByClientId.mockImplementation(async (_c: unknown, id: string) => (thrown && id.endsWith("-e1") ? { id: "accepted", status: "new" } : null));
+    await runIcExperiment(fakeDb(rows), paper, now);
+    expect(rows.some((r) => r.action === "xic_error")).toBe(false);
+    expect(rows.some((r) => r.action === "xic_entry" && r.broker_order_id === "accepted")).toBe(true);
+  });
+
+  it("a debit spread at its stop with no natural credit but a leg still bid sends a one-cent close, never books 0", async () => {
+    const rows: Row[] = [];
+    await runIcExperiment(fakeDb(rows), paper, now);
+    const pds = rows.find((r) => r.action === "xic_entry" && r.broker_order_id && String(r.note).includes('"structure":"PDS"'))!;
+    alpaca.getOrder.mockImplementation(async (_c: unknown, id: string) => (id === pds.broker_order_id
+      ? { id, status: "filled", filled_avg_price: "0.20", filled_qty: "1", filled_at: "t", legs: [{ side: "buy", filled_avg_price: "0.30" }, { side: "sell", filled_avg_price: "0.10" }] }
+      : { id, status: "canceled" }));
+    now += 30 * 60000;
+    await runIcExperiment(fakeDb(rows), paper, now);
+    expect(rows.some((r) => r.action === "xic_filled" && r.position_id === pds.position_id)).toBe(true);
+    // Long leg bid 0.02, short leg ask 0.05: natural credit below 0, mid 0.00 (at the stop), long still bid.
+    data.fetchOptionSnapshots.mockImplementation(async (a: { symbols?: string[] }) => {
+      const out: Record<string, unknown> = {};
+      const legs = JSON.parse(String(pds.note).slice(String(pds.note).indexOf("{"))).legs as { symbol: string; side: string }[];
+      for (const sym of a.symbols ?? []) out[sym] = { latestQuote: legs.find((l) => l.symbol === sym)?.side === "buy" ? { bp: 0.02, ap: 0.04 } : { bp: 0, ap: 0.05 } };
+      return out;
+    });
+    now += 30 * 60000;
+    await runIcExperiment(fakeDb(rows), paper, now);
+    expect(rows.some((r) => r.action === "xic_closed" && r.position_id === pds.position_id)).toBe(false);
+    const close = alpaca.placeSpreadOrder.mock.calls.filter((c) => String(c[1].clientOrderId).endsWith("-x1") && c[1].legs.length === 2).at(-1)!;
+    expect(close[1].limitPrice).toBeCloseTo(-0.01, 9);
+  });
+
+  it("reads past the first 1,000 log rows", async () => {
+    const rows: Row[] = [];
+    for (let i = 0; i < 1000; i++) rows.push({ id: i + 1, created_at: new Date(now).toISOString(), position_id: `old${i}`, action: "xic_skip", status: "skipped", broker_order_id: null, note: null } as Row);
+    await runIcExperiment(fakeDb(rows), paper, now);
+    const placed = alpaca.placeSpreadOrder.mock.calls.length + alpaca.placeOrder.mock.calls.length;
+    // The second pass sees the entries logged after row 1,000 and sends nothing new.
+    alpaca.getOrder.mockResolvedValue({ id: "x", status: "new" });
+    await runIcExperiment(fakeDb(rows), paper, now + 5 * 60000);
+    expect(alpaca.placeSpreadOrder.mock.calls.length + alpaca.placeOrder.mock.calls.length).toBe(placed);
+    expect(alpaca.getOrder).toHaveBeenCalled();
+  });
+});
+
+describe("netFillOf and allLegsUnbid", () => {
+  const ic = { structure: "IC", legs: [{}, {}, {}, {}] } as unknown as TradeRecord;
+  const ds = { structure: "PDS", legs: [{}, {}] } as unknown as TradeRecord;
+  const none = async () => ({ legs: [] }) as never;
+  it("keeps the sign and refuses a fill on the wrong side", async () => {
+    expect(await netFillOf({ id: "a", filled_avg_price: "-0.79" } as never, ic, true, none)).toBe(0.79);
+    await expect(netFillOf({ id: "a", filled_avg_price: "0.79" } as never, ic, true, none)).rejects.toThrow(/wrong sign/);
+    expect(await netFillOf({ id: "b", filled_avg_price: "0.20" } as never, ds, true, none)).toBe(0.2);
+    await expect(netFillOf({ id: "b", legs: [{ side: "buy", filled_avg_price: "0.10" }, { side: "sell", filled_avg_price: "0.30" }] } as never, ds, true, none)).rejects.toThrow(/wrong sign/);
+    expect(await netFillOf({ id: "c", legs: [{ side: "sell", filled_avg_price: "0.12" }, { side: "buy", filled_avg_price: "0.02" }] } as never, ds, false, none)).toBe(0.1);
+  });
+  it("calls a position worthless only when every leg is quoted with no bid", () => {
+    const q = new Map<string, Quote>([["A", { symbol: "A", strike: 1, bid: 0, ask: 0.05, delta: null }], ["B", { symbol: "B", strike: 2, bid: 0.01, ask: 0.03, delta: null }]]);
+    expect(allLegsUnbid([{ symbol: "A", side: "buy", strike: 1 }], q)).toBe(true);
+    expect(allLegsUnbid([{ symbol: "A", side: "buy", strike: 1 }, { symbol: "B", side: "sell", strike: 2 }], q)).toBe(false);
+    expect(allLegsUnbid([{ symbol: "Z", side: "buy", strike: 1 }], q)).toBe(false);
   });
 });

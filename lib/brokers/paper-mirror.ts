@@ -66,6 +66,8 @@
 import { DAY_TRADE_LIMIT_ACTIVE } from "@/lib/brokers/day-trade-rule";
 import { randomUUID } from "node:crypto";
 import { runIcExperiment } from "@/lib/brokers/ic-experiment";
+/** Engineering choice: the most one pass gives the paper options experiment (EXP-OPT-IC). */
+const IC_EXPERIMENT_SLICE_MS = 10_000;
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   cancelOrder,
@@ -1048,7 +1050,8 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
     if (mode === "paper") await placePaperIdeas(supabase, planCreds, Date.now()).catch((err) => result.errors.push(`paper idea: ${err instanceof Error ? err.message : String(err)}`));
     // EXP-OPT-IC v1 (owner, 2026-12-11): a one-week paper-only options test, batch 2026-12-14..18 only.
     if (mode === "paper" && (await isMarketOpen(planCreds).catch(() => false))) {
-      await runIcExperiment(supabase, planCreds, Date.now(), started + 50_000)
+      // A small fixed slice, so the experiment never starves the live pass that follows in the same route.
+      await runIcExperiment(supabase, planCreds, Date.now(), Date.now() + IC_EXPERIMENT_SLICE_MS)
         .then((x) => { result.placed += x.placed; result.errors.push(...x.errors); })
         .catch((err) => result.errors.push(`ic experiment: ${err instanceof Error ? err.message : String(err)}`));
     }

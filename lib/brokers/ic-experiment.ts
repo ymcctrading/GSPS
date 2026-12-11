@@ -9,10 +9,11 @@
  * new version, never an edit of v1.
  *
  * Hard limits: paper keys only (refuses any other account), the batch dates
- * only, nothing user-facing. It never goes through `lib/trade/place-order.ts`
- * (that path is for entries carrying the protocol's stock levels; these are
- * experiment orders on the paper account) and it touches only contracts it
- * opened itself.
+ * only, nothing user-facing. It never goes through `lib/trade/place-order.ts`,
+ * under the owner's written exception for paper-only option orders (2026-12-11
+ * 11:26 AM ET, project thread message cmsg_014WTDmHdqsoevabx7gCtnsm4iXiX5tLhS38YTV5uQ599T:
+ * "yes"). Live orders still go through place-order.ts. It touches only
+ * contracts it opened itself.
  *
  * State lives in `paper_mirror_events` (mode `paper`, actions `xic_*`): each
  * trade is one `position_id`; its rows carry a JSON record in `note`.
@@ -147,6 +148,14 @@ export function markValue(structure: Structure, legs: Leg[], q: Map<string, Quot
   return v;
 }
 
+/** True when every leg is quoted with no bid (nothing can be sold). A missing quote is not "unbid". */
+export function allLegsUnbid(legs: Leg[], q: Map<string, Quote>): boolean {
+  return legs.length > 0 && legs.every((l) => {
+    const x = q.get(l.symbol);
+    return x != null && !(x.bid > 0);
+  });
+}
+
 /** §4/§5 exits, first met. `entry` is the credit (IC) or cost (others) per share; `value` is markValue at mid. */
 export function exitReason(structure: Structure, entry: number, maxLoss: number, value: number, day: string, minutes: number): "target" | "stop" | "time" | null {
   if (day === XIC.timeExitDay && minutes >= XIC.timeExitMin) return "time";
@@ -214,6 +223,41 @@ function toQuotes(snaps: Record<string, unknown>): { puts: Quote[]; calls: Quote
   return { puts, calls, all };
 }
 
+/** Every action this module writes. */
+export const XIC_ACTIONS = ["xic_entry", "xic_cancel", "xic_filled", "xic_exit", "xic_closed", "xic_skip", "xic_error"] as const;
+const XIC_PAGE = 1000;
+
+/**
+ * The net price per share of a filled order, as a positive number, after checking its sign against
+ * what the structure must be: opening an IC and closing a debit spread take a credit; opening a
+ * debit spread and closing an IC pay a debit. A single leg's price is unsigned. A multi-leg price
+ * is rebuilt from its legs (sells less buys) when they carry fills, else read from the parent
+ * (Alpaca: positive is a debit, negative a credit). A wrong sign throws instead of being hidden.
+ */
+export async function netFillOf(o: AlpacaOrder, rec: TradeRecord, opening: boolean, nested: (id: string) => Promise<AlpacaOrder>): Promise<number> {
+  const num = (x: unknown) => (x == null || String(x).trim() === "" ? NaN : Number(x));
+  if (rec.legs.length === 1) {
+    const p = num(o.filled_avg_price);
+    if (!(p > 0)) throw new Error(`order ${o.id}: no fill price yet`);
+    return p;
+  }
+  const wantCredit = rec.structure === "IC" ? opening : !opening;
+  let legs = o.legs ?? [];
+  if (!legs.length || legs.some((l) => !Number.isFinite(num(l.filled_avg_price)))) legs = (await nested(o.id)).legs ?? [];
+  let credit: number;
+  if (legs.length && legs.every((l) => Number.isFinite(num(l.filled_avg_price)))) {
+    credit = legs.reduce((a, l) => a + (l.side === "sell" ? 1 : -1) * num(l.filled_avg_price), 0);
+  } else {
+    const own = num(o.filled_avg_price);
+    if (!Number.isFinite(own) || own === 0) throw new Error(`order ${o.id}: no fill price yet`);
+    credit = -own;
+  }
+  if (wantCredit ? !(credit > 0) : !(credit < 0)) {
+    throw new Error(`order ${o.id}: fill ${credit.toFixed(4)} has the wrong sign for ${rec.structure} ${opening ? "open" : "close"} (expected a ${wantCredit ? "credit" : "debit"})`);
+  }
+  return Math.round(Math.abs(credit) * 10_000) / 10_000;
+}
+
 const FINAL = new Set(["filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended"]);
 
 export interface XicResult { placed: number; notes: string[]; errors: string[] }
@@ -226,14 +270,21 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
   if (!XIC.batchDays.includes(day)) return out;
   const minutes = nyMinutes(now);
 
-  const { data, error } = await supabase
-    .from("paper_mirror_events")
-    .select("id, created_at, position_id, action, status, broker_order_id, note")
-    .eq("mode", "paper")
-    .like("action", "xic_%")
-    .order("id", { ascending: true });
-  if (error) throw new Error(`paper_mirror_events: ${error.message}`);
-  const rows = (data ?? []) as EventRow[];
+  // Exact actions (a LIKE pattern's "_" is a wildcard), read in pages (the API caps a read at 1,000 rows).
+  const rows: EventRow[] = [];
+  for (let from = 0; ; from += XIC_PAGE) {
+    const { data, error } = await supabase
+      .from("paper_mirror_events")
+      .select("id, created_at, position_id, action, status, broker_order_id, note")
+      .eq("mode", "paper")
+      .in("action", XIC_ACTIONS as unknown as string[])
+      .order("id", { ascending: true })
+      .range(from, from + XIC_PAGE - 1);
+    if (error) throw new Error(`paper_mirror_events: ${error.message}`);
+    const page = (data ?? []) as EventRow[];
+    rows.push(...page);
+    if (page.length < XIC_PAGE) break;
+  }
   const trades = new Map<string, EventRow[]>();
   for (const r of rows) trades.set(r.position_id, [...(trades.get(r.position_id) ?? []), r]);
 
@@ -274,6 +325,13 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
     try {
       o = await send(r, clientOrderId, opening, limit);
     } catch (err) {
+      // A send that throws may still have reached the broker (a timeout after acceptance): look first.
+      const accepted = await getOrderByClientId(creds, clientOrderId).catch(() => null);
+      if (accepted) {
+        out.placed++;
+        await log(positionId, action, r, accepted);
+        return;
+      }
       const reason = `broker refused: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
       if (action === "xic_entry") await log(positionId, "xic_error", { ...r, reason }, null, "error");
       throw err;
@@ -282,16 +340,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
     await log(positionId, action, r, o);
   };
 
-  // The net price per share of a filled order. A multi-leg parent may carry no average of its own:
-  // then it is rebuilt from its legs (sells less buys), unsigned.
-  const netFill = async (o: AlpacaOrder): Promise<number> => {
-    const own = Math.abs(Number(o.filled_avg_price));
-    if (Number.isFinite(own) && own > 0) return own;
-    const legs = (o.legs?.length ? o.legs : (await getOrder(creds, o.id, { nested: true })).legs) ?? [];
-    const prices = legs.map((l) => (l.filled_avg_price == null || String(l.filled_avg_price).trim() === "" ? NaN : Number(l.filled_avg_price)));
-    if (legs.length === 0 || prices.some((x) => !Number.isFinite(x))) throw new Error(`order ${o.id}: no fill price yet`);
-    return Math.abs(legs.reduce((a, l, i) => a + (l.side === "sell" ? 1 : -1) * prices[i], 0));
-  };
+  const netFill = async (o: AlpacaOrder, rec: TradeRecord, opening: boolean): Promise<number> => netFillOf(o, rec, opening, (id) => getOrder(creds, id, { nested: true }));
 
   // Cancel, then wait a few seconds for the broker to settle it, so a re-send can follow in the same pass.
   const cancelAndSettle = async (id: string): Promise<AlpacaOrder> => {
@@ -332,7 +381,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
 
       if (last.action === "xic_entry" || last.action === "xic_cancel") {
         if (order?.status === "filled") {
-          const fill = await netFill(order);
+          const fill = await netFill(order, lastRec, true);
           const isIC = first.structure === "IC";
           const maxLoss = r2((isIC ? (lastRec.width ?? 0) - fill : fill) * 100);
           const slippage = r2((isIC ? (lastRec.entryMid ?? fill) - fill : fill - (lastRec.entryMid ?? fill)) * 100);
@@ -383,7 +432,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
 
       if (last.action === "xic_exit") {
         if (order?.status === "filled") {
-          await settle(await netFill(order), order, lastRec.exitReason ?? "?", lastRec.exitMid ?? null);
+          await settle(await netFill(order, held, false), order, lastRec.exitReason ?? "?", lastRec.exitMid ?? null);
           continue;
         }
         if (order && !FINAL.has(order.status)) {
@@ -402,14 +451,19 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
       let limit: number;
       if (isIC) {
         limit = Math.min(ceilCent(Math.max(natural, 0.01)), held.width ?? Infinity);
-      } else {
-        if (!(natural > 0)) {
-          // Nothing bids for it: worth nothing to sell. Logged at 0 (expires worthless).
-          if (reason === "time" || reason === "stop") await settle(0, null, `${reason} (no bid: worthless)`, r2(valueMid));
-          continue;
-        }
+      } else if (natural > 0) {
         limit = floorCent(natural);
         if (!(limit > 0)) limit = 0.01;
+      } else {
+        // Settled at 0 only when every leg is worthless (no bid on any leg): then nothing is left
+        // to sell and every leg is left to expire. While any leg still has a bid the position is
+        // not worthless, so a closing order goes out at one cent of credit and is re-sent each
+        // pass until it fills or the legs lose their bids.
+        if (allLegsUnbid(held.legs, q)) {
+          if (reason === "time" || reason === "stop") await settle(0, null, `${reason} (no bid on any leg: left to expire)`, r2(valueMid));
+          continue;
+        }
+        limit = 0.01;
       }
       const recX: TradeRecord = { ...held, exitReason: reason, exitMid: r2(valueMid), natural: r2(natural), limit };
       await sendLogged(positionId, "xic_exit", recX, `xic1-${positionId.slice(0, 8)}-x${n}`, false, isIC ? limit : held.legs.length === 1 ? limit : -limit);
@@ -430,6 +484,9 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
     if (rec.structure === "IC" && !["xic_closed", "xic_skip", "xic_error"].includes(lastAction)) openIC.add(rec.underlying);
   }
   for (const [und, width] of Object.entries(XIC.underlyings)) {
+    // Decided (review finding 4, 2026-12-11): the comparators are placed "at the same pass as
+    // each IC entry" (pre-registration §5), so a pass with no IC entry for an underlying (one
+    // already started today, or an IC still open) places no comparators for it either.
     if (startedToday.has(und) || openIC.has(und)) continue;
     if (Date.now() > deadline) { out.errors.push("xic: run deadline reached before entries"); break; }
     try {
