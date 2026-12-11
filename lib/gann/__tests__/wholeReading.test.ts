@@ -3,6 +3,7 @@ import type { Bar } from "@/lib/types";
 import {
   indicationFor,
   inNarrowRange,
+  insideNarrowRange,
   inSeasonalWindow,
   levelFor,
   readWholeSetup,
@@ -143,5 +144,48 @@ describe("readWholeSetup sale rule", () => {
       expect(gated.state).toBe("none");
     }
     expect(gated.side === any.side).toBe(true);
+  });
+});
+
+describe("insideNarrowRange (W4, fixed veto)", () => {
+  const narrow = Array.from({ length: 20 }, (_, i) => flat(i, 100 + (i % 2)));
+  it("vetoes an entry inside the narrow range", () => {
+    expect(insideNarrowRange(narrow, "bullish", 101)).toBe(true);
+    expect(insideNarrowRange(narrow, "bearish", 100)).toBe(true);
+  });
+  it("does not veto the crossing of its top or the break of its bottom", () => {
+    expect(insideNarrowRange(narrow, "bullish", 101.6)).toBe(false);
+    expect(insideNarrowRange(narrow, "bearish", 99.4)).toBe(false);
+  });
+  it("does not veto when the range is wide", () => {
+    const wide = Array.from({ length: 20 }, (_, i) => flat(i, 100 + i * 2));
+    expect(insideNarrowRange(wide, "bullish", 120)).toBe(false);
+  });
+});
+
+describe("fourth test (W4, fixed veto)", () => {
+  // Four swings between bottoms near 100 and tops near 115, then a last leg up.
+  const bars: Bar[] = [];
+  let i = 0;
+  for (let cycle = 0; cycle < 4; cycle++) {
+    for (let k = 0; k < 8; k++) bars.push(flat(i++, 100 + k * 2));
+    for (let k = 0; k < 8; k++) bars.push(flat(i++, 115 - k * 2));
+  }
+  for (let k = 0; k < 8; k++) bars.push(flat(i++, 100 + k * 2));
+  it("as ported, vetoes a buy that crosses a top reached the 4th time", () => {
+    const r = readWholeSetup({ daily: bars, monthly: [] }, { side: "bullish", levelPrice: 115.5 });
+    expect(r.vetoes).toContain("fourthTest");
+  });
+  it("fixed, lets the buy cross a top reached the 4th time (it nearly always goes through)", () => {
+    const r = readWholeSetup({ daily: bars, monthly: [], vetoRule: "fixed" }, { side: "bullish", levelPrice: 115.5, entryPrice: 116 });
+    expect(r.vetoes).not.toContain("fourthTest");
+  });
+  it("fixed, vetoes a buy at a bottom tested three times before", () => {
+    const r = readWholeSetup({ daily: bars, monthly: [], vetoRule: "fixed" }, { side: "bullish", levelPrice: 99.5, entryPrice: 100 });
+    expect(r.vetoes).toContain("fourthTest");
+  });
+  it("fixed, vetoes the mirror sale at a top tested three times before", () => {
+    const r = readWholeSetup({ daily: bars, monthly: [], vetoRule: "fixed" }, { side: "bearish", levelPrice: 115.5, entryPrice: 115 });
+    expect(r.vetoes).toContain("fourthTest");
   });
 });

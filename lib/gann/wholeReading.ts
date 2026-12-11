@@ -115,6 +115,21 @@ export interface WholeReadingInput {
   /** Older levels from the monthly chart (`olderGannLevels`). */
   older?: readonly OlderGannLevel[];
   /**
+   * How the two keep-out vetoes read (W4). "asPorted" (W1-W3, the default) is
+   * kept so those runs reproduce. "fixed" reads them as the text states:
+   * - fourth test (ref: SRC-005 ch. II p. 7: "the 4th time ... reaches the same
+   *   level it is not as safe to sell, because it nearly always goes through.
+   *   Reverse this rule at the bottom"): only a trade that needs the level to
+   *   hold is vetoed, a buy at a bottom (sale at a top) with three earlier
+   *   bottoms (tops) there. Tops at a buy's level do not count against it.
+   * - narrow range (ref: SRC-001 Ch.7 "How to Trade", F-21: do not trade "in a
+   *   narrow 3-5 point range that hasn't broken bottoms or crossed tops"; pp.
+   *   246-249: after weeks in a narrow range, crossing the tops (breaking the
+   *   bottoms) ⇒ go with it): vetoed only while the entry stays inside the
+   *   range, not when the entry is the crossing of its top (break of its bottom).
+   */
+  vetoRule?: "asPorted" | "fixed";
+  /**
    * The annual forecast, the checklist's first part (ref: SRC-001 F-17 item 1):
    * "bear year + all three down ⇒ short". With "bearYearAllDown" a sale stands
    * only in a bear year by the decade's character (`decadeCycle.ts`, ref:
@@ -365,6 +380,22 @@ export function indicationFor(side: ReadingSide, daily: Bar[]): ReadingIndicatio
   return null;
 }
 
+/**
+ * The fixed narrow-range veto: the sessions before the last within the
+ * narrow band, and the entry not past the band on the trade's side (ref:
+ * SRC-001 F-21, pp. 246-249). `entry` is the buying point's trigger price when
+ * known, else the last close.
+ */
+export function insideNarrowRange(daily: Bar[], side: ReadingSide, entry: number): boolean {
+  const n = daily.length;
+  if (n < NARROW_RANGE_SESSIONS + 1) return false;
+  const win = daily.slice(n - 1 - NARROW_RANGE_SESSIONS, n - 1);
+  const hi = Math.max(...win.map((b) => b.h));
+  const lo = Math.min(...win.map((b) => b.l));
+  if (!(hi - lo <= NARROW_RANGE_POINTS * pricePoint((hi + lo) / 2))) return false;
+  return side === "bullish" ? !(entry > hi) : !(entry < lo);
+}
+
 /** A narrow range that has crossed no top and broken no bottom (ref: SRC-001 F-21). */
 export function inNarrowRange(daily: Bar[]): boolean {
   const n = daily.length;
@@ -389,11 +420,11 @@ export const WATCH_POINTS = 4;
  * the time, trend, volume, space and angle parts, the vetoes, the
  * indication and the state are read exactly as `readWholeSetup` reads them.
  */
-export function readChecksFor(input: WholeReadingInput, side: ReadingSide, levelPrice: number): WholeReading {
-  return readWholeSetup(input, { side, levelPrice });
+export function readChecksFor(input: WholeReadingInput, side: ReadingSide, levelPrice: number, entryPrice?: number): WholeReading {
+  return readWholeSetup(input, { side, levelPrice, entryPrice });
 }
 
-export function readWholeSetup(input: WholeReadingInput, forced?: { side: ReadingSide; levelPrice: number }): WholeReading {
+export function readWholeSetup(input: WholeReadingInput, forced?: { side: ReadingSide; levelPrice: number; entryPrice?: number }): WholeReading {
   const { daily, monthly } = input;
   const longDaily = input.longDaily ?? daily;
   const trends = {
@@ -437,9 +468,19 @@ export function readWholeSetup(input: WholeReadingInput, forced?: { side: Readin
 
   const level = forcedLevel ?? (side === "bullish" ? buyLevel! : sellLevel!);
   const vetoes: ReadingVeto[] = [];
-  if (inNarrowRange(daily)) vetoes.push("narrowRange");
-  // "The 4th time ... it nearly always goes through": three earlier tests and this one.
-  if (level.priorTests >= 3) vetoes.push("fourthTest");
+  if (input.vetoRule === "fixed") {
+    const entry = forced?.entryPrice ?? daily[daily.length - 1].c;
+    if (insideNarrowRange(daily, side, entry)) vetoes.push("narrowRange");
+    // A buy needs the bottom to hold: three earlier bottoms there and this is the 4th.
+    const holdKind = side === "bullish" ? "bottom" : "top";
+    const tp = threePoints(level.price);
+    const sameKind = walk.pivots.filter((p) => p.index < cutoff && p.kind === holdKind && Math.abs(p.price - level.price) <= tp).length;
+    if (sameKind >= 3) vetoes.push("fourthTest");
+  } else {
+    if (inNarrowRange(daily)) vetoes.push("narrowRange");
+    // "The 4th time ... it nearly always goes through": three earlier tests and this one.
+    if (level.priorTests >= 3) vetoes.push("fourthTest");
+  }
   if (side === "bearish" && input.saleRule === "bearYearAllDown") {
     const year = computeDecadeCycle(new Date(dayOf(daily[daily.length - 1].t) + DAY_MS + 17 * 3_600_000)).currentBias;
     if (year !== "bearish" || !votes.every((t) => t === "bearish")) vetoes.push("saleNotBearYear");

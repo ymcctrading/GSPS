@@ -1103,7 +1103,7 @@ interface SessionArm {
 }
 
 /** How the session's side is chosen (`ReplayOptions.sideRule`). */
-export type SideRule = "trend" | "both" | "evidence" | "whole" | "whole2" | "whole3" | "wholeTrend" | "wholeLevel";
+export type SideRule = "trend" | "both" | "evidence" | "whole" | "whole2" | "whole3" | "whole4" | "whole4p" | "wholeTrend" | "wholeLevel";
 
 /**
  * The whole reading a session armed on (`lib/gann/wholeReading.ts`), for
@@ -1303,8 +1303,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     sideRule = "trend",
     evidenceMargin = 2,
   } = options;
-  if (!(["trend", "both", "evidence", "whole", "whole2", "whole3", "wholeTrend", "wholeLevel"] as string[]).includes(sideRule)) throw new Error(`Unknown sideRule ${JSON.stringify(sideRule)}`);
-  const wholeRule = sideRule === "whole" || sideRule === "whole2" || sideRule === "wholeTrend" || sideRule === "wholeLevel";
+  if (!(["trend", "both", "evidence", "whole", "whole2", "whole3", "whole4", "whole4p", "wholeTrend", "wholeLevel"] as string[]).includes(sideRule)) throw new Error(`Unknown sideRule ${JSON.stringify(sideRule)}`);
+  const wholeRule = sideRule === "whole" || sideRule === "whole2" || sideRule === "whole4" || sideRule === "wholeTrend" || sideRule === "wholeLevel";
   const profile = exitProfile === undefined ? null : getExitProfile(exitProfile);
   if (exitProfile !== undefined && !profile) throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)}`);
   if (profile && protectProfits) throw new Error("exitProfile and protectProfits both set the exit legs; pick one");
@@ -1443,7 +1443,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       const largeCap = isLargeCapStock(symbol, assetClass, readLiquidity(priorSessions));
       let cases: SessionArm["cases"];
       let reading: ReplayReading | undefined;
-      if (sideRule === "whole3") {
+      if (sideRule === "whole3" || sideRule === "whole4p") {
         // Production's own buying point, with the whole reading's other checks
         // read on its side and level and carried on the trade (W3).
         if (entryDaily.length > 0) {
@@ -1451,7 +1451,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           if (chosen) {
             const monthlyBefore = (monthlyBars ?? []).filter((b) => b.t.slice(0, 7) < date.slice(0, 7));
             const longDaily = dailyBars.filter((b) => b.t.slice(0, 10) < date);
-            const r = readChecksFor({ daily: entryDaily, longDaily, monthly: monthlyBefore, older: chart.older, saleRule: "bearYearAllDown" }, chosen.trigger.direction, chosen.trigger.level);
+            const r = readChecksFor({ daily: entryDaily, longDaily, monthly: monthlyBefore, older: chart.older, saleRule: "bearYearAllDown", vetoRule: sideRule === "whole4p" ? "fixed" : "asPorted" }, chosen.trigger.direction, chosen.trigger.level, sideRule === "whole4p" ? chosen.trigger.triggerPrice : undefined);
             reading = {
               side: r.side, state: r.state, points: r.points, mask: readingMask(r), vetoes: r.vetoes.join(","),
               againstAllThree: r.againstAllThree, indication: r.indication?.kind ?? null,
@@ -1463,13 +1463,13 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         if (entryDaily.length > 0) {
           const monthlyBefore = (monthlyBars ?? []).filter((b) => b.t.slice(0, 7) < date.slice(0, 7));
           const longDaily = dailyBars.filter((b) => b.t.slice(0, 10) < date);
-          const r = readWholeSetup({ daily: entryDaily, longDaily, monthly: monthlyBefore, older: chart.older, saleRule: sideRule === "whole2" ? "bearYearAllDown" : "any" });
+          const r = readWholeSetup({ daily: entryDaily, longDaily, monthly: monthlyBefore, older: chart.older, saleRule: sideRule === "whole2" || sideRule === "whole4" ? "bearYearAllDown" : "any", vetoRule: sideRule === "whole4" ? "fixed" : "asPorted" });
           reading = {
             side: r.side, state: r.state, points: r.points, mask: readingMask(r), vetoes: r.vetoes.join(","),
             againstAllThree: r.againstAllThree, indication: r.indication?.kind ?? null,
           };
           let side: "bullish" | "bearish" | null = null;
-          if (sideRule === "whole" || sideRule === "whole2") side = r.state === "none" ? null : r.side;
+          if (sideRule === "whole" || sideRule === "whole2" || sideRule === "whole4") side = r.state === "none" ? null : r.side;
           else if (sideRule === "wholeLevel") side = r.level ? r.side : null;
           else {
             const up = [r.trends.monthly, r.trends.weekly, r.trends.daily].filter((t) => t === "bullish").length;
