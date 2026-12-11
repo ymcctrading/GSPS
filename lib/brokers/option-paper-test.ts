@@ -89,12 +89,16 @@ export const V2 = {
   tag: "EXP-OPT v2",
   /** The frozen pre-registration's sha256, written here only once the owner freezes it (FREEZE-v2.md). Null: nothing runs. Null: not frozen, so the runner does nothing. */
   preregSha256: null as string | null,
-  /** Entries Mon-Fri 2026-12-14..18 only; positions run to their own exits. */
+  /** The batch's entry days (Mon-Fri 2026-12-14..18); positions run to their own exits. A2's rolling window applies inside them. */
   entryDays: ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"] as readonly string[],
   /** First entry pass at or after 10:00 AM ET (surge gate). */
   entryFromMin: 10 * 60,
   /** No new multi-day entry in the last 30 minutes before the close (T8). */
   noEntryBeforeCloseMin: 30,
+  /** A2: the window closes at 3:30 PM ET. */
+  entryUntilMin: 15 * 60 + 30,
+  /** A2: a setup stays eligible for at most this many sessions (engineering choice; one trading week). */
+  eligibleSessions: 5,
   /**
    * Arm A: worst case at most floor(25% of (model equity - $18)), from the broker's $38.87 (owner,
    * 2026-12-11 2:37 PM ET: "$5.21 at $38.87"), recomputed at each order from its realised P&L.
@@ -149,9 +153,10 @@ export const V2 = {
   tradedVerdicts: ["Execute", "Watch"] as readonly string[],
   /**
    * Pre-registration section 1: the primary arm prefers singles (a spread only when the single is
-   * not bought and the spread passes the cap check); the secondary arm takes singles and spreads.
+   * not bought and the spread passes the cap check). A1/A2 hold one open position per name per arm,
+   * so every arm takes the single first and the spread only when no single is bought.
    */
-  preference: { A: { order: ["single", "vertical"], exclusive: true }, B: { order: ["single", "vertical"], exclusive: false }, C: { order: ["single", "vertical"], exclusive: false } } as Readonly<Record<ArmId, { order: readonly ("single" | "vertical")[]; exclusive: boolean }>>,
+  preference: { A: { order: ["single", "vertical"], exclusive: true }, B: { order: ["single", "vertical"], exclusive: true }, C: { order: ["single", "vertical"], exclusive: true } } as Readonly<Record<ArmId, { order: readonly ("single" | "vertical")[]; exclusive: boolean }>>,
   condor: {
     underlyings: { SPY: 1, IWM: 1, GLD: 1, SLV: 0.5 } as Readonly<Record<string, number>>,
     expiry: "2026-12-18",
@@ -192,6 +197,29 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00
 export function roundTripFees(legs: number): number {
   const f = V2.fees;
   return r4(legs * Math.max(2 * (f.orf + f.occ) + f.taf, V2.reportedRoundTripPerLeg));
+}
+
+/** A setup is a plan (A1): the same symbol, direction, entry and stop is the same setup. */
+export function planKey(symbol: string, direction: string, entry: number | null, stop: number | null): string {
+  return `${symbol.toUpperCase()}:${direction}:${entry ?? "-"}:${stop ?? "-"}`;
+}
+
+/**
+ * The rolling entry window (A2): a setup is eligible from the first session on or after its scan date
+ * (the scan for a date runs before that date's open; an engineering read), for at most
+ * `V2.eligibleSessions` sessions, from 10:00 AM ET until 3:30 PM ET (30 minutes before an early close).
+ * `session` is 1 on the first eligible session.
+ */
+export function eligibility(scanDate: string, today: string, minutes: number, closeMin: number): { ok: boolean; session: number; reason?: string } {
+  let start = scanDate;
+  while (!isTradingDay(new Date(`${start}T17:00:00Z`))) start = addDays(start, 1);
+  if (today < start) return { ok: false, session: 0, reason: "before its first session" };
+  let session = 0;
+  for (let d = start; d <= today; d = addDays(d, 1)) if (isTradingDay(new Date(`${d}T17:00:00Z`))) session++;
+  if (session > V2.eligibleSessions) return { ok: false, session, reason: `past its ${V2.eligibleSessions} sessions` };
+  const until = Math.min(V2.entryUntilMin, closeMin - V2.noEntryBeforeCloseMin);
+  if (minutes < V2.entryFromMin || minutes >= until) return { ok: false, session, reason: "outside 10:00 AM-3:30 PM ET" };
+  return { ok: true, session };
 }
 
 /** The score band: 0-3, 4-6, 7-9. */
@@ -942,45 +970,62 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     }
   }
 
-  // 1b. Every setup on today's scan, every band, logged once at signal time (append-only), and the
-  // stock-R shadow of every logged setup resolved on usable bars.
+  // 1b. The setup log (A1, A2, proposed section 14): a setup is a plan (symbol, direction, entry,
+  // stop). Its first appearance is logged once ("first"); the same plan on a later scan day is logged
+  // once that day as "repeat", or "dropped" when that scan puts it below Watch. Every band is logged.
+  // The stock-R shadow resolves each first appearance on usable bars.
   const { data: scanRows, error: scanErr } = await supabase
     .from("daily_scans")
-    .select("id, scan_date, symbol, direction, score, output_state, entry, stop_loss, take_profit_1, master_profit, detail")
+    .select("id, scan_date, symbol, direction, score, output_state, entry, stop_loss, take_profit_1, master_profit, detail, created_at")
     .eq("scan_date", day);
   if (scanErr) out.errors.push(`daily_scans: ${scanErr.message}`);
   const num = (x: unknown) => (x == null || !Number.isFinite(Number(x)) ? null : Number(x));
   // The same filter the dashboard's list applies: complete levels, not retired or already through the stop.
   const live = (r: Record<string, unknown>) => isComplete(r as never) && !isInvalidated(r as never);
-  const allSetups: (Setup & { verdict: string; scoreSummary: unknown; tradable: boolean })[] = ((scanRows ?? []) as Record<string, unknown>[]).map((r) => ({
-    key: `${r.scan_date}:${String(r.symbol).toUpperCase()}:${r.direction}`, id: String(r.id), symbol: String(r.symbol).toUpperCase(),
-    direction: r.direction === "bearish" ? "bearish" : "bullish", score: Number(r.score), entry: num(r.entry), stop: num(r.stop_loss), tp1: num(r.take_profit_1), mtp: num(r.master_profit), scanDate: String(r.scan_date),
-    verdict: String(r.output_state), scoreSummary: (r.detail as { scoreSummary?: unknown } | null)?.scoreSummary ?? null, tradable: live(r),
-  }));
-  const loggedSetups = new Map<string, { rec: TradeRecord; at: string }>();
+  const todays = ((scanRows ?? []) as Record<string, unknown>[]).map((r) => {
+    const symbol = String(r.symbol).toUpperCase();
+    const direction: "bullish" | "bearish" = r.direction === "bearish" ? "bearish" : "bullish";
+    const entry = num(r.entry);
+    const stop = num(r.stop_loss);
+    return {
+      key: planKey(symbol, direction, entry, stop), id: String(r.id), symbol, direction, score: Number(r.score), entry, stop, tp1: num(r.take_profit_1), mtp: num(r.master_profit), scanDate: String(r.scan_date),
+      verdict: String(r.output_state), scoreSummary: (r.detail as { scoreSummary?: unknown } | null)?.scoreSummary ?? null, tradable: live(r), scanCreatedAt: r.created_at == null ? null : String(r.created_at),
+    };
+  });
+  type Logged = { rec: TradeRecord; at: string; days: Set<string>; dropped: boolean };
+  const plans = new Map<string, Logged>();
   const resolved = new Set<string>();
   for (const list of trades.values()) {
-    const rec = parseRecord(list[0].note);
+    const first = list[0];
+    const rec = parseRecord(first.note);
     if (!rec?.setupKey) continue;
-    if (list[0].action === "xo2_setup") loggedSetups.set(rec.setupKey, { rec, at: list[0].created_at });
-    if (list[0].action === "xo2_stockr") resolved.add(rec.setupKey);
+    if (first.action === "xo2_setup") {
+      const day0 = nyDate(Date.parse(first.created_at));
+      const known = plans.get(rec.setupKey);
+      if (first.status === "first" || !known) plans.set(rec.setupKey, { rec: known && first.status !== "first" ? known.rec : rec, at: known && first.status !== "first" ? known.at : first.created_at, days: new Set([...(known?.days ?? []), day0]), dropped: (known?.dropped ?? false) || first.status === "dropped" });
+      else { known.days.add(day0); if (first.status === "dropped") known.dropped = true; }
+    }
+    if (first.action === "xo2_stockr") resolved.add(rec.setupKey);
   }
   const dataSource = `live: ${resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).basis}`;
-  for (const s0 of allSetups) {
-    if (loggedSetups.has(s0.key)) continue;
-    const { key, verdict, scoreSummary, tradable, ...setup } = s0;
+  for (const t of todays) {
+    const known = plans.get(t.key);
+    if (known?.days.has(day)) continue;
+    const { key, verdict, scoreSummary, tradable, scanCreatedAt, ...setup } = t;
+    const status = !known ? "first" : V2.tradedVerdicts.includes(verdict) ? "repeat" : "dropped";
     const rec: TradeRecord = {
-      v: "v2", kind: "single", arm: "A", underlying: s0.symbol, setupKey: key, setup, direction: s0.direction, legs: [], signal: verdict, band: scoreBand(s0.score),
-      setupLog: { signalAtUtc: new Date(now).toISOString(), timeframe: "1Day", engineVersion: STORED_STRATEGY_VERSION, score: s0.score, verdict, band: scoreBand(s0.score), dataSource, scoreSummary, invalidatedOrIncomplete: !tradable, flags: "NOT STORED: daily_scans keeps the score rollup only (R-021)" },
+      v: "v2", kind: "single", arm: "A", underlying: t.symbol, setupKey: key, setup, direction: t.direction, legs: [], signal: verdict, band: scoreBand(t.score),
+      setupLog: { status, signalAtUtc: new Date(now).toISOString(), scanCreatedAt, timeframe: "1Day", engineVersion: STORED_STRATEGY_VERSION, score: t.score, verdict, band: scoreBand(t.score), dataSource, scoreSummary, invalidatedOrIncomplete: !tradable, flags: "NOT STORED: daily_scans keeps the score rollup only (R-021)" },
     };
     try {
-      await log(randomUUID(), "xo2_setup", rec, null, "logged");
-      loggedSetups.set(key, { rec, at: new Date(now).toISOString() });
+      await log(randomUUID(), "xo2_setup", rec, null, status);
+      if (!known) plans.set(key, { rec, at: new Date(now).toISOString(), days: new Set([day]), dropped: false });
+      else { known.days.add(day); if (status === "dropped") known.dropped = true; }
     } catch (err) {
-      out.errors.push(`xo2 setup log ${s0.symbol}: ${err instanceof Error ? err.message : String(err)}`);
+      out.errors.push(`xo2 setup log ${t.symbol}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  const pending = [...loggedSetups.entries()].filter(([k]) => !resolved.has(k));
+  const pending = [...plans.entries()].filter(([k]) => !resolved.has(k));
   if (pending.length && Date.now() < deadline) {
     try {
       const fromMs = Math.min(...pending.map(([, v]) => Date.parse(v.at)));
@@ -1002,7 +1047,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
 
   // 2. New entries.
   const closeMin = nyMinutes(sessionCloseAt(day).getTime());
-  if (!V2.entryDays.includes(day) || minutes < V2.entryFromMin || minutes >= closeMin - V2.noEntryBeforeCloseMin) return out;
+  if (!V2.entryDays.includes(day) || minutes < V2.entryFromMin || minutes >= Math.min(V2.entryUntilMin, closeMin - V2.noEntryBeforeCloseMin)) return out;
 
   const book: Book = { realised: { A: 0, B: 0, C: 0 }, open: [], closed: [] };
   const attempted = new Set<string>();
@@ -1050,15 +1095,29 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     return true;
   };
 
-  // 2a. Execute (primary) and Watch (comparator) setups on today's scan; the lowest band is never traded.
-  const setups = allSetups.filter((x) => V2.tradedVerdicts.includes(x.verdict) && x.tradable);
-  out.notes.push(`${allSetups.length} setups on ${day}, ${setups.length} Execute or Watch`);
-  for (const s of setups) {
+  // 2a. Execute (primary) and Watch (comparator) setups, by their first appearance; the lowest band is
+  // never traded. A2: eligible for 5 sessions from the scan date; out early when a newer plan for the
+  // name and direction replaces it, a scan drops it below Watch, or price reaches its stop or TP1.
+  const newest = new Map<string, number>();
+  for (const [, v] of plans) {
+    const nd = `${v.rec.underlying}:${v.rec.direction}`;
+    newest.set(nd, Math.max(newest.get(nd) ?? 0, Date.parse(v.at)));
+  }
+  const setups = [...plans.entries()]
+    .filter(([, v]) => V2.tradedVerdicts.includes(v.rec.signal ?? "") && v.rec.setupLog?.invalidatedOrIncomplete !== true)
+    .map(([key, v]) => ({ key, v }));
+  out.notes.push(`${todays.length} scan rows on ${day}; ${setups.length} Execute or Watch plans logged`);
+  for (const { key: setupKey, v } of setups) {
     if (Date.now() > deadline) { out.errors.push("xo2: run deadline reached before every setup"); break; }
-    const { key: setupKey, verdict, scoreSummary: _summary, tradable: _tradable, ...setup } = s;
-    void _summary;
-    void _tradable;
-    const base: TradeRecord = { v: "v2", kind: "single", arm: "A", underlying: s.symbol, setupKey, setup, direction: s.direction, legs: [], signal: verdict, band: scoreBand(s.score) };
+    const setup = v.rec.setup!;
+    const s = { ...setup, direction: v.rec.direction ?? "bullish" };
+    const verdict = v.rec.signal!;
+    const base: TradeRecord = { v: "v2", kind: "single", arm: "A", underlying: s.symbol, setupKey, setup, direction: s.direction, legs: [], signal: verdict, band: v.rec.band };
+    const el = eligibility(setup.scanDate, day, minutes, closeMin);
+    if (!el.ok) continue;
+    if (v.dropped) continue;
+    if ((newest.get(`${s.symbol}:${s.direction}`) ?? 0) > Date.parse(v.at)) continue;
+    if (resolved.has(setupKey)) continue;
     try {
       const asset = await getAsset(creds, s.symbol).catch(() => null);
       if (asset?.exchange !== "NYSE") {
@@ -1092,8 +1151,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           const tag = `${setupKey}|${armDef.id}|${kind}`;
           if (attempted.has(tag)) { if (pref.exclusive) bought ??= kind; continue; }
           const rec: TradeRecord = { ...base, kind, arm: armDef.id, spot, surge };
-          if (book.open.some((o) => o.arm === armDef.id && o.kind === kind && o.underlying === s.symbol && o.direction === s.direction && o.signal === verdict)) {
-            await log(randomUUID(), "xo2_block", { ...rec, reason: "already open on this stock and direction" }, null, "blocked");
+          if (book.open.some((o) => o.arm === armDef.id && o.underlying === s.symbol)) {
+            await log(randomUUID(), "xo2_block", { ...rec, reason: "held: one open position per name per arm (A1)" }, null, "held");
             continue;
           }
           const cap = capNow(armDef, verdict);

@@ -12,7 +12,7 @@ vi.mock("@/lib/data/alpaca", () => data);
 vi.mock("@/lib/trade/kill-switch", () => kill);
 
 import {
-  V2, allLegsUnbid, armCap, liveCap, bsValue, netFillOf, toQuotes, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
+  V2, allLegsUnbid, armCap, eligibility, planKey, liveCap, bsValue, netFillOf, toQuotes, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
   runOptionPaperV2, scoreBand, stockROutcome, surgeStock, tradingDaysBefore, type Book, type Quote, type TradeRecord,
 } from "@/lib/brokers/option-paper-test";
 import { isTradingDay } from "@/lib/market/calendar";
@@ -256,6 +256,29 @@ const NOW = Date.parse("2026-12-14T16:20:00Z"); // 11:20 AM EST
 const SETUP = { id: "s1", scan_date: TODAY, symbol: "ABC", direction: "bullish", score: 7, output_state: "Execute", entry: 101, stop_loss: 99, take_profit_1: 108, master_profit: 112 };
 const snapOf = (q: Quote) => ({ latestQuote: { bp: q.bid, ap: q.ask }, dailyBar: { v: q.volume, t: "2026-12-14T05:00:00Z" } });
 
+describe("A2 setup identity and rolling window", () => {
+  it("the same symbol, direction, entry and stop is one plan", () => {
+    expect(planKey("abc", "bullish", 101, 99)).toBe("ABC:bullish:101:99");
+    expect(planKey("ABC", "bullish", 101, 99)).not.toBe(planKey("ABC", "bullish", 101.5, 99));
+    expect(planKey("ABC", "bearish", null, null)).toBe("ABC:bearish:-:-");
+  });
+  it("eligible 10:00 AM-3:30 PM ET for at most 5 sessions from the scan date", () => {
+    // Scan Fri Dec 11: sessions Dec 11, 14, 15, 16, 17; Dec 18 is the sixth.
+    expect(eligibility("2026-12-11", "2026-12-17", 11 * 60, 16 * 60)).toEqual({ ok: true, session: 5 });
+    expect(eligibility("2026-12-11", "2026-12-18", 11 * 60, 16 * 60)).toMatchObject({ ok: false, session: 6 });
+    // A weekend scan date starts on the next session.
+    expect(eligibility("2026-12-12", "2026-12-14", 11 * 60, 16 * 60)).toEqual({ ok: true, session: 1 });
+    expect(eligibility("2026-12-14", "2026-12-11", 11 * 60, 16 * 60)).toMatchObject({ ok: false, session: 0 });
+    // The window edges, and an early close moves the end to 30 minutes before it.
+    expect(eligibility("2026-12-14", "2026-12-14", 599, 960).ok).toBe(false);
+    expect(eligibility("2026-12-14", "2026-12-14", 600, 960).ok).toBe(true);
+    expect(eligibility("2026-12-14", "2026-12-14", 929, 960).ok).toBe(true);
+    expect(eligibility("2026-12-14", "2026-12-14", 930, 960).ok).toBe(false);
+    expect(eligibility("2026-12-14", "2026-12-14", 750, 780).ok).toBe(false);
+    expect(eligibility("2026-12-14", "2026-12-14", 749, 780).ok).toBe(true);
+  });
+});
+
 describe("runOptionPaperV2", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -298,7 +321,7 @@ describe("runOptionPaperV2", () => {
   it("second consecutive pass: every structure and arm logged; arms B and C bought, arm A blocked", async () => {
     const prevGate: Row = {
       id: 1, created_at: "2026-12-14T15:50:00Z", action: "xo2_gate", position_id: "g1", status: "blocked", broker_order_id: null,
-      note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: `${TODAY}:ABC:bullish`, legs: [], surge: { beyond: true } })}`,
+      note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", legs: [], surge: { beyond: true } })}`,
     };
     const { client, inserted } = fakeSupabase([prevGate], [SETUP]);
     const r = await runOptionPaperV2(client, creds, NOW);
@@ -309,19 +332,30 @@ describe("runOptionPaperV2", () => {
     expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ symbol: occ("ABC", "2027-01-15", "C", 107), side: "buy", limitPrice: 0.21 });
     // Arm C, uncapped, at the natural side: the call closest to the money that passes (104, at its 1.02 ask).
     expect(alpaca.placeOrder.mock.calls[1][1]).toMatchObject({ symbol: occ("ABC", "2027-01-15", "C", 104), side: "buy", limitPrice: 1.02 });
-    expect(alpaca.placeSpreadOrder).toHaveBeenCalledTimes(2);
-    expect(alpaca.placeSpreadOrder.mock.calls[0][1]).toMatchObject({ limitPrice: 0.2 });
-    // 105/106 fails rule B ($0.015); 106/107 at its natural $0.21.
-    expect(alpaca.placeSpreadOrder.mock.calls[1][1]).toMatchObject({ limitPrice: 0.21 });
+    // A2: one open position per name per arm, so the vertical is logged as held in B and C.
+    expect(alpaca.placeSpreadOrder).not.toHaveBeenCalled();
+    const held = inserted.filter((x) => x.action === "xo2_block" && x.status === "held");
+    expect(held.map((x) => JSON.parse(String(x.note).slice(String(x.note).indexOf("{"))).arm)).toEqual(["B", "C"]);
     const cRow = inserted.find((x) => x.action === "xo2_entry" && String(x.note).includes('"arm":"C"'))!;
     expect(String(cRow.note)).toMatch(/"label":"DIFFERS"/);
     expect(String(cRow.note)).toMatch(/"fillAt":"natural"/);
-    const blocks = inserted.filter((x) => x.action === "xo2_block" && !String(x.note).includes('"kind":"condor"'));
+    const blocks = inserted.filter((x) => x.action === "xo2_block" && x.status === "blocked" && !String(x.note).includes('"kind":"condor"'));
     expect(blocks).toHaveLength(2);
     expect(blocks.every((b) => String(b.note).includes('"arm":"A"'))).toBe(true);
     // Every entry row is written before the order goes out, with its rules and time exit.
     const entry = inserted.find((x) => x.action === "xo2_entry" && x.status === "sending")!;
     expect(String(entry.note)).toMatch(/"timeExitDay":"2027-01-13"/);
+  });
+
+  it("a newer plan for the same name and direction supersedes the older one", async () => {
+    const older: Row = {
+      id: 2, created_at: "2026-12-11T15:00:00Z", action: "xo2_setup", position_id: "p0", status: "first", broker_order_id: null,
+      note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:100:98", direction: "bullish", legs: [], signal: "Execute", band: "7-9", setup: { ...SETUP, scanDate: "2026-12-11", entry: 100, stop: 98, tp1: 108, mtp: 112 } })}`,
+    };
+    const { client, inserted } = fakeSupabase([older], [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    const gated = inserted.filter((x) => x.action === "xo2_gate").map((x) => JSON.parse(String(x.note).slice(String(x.note).indexOf("{"))).setupKey);
+    expect(gated).toEqual(["ABC:bullish:101:99"]);
   });
 
   it("logs every setup once, every band; gates only Execute and Watch", async () => {
