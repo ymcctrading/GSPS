@@ -307,7 +307,7 @@ export interface BacktestReport {
   /** Echoes the request: true when the bracket was the production plan's own stop and TP1. */
   usePlanLevels: boolean;
   /** Echoes the request: a report has to say which entry rule produced it. */
-  entryRule: "stop" | "confirmed" | "reaction";
+  entryRule: "stop" | "confirmed" | "reaction" | "researchLow";
   /** Echoes the request: a report has to say which trade style produced it. */
   tradeStyle: "swing" | "fast";
   /** Echoes the request: a report has to say which exit rule produced it. */

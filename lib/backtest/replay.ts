@@ -125,6 +125,7 @@ import {
   levelBandPct,
 } from "@/lib/scoring/proximity";
 import { CRITERION_KEYS, type CriterionWeights } from "@/lib/scoring/weights";
+import { researchLowTrigger } from "@/lib/backtest/researchLowEntry";
 import { computeGannEntryTrigger, gannBreakLine, sameGannLevel, tradedIntoBuyZone, type GannEntryTrigger } from "@/lib/gann/entryTrigger";
 import { restsWithoutCrossing, type GannEntryKind, type GannHoldBasis } from "@/lib/gann/entryKind";
 import { advanceEntryConfirmation, entryReady, freshEntryConfirmation } from "@/lib/lifecycle/entryConfirmation";
@@ -361,7 +362,7 @@ export interface ReplayOptions {
    *   nothing to cross and is bought the same way once a closed candle has
    *   come back to its entry.
    */
-  entryRule?: "stop" | "confirmed" | "reaction";
+  entryRule?: "stop" | "confirmed" | "reaction" | "researchLow";
   /**
    * How an open trade leaves (parity roadmap Stage C, owner decisions 2 and 6):
    *
@@ -1419,7 +1420,9 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // (`twoSidedDoubt`, via `chooseSessionEntry`) can differ from the live
       // scan's; the production cell is "reaction", where the two match.
       const entryOf = (d: "bullish" | "bearish") =>
-        entryRule === "reaction" ? reactionEntryOf(d) : computeGannEntryTrigger(entryDaily, d);
+        entryRule === "researchLow"
+          ? (d === "bullish" ? researchLowTrigger(entryDaily) : null)
+          : entryRule === "reaction" ? reactionEntryOf(d) : computeGannEntryTrigger(entryDaily, d);
       const monthlyWarning = readMonthlyBreakWarning(entryDaily);
       const sessionTrigger = (setupKind: SetupKind, trigger: GannEntryTrigger, inDoubt: boolean): SessionTrigger => ({
         setupKind,
@@ -1559,7 +1562,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
   // own close, was always traded into (2026-10-21, daily entry kinds). A stop
   // entry fills on the live candle, so it keeps the live session's plan.
   const sessionBars = bars.length > 1 && bars.every((b, j) => j === 0 || b.t.slice(0, 10) !== bars[j - 1].t.slice(0, 10));
-  const closedBarRule = entryRule === "reaction" || entryRule === "confirmed";
+  const closedBarRule = entryRule === "reaction" || entryRule === "confirmed" || entryRule === "researchLow";
   // Whether the reaction rule below fires its entry on this closed bar, read
   // without changing its state: crossed (or nothing to cross), a bar after
   // the crossing, and this candle into the zone. Its close is not read: on a
@@ -1749,6 +1752,12 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         }
         crossing.set(pivotKey, state);
         fired = state.crossed && state.reacted && breakawayVolume;
+      } else if (entryRule === "researchLow") {
+        // E3 study: the session's closed bar confirms the low by trading above
+        // it; the buy is the next open (`fillAfter`). One session only.
+        const closed = history[history.length - 1];
+        fired = closed.t.slice(0, 10) === date && closed.l > trigger.level;
+        if (!fired) { consumedPivots.add(pivotKey); continue; }
       } else if (entryRule === "confirmed") {
         // Advance the confirmation state machine on the last closed bar, if
         // it belongs to a session this pivot was armed on. Once the sequence
@@ -1811,7 +1820,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // reaction entry a market order after a closed candle into the zone
       // (never-failing rule 9), both filled at this candle's open.
       const entry =
-        entryRule === "reaction" || entryRule === "confirmed"
+        entryRule === "reaction" || entryRule === "confirmed" || entryRule === "researchLow"
           ? fillBar.o
           : long
             ? Math.max(trigger.triggerPrice, fillBar.o)
@@ -1868,8 +1877,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         continue;
       }
       const planLevels = usePlanLevels ? scored.levels : null;
-      const planned = entryRule === "reaction" ? trigger.reactionEntry : trigger.triggerPrice;
-      const stop = entryRule === "reaction"
+      const planned = entryRule === "researchLow" ? fillBar.o : entryRule === "reaction" ? trigger.reactionEntry : trigger.triggerPrice;
+      const stop = entryRule === "reaction" || entryRule === "researchLow"
         ? trigger.reactionStop
         : planLevels
         ? planLevels.stopLoss
