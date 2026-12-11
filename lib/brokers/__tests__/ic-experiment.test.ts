@@ -8,7 +8,7 @@ const { alpaca, data } = vi.hoisted(() => ({
 vi.mock("@/lib/brokers/alpaca", () => alpaca);
 vi.mock("@/lib/data/alpaca", () => data);
 
-import { allLegsUnbid, chooseCondor, chooseDebitSpread, chooseLongOption, exitReason, markValue, netFillOf, runIcExperiment, XIC, type Quote, type TradeRecord } from "@/lib/brokers/ic-experiment";
+import { allLegsUnbid, etClock, inRegularSession, chooseCondor, chooseDebitSpread, chooseLongOption, exitReason, markValue, netFillOf, runIcExperiment, XIC, type Quote, type TradeRecord } from "@/lib/brokers/ic-experiment";
 
 const q = (strike: number, bid: number, ask: number, cp: "C" | "P" = "P", delta: number | null = null): Quote => ({
   symbol: `SPY261218${cp}${String(strike * 1000).padStart(8, "0")}`, strike, bid, ask, delta,
@@ -290,5 +290,34 @@ describe("netFillOf and allLegsUnbid", () => {
     expect(allLegsUnbid([{ symbol: "A", side: "buy", strike: 1 }], q)).toBe(true);
     expect(allLegsUnbid([{ symbol: "A", side: "buy", strike: 1 }, { symbol: "B", side: "sell", strike: 2 }], q)).toBe(false);
     expect(allLegsUnbid([{ symbol: "Z", side: "buy", strike: 1 }], q)).toBe(false);
+  });
+});
+
+describe("New York time rules across EST and EDT", () => {
+  // Same New York wall-clock times in winter (EST, UTC-5) and summer (EDT, UTC-4).
+  const cases = [
+    { label: "2026-12-18 (EST)", at: (h: number, m: number) => Date.UTC(2026, 11, 18, h + 5, m) },
+    { label: "2027-06-18 (EDT)", at: (h: number, m: number) => Date.UTC(2027, 5, 18, h + 4, m) },
+  ];
+  it.each(cases)("$label: 3:00 PM exit, 10:00 AM first pass, session bounds and the last-30-minutes cutoff read the same", ({ at }) => {
+    expect(etClock(at(15, 0)).minutes).toBe(XIC.timeExitMin);
+    expect(etClock(at(10, 0)).minutes).toBe(XIC.entryFromMin);
+    expect(inRegularSession(at(9, 29))).toBe(false);
+    expect(inRegularSession(at(9, 30))).toBe(true);
+    expect(inRegularSession(at(15, 59))).toBe(true);
+    expect(inRegularSession(at(16, 0))).toBe(false);
+    expect(etClock(at(15, 30)).minutes).toBe(16 * 60 - 30);
+  });
+  it("the runner's 13:09 UTC pass is outside the session in winter and inside in summer", () => {
+    expect(inRegularSession(Date.UTC(2026, 11, 18, 13, 9))).toBe(false); // 8:09 AM EST
+    expect(inRegularSession(Date.UTC(2027, 5, 18, 13, 39))).toBe(true); // 9:39 AM EDT
+    expect(inRegularSession(Date.UTC(2027, 5, 18, 21, 9))).toBe(false); // 5:09 PM EDT
+    expect(etClock(Date.UTC(2026, 11, 18, 20, 0)).day).toBe("2026-12-18");
+  });
+  it("the same 3:00 PM time exit fires in both seasons", () => {
+    for (const ms of [Date.UTC(2026, 11, 18, 20, 0), Date.UTC(2027, 5, 18, 19, 0)]) {
+      const { minutes } = etClock(ms);
+      expect(exitReason("IC", 0.8, 20, 0.8, XIC.timeExitDay, minutes)).toBe("time");
+    }
   });
 });

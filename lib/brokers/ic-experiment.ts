@@ -59,6 +59,23 @@ export const XIC = {
   longTargetMultiple: 2,
 } as const;
 
+/**
+ * Time handling (owner, 2026-12-11): instants are UTC (epoch ms); every rule written in New York
+ * time is read through the America/New_York zone (`nyDate`, `nyMinutes`, Intl), never a fixed
+ * offset, so EST (UTC-5) and EDT (UTC-4) give the same wall-clock result.
+ */
+export function etClock(nowMs: number): { day: string; minutes: number } {
+  return { day: nyDate(nowMs), minutes: nyMinutes(nowMs) };
+}
+
+/** Regular session, 9:30 AM to 4:00 PM New York time (the cron runs on UTC hours, which shift with DST). */
+export const SESSION_OPEN_MIN = 9 * 60 + 30;
+export const SESSION_CLOSE_MIN = 16 * 60;
+export function inRegularSession(nowMs: number): boolean {
+  const m = nyMinutes(nowMs);
+  return m >= SESSION_OPEN_MIN && m < SESSION_CLOSE_MIN;
+}
+
 export type Structure = "IC" | "LC" | "LP" | "CDS" | "PDS";
 
 export interface Quote { symbol: string; strike: number; bid: number; ask: number; delta: number | null }
@@ -266,9 +283,11 @@ export interface XicResult { placed: number; notes: string[]; errors: string[] }
 export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCreds, now: number, deadline: number = Number.POSITIVE_INFINITY): Promise<XicResult> {
   const out: XicResult = { placed: 0, notes: [], errors: [] };
   if (creds.mode !== "paper") return { ...out, notes: ["not paper: refused"] };
-  const day = nyDate(now);
+  const { day, minutes } = etClock(now);
   if (!XIC.batchDays.includes(day)) return out;
-  const minutes = nyMinutes(now);
+  // The runner's cron is on UTC hours (13-21 UTC is 8:09 AM-4:39 PM EST but 9:09 AM-5:39 PM EDT):
+  // a pass outside the New York regular session does nothing, whatever the broker clock says.
+  if (!inRegularSession(now)) return { ...out, notes: ["outside 9:30 AM-4:00 PM ET: skipped"] };
 
   // Exact actions (a LIKE pattern's "_" is a wildcard), read in pages (the API caps a read at 1,000 rows).
   const rows: EventRow[] = [];
