@@ -12,7 +12,7 @@ vi.mock("@/lib/data/alpaca", () => data);
 vi.mock("@/lib/trade/kill-switch", () => kill);
 
 import {
-  V2, bsValue, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
+  V2, allLegsUnbid, bsValue, netFillOf, toQuotes, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
   runOptionPaperV2, surgeStock, tradingDaysBefore, type Book, type Quote, type TradeRecord,
 } from "@/lib/brokers/option-paper-test";
 import { isTradingDay } from "@/lib/market/calendar";
@@ -169,6 +169,33 @@ describe("pre-trade and P&L", () => {
     expect(w[0].maxLoss).toBeCloseTo(60.19, 2);
     expect(w[1].pnlPerCapital).toBeCloseTo(-20.19 / 25, 4);
   });
+  it("condor wings fall back to the logged mids when leg fills are missing", () => {
+    const held: TradeRecord = {
+      v: "v2", kind: "condor", arm: "B", underlying: "SPY", width: 1, maxLoss: 25, entryFill: 0.8,
+      legs: [{ symbol: "SP", side: "sell", strike: 98 }, { symbol: "LP", side: "buy", strike: 97 }, { symbol: "SC", side: "sell", strike: 102 }, { symbol: "LC", side: "buy", strike: 103 }],
+      entryLegMids: { SP: 0.6, LP: 0.2, SC: 0.6, LC: 0.2 },
+    };
+    const w = condorWings(held, null, { SP: 0.1, LP: 0.05, SC: 0.9, LC: 0.3 });
+    expect(w.map((x) => x.wingBasis)).toEqual(["MODELED-MID", "MODELED-MID"]);
+    expect(w[0].pnl).toBeCloseTo(34.81, 2);
+  });
+  it("a missing quote is never read as no bid; stale daily volume does not count", () => {
+    const sym = occ("ABC", "2027-01-15", "C", 107);
+    expect(toQuotes({ [sym]: { greeks: { delta: 0.3 } } })).toEqual([]);
+    expect(toQuotes({ [sym]: { latestQuote: { bp: 0, ap: 0 } } })).toEqual([]);
+    const [q] = toQuotes({ [sym]: { latestQuote: { bp: 0, ap: 0.05 }, dailyBar: { v: 900, t: "2026-12-11T05:00:00Z" } } }, TODAY);
+    expect(q.volume).toBe(0);
+    expect(allLegsUnbid([{ symbol: sym, side: "buy", strike: 107 }], new Map([[sym, q]]))).toBe(true);
+    expect(allLegsUnbid([{ symbol: sym, side: "buy", strike: 107 }], new Map())).toBe(false);
+  });
+  it("netFillOf checks the sign of multi-leg fills", async () => {
+    const legs = [{ symbol: "L", side: "buy" as const, strike: 106 }, { symbol: "S", side: "sell" as const, strike: 107 }];
+    const o = (l: [string, string, string][]) => ({ id: "o", status: "filled", legs: l.map(([symbol, side, px]) => ({ symbol, side, filled_avg_price: px })) }) as never;
+    const nested = async () => { throw new Error("no nested read expected"); };
+    expect(await netFillOf(o([["L", "buy", "0.42"], ["S", "sell", "0.21"]]), { legs, kind: "vertical" }, true, nested)).toBeCloseTo(0.21, 6);
+    expect(await netFillOf(o([["L", "sell", "0.85"], ["S", "buy", "0.40"]]), { legs, kind: "vertical" }, false, nested)).toBeCloseTo(0.45, 6);
+    await expect(netFillOf(o([["L", "buy", "0.10"], ["S", "sell", "0.21"]]), { legs, kind: "vertical" }, true, nested)).rejects.toThrow(/wrong sign/);
+  });
   it("chooseCondor keeps max loss with fees inside the cap", () => {
     const P = (k: number, b: number, a: number) => quote(k, b, a, { type: "put", symbol: `P${k}` });
     const C = (k: number, b: number, a: number) => quote(k, b, a, { symbol: `C${k}` });
@@ -199,7 +226,7 @@ function fakeSupabase(rows: Row[], scans: Record<string, unknown>[]) {
 const creds = { key: "k", secret: "s", mode: "paper" as const };
 const NOW = Date.parse("2026-12-14T16:20:00Z"); // 11:20 AM EST
 const SETUP = { id: "s1", scan_date: TODAY, symbol: "ABC", direction: "bullish", score: 7, output_state: "Execute", entry: 101, stop_loss: 99, take_profit_1: 108, master_profit: 112 };
-const snapOf = (q: Quote) => ({ latestQuote: { bp: q.bid, ap: q.ask }, dailyBar: { v: q.volume } });
+const snapOf = (q: Quote) => ({ latestQuote: { bp: q.bid, ap: q.ask }, dailyBar: { v: q.volume, t: "2026-12-14T05:00:00Z" } });
 
 describe("runOptionPaperV2", () => {
   beforeEach(() => {
@@ -264,6 +291,24 @@ describe("runOptionPaperV2", () => {
     const { client, inserted } = fakeSupabase([], [SETUP]);
     await runOptionPaperV2(client, creds, Date.parse("2026-12-14T20:35:00Z")); // 3:35 PM EST
     expect(inserted).toHaveLength(0);
+  });
+
+  it("a held single leaves on the setup's stop, through the stock exit's rules", async () => {
+    const sym = occ("ABC", "2027-01-15", "C", 107);
+    const rec: TradeRecord = { v: "v2", kind: "single", arm: "B", underlying: "ABC", direction: "bullish", spot: 101.5, setup: { id: "s1", symbol: "ABC", direction: "bullish", score: 7, entry: 101, stop: 99, tp1: 108, mtp: 112, scanDate: TODAY }, legs: [{ symbol: sym, side: "buy", strike: 107 }], fees: 0.09649, limit: 0.21, timeExitDay: "2027-01-13" };
+    const rows: Row[] = [
+      { id: 1, created_at: "2026-12-14T15:00:00Z", action: "xo2_entry", position_id: "p1", status: "new", broker_order_id: "o1", note: `${V2.tag} ${JSON.stringify(rec)}` },
+      { id: 2, created_at: "2026-12-14T15:10:00Z", action: "xo2_filled", position_id: "p1", status: "filled", broker_order_id: "o1", note: `${V2.tag} ${JSON.stringify({ ...rec, entryFill: 0.21, maxLoss: 21.1 })}` },
+    ];
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "filled" });
+    data.fetchOptionSnapshots.mockResolvedValue({ [sym]: { latestQuote: { bp: 0.1, ap: 0.12 } } });
+    const crash = sessionBars(TODAY, 6, (i) => (i === 4 ? { h: 100, l: 98.5, c: 98.8 } : {}));
+    data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? daily : [...history, ...crash]));
+    const { client, inserted } = fakeSupabase(rows, []);
+    await runOptionPaperV2(client, creds, NOW);
+    const exit = inserted.find((x) => x.action === "xo2_exit")!;
+    expect(String(exit.note)).toMatch(/"exitReason":"stop \(setup stop/);
+    expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ side: "sell", limitPrice: 0.1 });
   });
 
   it("a held single closes at 2:1 net and then watches for 3:1", async () => {

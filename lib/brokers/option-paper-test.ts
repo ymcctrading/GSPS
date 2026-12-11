@@ -19,8 +19,8 @@
  *   every check, then the expiry nearest 30 days. Every structure and arm is
  *   logged on each setup: bought, or blocked with its reason.
  * - Exits: close at 2:1 net of fees; log whether 3:1 net was touched later.
- *   No premium stop. The setup's own stop is the definite indication; out 2
- *   trading days before expiry.
+ *   No premium stop. The setup's own exit or stop (the live stock exit's
+ *   rules) is the definite indication; out 2 trading days before expiry.
  * - The iron condor stays a comparator on SPY, IWM, GLD and SLV weeklies,
  *   labelled DIFFERS (no setup, weekly term).
  *
@@ -56,6 +56,7 @@ import { averageDailyRange } from "@/lib/brokers/live-options";
 import { availableBars, resolveFeedPolicy, sessionCloseAt } from "@/lib/data/timeliness";
 import { isTradingDay } from "@/lib/market/calendar";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
+import { readGannExitFromBars } from "@/lib/trade/gann-exit-live";
 import { GANN_OPTION_DAYS } from "@/lib/options/gannOptionPlan";
 import type { Bar } from "@/lib/types";
 
@@ -85,7 +86,7 @@ export const V2 = {
   ] as readonly Arm[],
   minDays: 7,
   maxDays: 45,
-  /** Gann's 30-day term (ref: SRC-001), the tie-break between expiries. */
+  /** The 30-day term (ref: SRC-001), the tie-break between expiries. */
   preferredDays: GANN_OPTION_DAYS,
   /** Spread rule A (singles): (ask - bid) / ask under 20%. */
   spreadA: 0.2,
@@ -356,7 +357,8 @@ export function chooseCondor(spot: number, puts: Quote[], calls: Quote[], width:
       if (!lc) continue;
       const midCredit = mid(sp) - mid(lp) + mid(sc) - mid(lc);
       const naturalCredit = sp.bid - lp.ask + sc.bid - lc.ask;
-      if (!(naturalCredit > 0) || midCredit + 1e-9 < minCredit || !(midCredit < width)) continue;
+      // The order goes at the mid credit rounded down, so the cap is checked on that price.
+      if (!(naturalCredit > 0) || floorTo(midCredit, 0.01) + 1e-9 < minCredit || !(midCredit < width)) continue;
       const distancePct = (Math.min(spot - sp.strike, sc.strike - spot) / spot) * 100;
       const tie = best != null && Math.abs(distancePct - best.distancePct) <= 1e-9;
       const better = !best || distancePct > best.distancePct + 1e-9
@@ -448,9 +450,9 @@ export function condorWings(held: TradeRecord, exitLegFills: Record<string, numb
   const out: TradeRecord[] = [];
   for (const [wing, short, long] of [["put", held.legs[0], held.legs[1]], ["call", held.legs[2], held.legs[3]]] as const) {
     if (!short || !long) continue;
-    const fromFills = held.entryLegFills && exitLegFills;
-    const inS = fromFills ? held.entryLegFills![short.symbol] : undefined;
-    const inL = fromFills ? held.entryLegFills![long.symbol] : undefined;
+    const fromFills = Boolean(held.entryLegFills && exitLegFills);
+    const inS = fromFills ? held.entryLegFills![short.symbol] : held.entryLegMids?.[short.symbol];
+    const inL = fromFills ? held.entryLegFills![long.symbol] : held.entryLegMids?.[long.symbol];
     const outS = fromFills ? exitLegFills![short.symbol] : exitMids?.[short.symbol];
     const outL = fromFills ? exitLegFills![long.symbol] : exitMids?.[long.symbol];
     if (![inS, inL, outS, outL].every((x) => x != null && Number.isFinite(x))) {
@@ -461,7 +463,7 @@ export function condorWings(held: TradeRecord, exitLegFills: Record<string, numb
     const debit = outS! - outL!;
     const maxLoss = r2((width - credit) * 100 + fees2);
     const pnl = r2((credit - debit) * 100 - fees2);
-    out.push({ ...held, kind: "condor", wing, legs: [short, long], entryFill: r4(credit), exitFill: r4(debit), fees: fees2, maxLoss, pnl, pnlR: maxLoss > 0 ? r4(pnl / maxLoss) : undefined, pnlPerCapital: held.maxLoss ? r4(pnl / held.maxLoss) : undefined, wingBasis: "LEG-FILLS" });
+    out.push({ ...held, kind: "condor", wing, legs: [short, long], entryFill: r4(credit), exitFill: r4(debit), fees: fees2, maxLoss, pnl, pnlR: maxLoss > 0 ? r4(pnl / maxLoss) : undefined, pnlPerCapital: held.maxLoss ? r4(pnl / held.maxLoss) : undefined, wingBasis: fromFills ? "LEG-FILLS" : "MODELED-MID" });
   }
   return out;
 }
@@ -544,6 +546,7 @@ export interface TradeRecord {
   wingBasis?: "LEG-FILLS" | "MODELED-MID";
   pnlPerCapital?: number;
   exitLegMids?: Record<string, number>;
+  entryLegMids?: Record<string, number>;
   reason?: string;
   fill?: "PAPER-FILL";
 }
@@ -557,20 +560,26 @@ export function parseRecord(note: string | null): TradeRecord | null {
   try { return JSON.parse(note.slice(i)) as TradeRecord; } catch { return null; }
 }
 
-export function toQuotes(snaps: Record<string, unknown>): Quote[] {
+/**
+ * Quotes from option snapshots. A snapshot with no quote, or no ask, is left out (a missing quote is
+ * never read as "no bid"). Option volume counts only when the snapshot's daily bar is `today`'s.
+ */
+export function toQuotes(snaps: Record<string, unknown>, today?: string): Quote[] {
   const out: Quote[] = [];
   for (const [symbol, raw] of Object.entries(snaps)) {
-    const s = raw as { latestQuote?: { bp?: number; ap?: number }; greeks?: { delta?: number }; impliedVolatility?: number; dailyBar?: { v?: number } };
+    const s = raw as { latestQuote?: { bp?: number; ap?: number }; greeks?: { delta?: number }; impliedVolatility?: number; dailyBar?: { v?: number; t?: string } };
     const m = /(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(symbol);
     if (!m) continue;
     const bid = Number(s.latestQuote?.bp ?? 0);
     const ask = Number(s.latestQuote?.ap ?? 0);
-    if (!Number.isFinite(bid) || !Number.isFinite(ask)) continue;
+    if (!s.latestQuote || !Number.isFinite(bid) || !Number.isFinite(ask) || !(ask > 0) || bid < 0) continue;
+    const barDay = s.dailyBar?.t ? nyDate(Date.parse(s.dailyBar.t)) : null;
+    const volume = today == null || barDay === today ? Number(s.dailyBar?.v ?? 0) || 0 : 0;
     const delta = Number(s.greeks?.delta);
     const iv = Number(s.impliedVolatility);
     out.push({
       symbol: symbol.toUpperCase(), strike: Number(m[5]) / 1000, expiry: `20${m[1]}-${m[2]}-${m[3]}`, type: m[4] === "C" ? "call" : "put",
-      bid, ask, delta: Number.isFinite(delta) ? delta : null, iv: Number.isFinite(iv) && iv > 0 ? iv : null, volume: Number(s.dailyBar?.v ?? 0) || 0,
+      bid, ask, delta: Number.isFinite(delta) ? delta : null, iv: Number.isFinite(iv) && iv > 0 ? iv : null, volume,
     });
   }
   return out;
@@ -583,11 +592,11 @@ const FINAL = new Set(["filled", "canceled", "expired", "rejected", "done_for_da
 const clientId = (...parts: string[]) => `xo2-${createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 20)}`;
 
 /** Usable regular-session 15-minute bars (the feed's delay applied) and the closed daily bars, for one symbol. */
-async function readBars(symbol: string, now: number, fromMs: number): Promise<{ bars15: Bar[]; daily: Bar[] }> {
+async function readBars(symbol: string, now: number, fromMs: number, dailyDays = 40): Promise<{ bars15: Bar[]; daily: Bar[] }> {
   const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).contractualDelayMs;
   const [raw15, rawDay] = await Promise.all([
     fetchBars(symbol, "15Min", new Date(fromMs), new Date(now), "us_equity"),
-    fetchBars(symbol, "1Day", new Date(now - 40 * DAY_MS), new Date(now), "us_equity"),
+    fetchBars(symbol, "1Day", new Date(now - dailyDays * DAY_MS), new Date(now), "us_equity"),
   ]);
   const session = raw15.filter((b) => { const m = nyMinutes(Date.parse(b.t)); return m >= SESSION_OPEN_MIN && m < SESSION_CLOSE_MIN; });
   const bars15 = availableBars(session, { timeframe: "15Min", assetClass: "us_equity", delayMs, evaluatedAt: new Date(now) });
@@ -678,11 +687,24 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   };
   const netFill = (o: AlpacaOrder, rec: TradeRecord, opening: boolean) => netFillOf(o, rec, opening, (id) => getOrder(creds, id, { nested: true }));
   const quotesFor = async (symbols: string[]) => new Map(toQuotes(await fetchOptionSnapshots({ symbols })).map((q) => [q.symbol, q]));
-  const crossedStop = async (rec: TradeRecord, sinceMs: number): Promise<boolean> => {
+  /**
+   * The setup's own exit (spec section 5, "a definite indication"): the live stock exit's rules
+   * (`readGannExitFromBars`, the same reading the live and replay exits use) on the stock's closed
+   * daily bars, from the setup's stop and the stock's price at the option's fill. A rule that says
+   * leave, or a usable 15-minute bar since the fill through the stop those rules give, is the exit.
+   */
+  const stockExit = async (rec: TradeRecord, sinceMs: number): Promise<string | null> => {
     const stop = rec.setup?.stop;
-    if (stop == null || !Number.isFinite(stop)) return false;
-    const { bars15 } = await readBars(rec.underlying, now, sinceMs);
-    return bars15.some((b) => Date.parse(b.t) >= sinceMs && (rec.direction === "bearish" ? b.h >= stop : b.l <= stop));
+    const entryPrice = rec.spot;
+    if (stop == null || !Number.isFinite(stop) || entryPrice == null || !(entryPrice > 0)) return null;
+    const long = rec.direction !== "bearish";
+    const { bars15, daily } = await readBars(rec.underlying, now, sinceMs, 400);
+    const since = bars15.filter((b) => Date.parse(b.t) >= sinceMs);
+    const best = since.length ? (long ? Math.max(...since.map((b) => b.h)) : Math.min(...since.map((b) => b.l))) : null;
+    const reading = readGannExitFromBars({ symbol: rec.underlying, side: long ? "long" : "short", entryPrice, initialStop: stop, openedAt: new Date(sinceMs).toISOString(), best, style: "swing" }, daily, null);
+    if (reading.exit) return `setup exit (${reading.exit.reason})`;
+    const crossed = since.some((b) => (long ? b.l <= reading.stop : b.h >= reading.stop));
+    return crossed ? `stop (setup stop ${reading.stopReason} ${r2(reading.stop)} crossed)` : null;
   };
 
   // 1. Manage every trade already started (entries, holdings, exits, 3:1 shadows).
@@ -706,7 +728,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const q = await quotesFor(lastRec.legs.map((l) => l.symbol));
         const v = markValue(false, lastRec.legs, q, "natural");
         const touched = v != null && netPnl(lastRec.kind, entryFill, v, fees) >= V2.shadowR * (lastRec.maxLoss ?? Infinity) - 1e-9;
-        const ended = day >= (lastRec.timeExitDay ?? "9999") || (await crossedStop(lastRec, Date.parse(list[0].created_at)));
+        const filledAt = list.find((r) => r.action === "xo2_filled")?.created_at ?? list[0].created_at;
+        const ended = day >= (lastRec.timeExitDay ?? "9999") || (await stockExit(lastRec, Date.parse(filledAt))) != null;
         if (touched || ended) await log(positionId, "xo2_shadow", { ...lastRec, touched3: touched, reason: touched ? `3:1 net touched (value $${v!.toFixed(2)})` : "original exit reached without 3:1" }, null, touched ? "touched" : "not_touched");
         continue;
       }
@@ -752,7 +775,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           continue;
         }
         const nat2 = markValue(credit, first.legs, q, "openNatural");
-        const rec2: TradeRecord = { ...first, attempt: 2, entryMid: r4(entryMid!), natural: nat2 == null ? first.natural : r4(nat2), limit: limit!, maxLoss: maxLoss! };
+        const legMids2 = credit ? Object.fromEntries(first.legs.map((l) => { const x = q.get(l.symbol); return [l.symbol, x ? r4(mid(x)) : NaN]; })) : undefined;
+        const rec2: TradeRecord = { ...first, entryLegMids: legMids2 ?? first.entryLegMids, attempt: 2, entryMid: r4(entryMid!), natural: nat2 == null ? first.natural : r4(nat2), limit: limit!, maxLoss: maxLoss! };
         await sendLogged(positionId, "xo2_entry", rec2, clientId(positionId, "e2"), true, credit ? -limit! : limit!);
         continue;
       }
@@ -767,7 +791,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const exitSlippage = exitMid == null ? undefined : r2((credit ? fill - exitMid : exitMid - fill) * 100);
         const pnlNatural = held.entryNatural != null && exitNatural != null ? netPnl(held.kind, held.entryNatural, exitNatural, fees) : undefined;
         const exitLegFills = o && held.legs.length > 1 ? (await legFillsOf(o, (id) => getOrder(creds, id, { nested: true }))) ?? undefined : undefined;
-        const closed: TradeRecord = { ...held, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined };
+        const closed: TradeRecord = { ...held, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined, pnlPerCapital: credit && held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined };
         await log(positionId, "xo2_closed", closed, o, o?.status ?? "expired_worthless", o ? { fill_price: fill, filled_qty: Number(o.filled_qty), filled_at: o.filled_at ?? null } : {});
         if (credit) for (const w of condorWings(held, exitLegFills ?? null, exitMids)) await log(positionId, "xo2_wing", w, null, "shadow");
       };
@@ -788,15 +812,16 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
       const natural = markValue(credit, held.legs, q, "natural");
       if (valueMid == null || natural == null) { out.errors.push(`xo2 ${positionId}: quotes missing`); continue; }
       const legMids = Object.fromEntries(held.legs.map((l) => { const x = q.get(l.symbol)!; return [l.symbol, r4((x.bid + x.ask) / 2)]; }));
-      let reason: string | null = last.action === "xo2_exit" ? lastRec.exitReason ?? null : null;
+      // A stop or time exit, once decided, stands; a target is re-read each pass (its price can go away).
+      let reason: string | null = last.action === "xo2_exit" && !String(lastRec.exitReason ?? "").startsWith("target") ? lastRec.exitReason ?? null : null;
       if (!reason) {
         if (credit) {
           if (netPnl("condor", held.entryFill, natural, fees) >= V2.condor.targetFracOfCredit * held.entryFill * 100 - 1e-9) reason = "target (half the credit, net)";
           else if (day > V2.condor.timeExitDay || (day === V2.condor.timeExitDay && minutes >= V2.condor.timeExitMin)) reason = "time";
         } else if (netPnl(held.kind, held.entryFill, natural, fees) >= V2.targetR * held.maxLoss - 1e-9) {
           reason = "target (2:1 net)";
-        } else if (await crossedStop(held, Date.parse(filledRow!.created_at))) {
-          reason = "stop (setup stop crossed)";
+        } else if ((reason = await stockExit(held, Date.parse(filledRow!.created_at))) != null) {
+          // the setup's own exit or stop
         } else if (day >= (held.timeExitDay ?? "9999")) {
           reason = "time (2 trading days before expiry)";
         }
@@ -913,7 +938,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
       const snaps = await fetchOptionSnapshots({ underlying: s.symbol, filters: { type, expiration_date_gte: addDays(day, V2.minDays), expiration_date_lte: addDays(day, V2.maxDays), strike_price_gte: String(lo), strike_price_lte: String(hi) } });
       const contracts = await listOptionContracts(creds, { underlying: s.symbol, type, price: spot, pct: 0.25, expirationBefore: addDays(day, V2.maxDays) });
       const oi = new Map(contracts.map((c) => [String(c.symbol).toUpperCase(), Number(c.open_interest)] as const).filter(([, v]) => Number.isFinite(v)));
-      const quotes = toQuotes(snaps);
+      const quotes = toQuotes(snaps, day);
       for (const kind of ["single", "vertical"] as const) {
         for (const armDef of V2.arms) {
           const tag = `${setupKey}|${armDef.id}|${kind}`;
@@ -935,7 +960,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
             rules: { setup: true, nyse: true, surge: true, legBid: true, legVolume: true, legOpenInterest: true, spreadRule: true, days7to45: true, reachability: true, cap: true, feesInWorstCase: true, notLast30Min: true, session: true },
           };
           attempted.add(tag);
-          await tryEntry(full, armDef);
+          await tryEntry(full, armDef).catch((err) => out.errors.push(`xo2 ${s.symbol} ${kind} ${armDef.id}: ${err instanceof Error ? err.message : String(err)}`));
         }
       }
     } catch (err) {
@@ -970,7 +995,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           }
           const limit = r2(floorTo(ic.midCredit, 0.01));
           const rec: TradeRecord = {
-            ...base, entryMid: r4(ic.midCredit), natural: r4(ic.naturalCredit), limit, maxLoss: r2((width - limit) * 100 + fees), riskPctOfModel: r4(((width - limit) * 100 + fees) / armDef.start),
+            ...base, entryMid: r4(ic.midCredit), entryLegMids: Object.fromEntries([ic.shortPut, ic.longPut, ic.shortCall, ic.longCall].map((x) => [x.symbol, r4(mid(x))])), natural: r4(ic.naturalCredit), limit, maxLoss: r2((width - limit) * 100 + fees), riskPctOfModel: r4(((width - limit) * 100 + fees) / armDef.start),
             legs: [
               { symbol: ic.shortPut.symbol, side: "sell", strike: ic.shortPut.strike },
               { symbol: ic.longPut.symbol, side: "buy", strike: ic.longPut.strike },
@@ -978,7 +1003,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
               { symbol: ic.longCall.symbol, side: "buy", strike: ic.longCall.strike },
             ],
           };
-          await tryEntry(rec, armDef);
+          await tryEntry(rec, armDef).catch((err) => out.errors.push(`xo2 ${und} condor ${armDef.id}: ${err instanceof Error ? err.message : String(err)}`));
         }
       } catch (err) {
         out.errors.push(`xo2 ${und} condor: ${err instanceof Error ? err.message : String(err)}`);
