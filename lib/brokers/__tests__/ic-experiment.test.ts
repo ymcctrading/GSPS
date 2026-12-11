@@ -156,7 +156,7 @@ describe("runIcExperiment", () => {
   it("logs a fill with max loss and slippage, closes at the target, and books P&L in dollars and R", async () => {
     const rows: Row[] = [];
     await runIcExperiment(fakeDb(rows), paper, now);
-    const ic = rows.find((r) => r.action === "xic_entry" && String(r.note).includes('"structure":"IC"'))!;
+    const ic = rows.find((r) => r.action === "xic_entry" && r.broker_order_id && String(r.note).includes('"structure":"IC"'))!;
     alpaca.getOrder.mockImplementation(async (_c: unknown, id: string) => (id === ic.broker_order_id ? { id, status: "filled", filled_avg_price: "-0.79", filled_qty: "1", filled_at: "t" } : { id, status: "pending_cancel" }));
     now += 30 * 60000;
     await runIcExperiment(fakeDb(rows), paper, now);
@@ -178,15 +178,49 @@ describe("runIcExperiment", () => {
     const exitCall = alpaca.placeSpreadOrder.mock.calls.filter((c) => c[1].clientOrderId.endsWith("-x1")).at(-1)!;
     expect(exitCall[1].limitPrice).toBeCloseTo(0.04, 9); // natural: 0.07 + 0.07 - 0.05 - 0.05
     expect(exitCall[1].legs.map((l: { positionIntent: string }) => l.positionIntent)).toEqual(["buy_to_close", "sell_to_close", "buy_to_close", "sell_to_close"]);
-    const exitRow = rows.filter((r) => r.action === "xic_exit").at(-1)!;
+    const exitRow = rows.filter((r) => r.action === "xic_exit" && r.broker_order_id).at(-1)!;
     expect(exitRow.position_id).toBe(ic.position_id);
     alpaca.getOrder.mockImplementation(async (_c: unknown, id: string) => (id === exitRow.broker_order_id ? { id, status: "filled", filled_avg_price: null, filled_qty: "1", filled_at: "t2", legs: [
       { side: "buy", filled_avg_price: "0.06" }, { side: "sell", filled_avg_price: "0.05" }, { side: "buy", filled_avg_price: "0.06" }, { side: "sell", filled_avg_price: "0.03" }] } : { id, status: "canceled" }));
     now += 30 * 60000;
     await runIcExperiment(fakeDb(rows), paper, now);
-    const closed = rec(rows.find((r) => r.action === "xic_closed")!);
+    const closed = rec(rows.find((r) => r.action === "xic_closed" && String(r.note).includes('"structure":"IC"'))!);
     expect(closed.exitReason).toBe("target");
     expect(closed.pnl).toBe(75);
     expect(closed.pnlR).toBeCloseTo(75 / 21, 2);
+  });
+  it("a refused condor is logged as an error and the comparators still go", async () => {
+    const rows: Row[] = [];
+    alpaca.placeSpreadOrder.mockImplementation(async (_c: unknown, a: { legs: unknown[] }) => {
+      if (a.legs.length === 4) throw new Error("422 mleg not allowed");
+      return { id: "d1", status: "new" };
+    });
+    const res = await runIcExperiment(fakeDb(rows), paper, now);
+    expect(rows.some((r) => r.action === "xic_error" && String(r.note).includes("broker refused: 422"))).toBe(true);
+    expect(alpaca.placeOrder).toHaveBeenCalled();
+    expect(res.errors.some((e) => e.includes("SPY IC"))).toBe(true);
+    // The error is terminal: the next pass does not try the condor again.
+    alpaca.placeSpreadOrder.mockClear();
+    alpaca.getOrder.mockResolvedValue({ id: "x", status: "new" });
+    await runIcExperiment(fakeDb(rows), paper, now + 30 * 60000);
+    expect(alpaca.placeSpreadOrder.mock.calls.filter((c) => c[1].legs.length === 4)).toHaveLength(0);
+  });
+
+  it("an order sent before the run was cut off is adopted by client order id, never sent twice", async () => {
+    const rows: Row[] = [];
+    alpaca.placeSpreadOrder.mockImplementationOnce(async () => { throw Object.assign(new Error("cut off"), {}); });
+    // Simulate: the pre-row is written, the broker got the order, the run died before the answer was logged.
+    const db = fakeDb(rows);
+    await runIcExperiment(db, paper, now);
+    const pre = rows.find((r) => r.action === "xic_entry" && r.status === "sending" && String(r.note).includes('"structure":"IC"'))!;
+    // Drop the error row the refusal wrote, to stand for a run that stopped before it.
+    rows.splice(rows.findIndex((r) => r.action === "xic_error"), 1);
+    const cid = JSON.parse(String(pre.note).slice(String(pre.note).indexOf("{"))).clientOrderId;
+    alpaca.getOrderByClientId.mockImplementation(async (_c: unknown, id: string) => (id === cid ? { id: "late", status: "new" } : null));
+    alpaca.getOrder.mockResolvedValue({ id: "x", status: "new" });
+    alpaca.placeSpreadOrder.mockClear();
+    await runIcExperiment(db, paper, now + 5 * 60000);
+    expect(alpaca.placeSpreadOrder.mock.calls.filter((c) => c[1].legs.length === 4)).toHaveLength(0);
+    expect(rows.filter((r) => r.position_id === pre.position_id).at(-1)!.broker_order_id).toBe("late");
   });
 });

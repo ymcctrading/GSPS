@@ -134,13 +134,14 @@ export function chooseDebitSpread(spot: number, quotes: Quote[], type: "call" | 
 export interface Leg { symbol: string; side: "buy" | "sell"; strike: number }
 
 /** Value of a held structure per share: for IC the debit to close, else the credit a sale brings. */
-export function markValue(structure: Structure, legs: Leg[], q: Map<string, Quote>, kind: "mid" | "natural"): number | null {
+export function markValue(structure: Structure, legs: Leg[], q: Map<string, Quote>, kind: "mid" | "natural" | "openNatural"): number | null {
   let v = 0;
   for (const l of legs) {
     const x = q.get(l.symbol);
     if (!x) return null;
-    // Closing reverses each leg: an opened sell is bought back (at the ask), an opened buy is sold (at the bid).
-    const px = kind === "mid" ? mid(x) : l.side === "sell" ? x.ask : x.bid;
+    // "natural" closes: an opened sell is bought back at the ask, an opened buy sold at the bid.
+    // "openNatural" opens: sells at the bid, buys at the ask (the IC's natural credit, the others' natural debit).
+    const px = kind === "mid" ? mid(x) : kind === "natural" ? (l.side === "sell" ? x.ask : x.bid) : l.side === "sell" ? x.bid : x.ask;
     v += structure === "IC" ? (l.side === "sell" ? px : -px) : l.side === "buy" ? px : -px;
   }
   return v;
@@ -173,6 +174,8 @@ export interface TradeRecord {
   natural?: number;
   width?: number;
   entryFill?: number;
+  /** The client order id of the newest order (written before it is sent, so an order the log missed is found again). */
+  clientOrderId?: string;
   /** The broker's filled_avg_price as sent (its sign shows credit or debit). */
   rawFill?: string;
   maxLoss?: number;
@@ -216,7 +219,7 @@ const FINAL = new Set(["filled", "canceled", "expired", "rejected", "done_for_da
 export interface XicResult { placed: number; notes: string[]; errors: string[] }
 
 /** One runner pass. Paper only; does nothing outside the batch days or while the market is closed (the caller checks the clock). */
-export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCreds, now: number): Promise<XicResult> {
+export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCreds, now: number, deadline: number = Number.POSITIVE_INFINITY): Promise<XicResult> {
   const out: XicResult = { placed: 0, notes: [], errors: [] };
   if (creds.mode !== "paper") return { ...out, notes: ["not paper: refused"] };
   const day = nyDate(now);
@@ -259,28 +262,72 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
     return (await placeSpreadOrder(creds, { legs, qty: 1, limitPrice: limit, clientOrderId })) as AlpacaOrder;
   };
 
+  /**
+   * Writes the row (with its client order id) before sending, then the broker's answer. A run cut
+   * off between the two leaves a row the next pass resolves by client order id, so an order is
+   * never sent twice nor left untracked.
+   */
+  const sendLogged = async (positionId: string, action: "xic_entry" | "xic_exit", rec: TradeRecord, clientOrderId: string, opening: boolean, limit: number) => {
+    const r = { ...rec, clientOrderId };
+    await log(positionId, action, r, null, "sending");
+    let o: AlpacaOrder;
+    try {
+      o = await send(r, clientOrderId, opening, limit);
+    } catch (err) {
+      const reason = `broker refused: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
+      if (action === "xic_entry") await log(positionId, "xic_error", { ...r, reason }, null, "error");
+      throw err;
+    }
+    out.placed++;
+    await log(positionId, action, r, o);
+  };
+
   // The net price per share of a filled order. A multi-leg parent may carry no average of its own:
   // then it is rebuilt from its legs (sells less buys), unsigned.
   const netFill = async (o: AlpacaOrder): Promise<number> => {
     const own = Math.abs(Number(o.filled_avg_price));
     if (Number.isFinite(own) && own > 0) return own;
     const legs = (o.legs?.length ? o.legs : (await getOrder(creds, o.id, { nested: true })).legs) ?? [];
-    const net = legs.reduce((a, l) => a + (l.side === "sell" ? 1 : -1) * Number(l.filled_avg_price), 0);
-    if (!Number.isFinite(net)) throw new Error(`order ${o.id}: no fill price`);
-    return Math.abs(net);
+    const prices = legs.map((l) => (l.filled_avg_price == null || String(l.filled_avg_price).trim() === "" ? NaN : Number(l.filled_avg_price)));
+    if (legs.length === 0 || prices.some((x) => !Number.isFinite(x))) throw new Error(`order ${o.id}: no fill price yet`);
+    return Math.abs(legs.reduce((a, l, i) => a + (l.side === "sell" ? 1 : -1) * prices[i], 0));
+  };
+
+  // Cancel, then wait a few seconds for the broker to settle it, so a re-send can follow in the same pass.
+  const cancelAndSettle = async (id: string): Promise<AlpacaOrder> => {
+    await cancelOrder(creds, id).catch(() => undefined);
+    let after = await getOrder(creds, id);
+    for (let i = 0; i < 5 && !FINAL.has(after.status) && Date.now() < deadline; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      after = await getOrder(creds, id);
+    }
+    return after;
   };
 
   const quotesFor = async (symbols: string[]) => toQuotes(await fetchOptionSnapshots({ symbols })).all;
 
   // 1. Manage every trade already started.
   for (const [positionId, list] of trades) {
+    if (Date.now() > deadline) { out.errors.push("xic: run deadline reached"); return out; }
     try {
       const last = list[list.length - 1];
       const first = parseRecord(list[0].note);
       if (!first) continue;
       const lastRec = parseRecord(last.note) ?? first;
       if (["xic_closed", "xic_skip", "xic_error"].includes(last.action)) continue;
-      const order = last.broker_order_id ? await getOrder(creds, last.broker_order_id) : null;
+      let order = last.broker_order_id ? await getOrder(creds, last.broker_order_id) : null;
+      if (!order && (last.action === "xic_entry" || last.action === "xic_exit") && lastRec.clientOrderId) {
+        // Written before sending: the order went out (adopt it) or it never did.
+        order = await getOrderByClientId(creds, lastRec.clientOrderId);
+        if (order) {
+          await log(positionId, last.action, lastRec, order);
+          continue;
+        }
+        if (last.action === "xic_entry") {
+          await log(positionId, "xic_error", { ...lastRec, reason: "order not sent" }, null, "error");
+          continue;
+        }
+      }
       const age = (now - Date.parse(last.created_at)) / 60000;
 
       if (last.action === "xic_entry" || last.action === "xic_cancel") {
@@ -294,8 +341,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
         }
         if (order && !FINAL.has(order.status) && age < 20) continue;
         if (order && !FINAL.has(order.status)) {
-          await cancelOrder(creds, order.id).catch(() => undefined);
-          const after = await getOrder(creds, order.id);
+          const after = await cancelAndSettle(order.id);
           // Filled meanwhile (the next pass logs it), or the cancel is still pending: never send a second order beside a live one.
           if (after.status === "filled" || !FINAL.has(after.status)) continue;
           await log(positionId, "xic_cancel", lastRec, after, after.status);
@@ -310,15 +356,17 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
         // At mid, markValue is the IC's credit (shorts less wings) or the others' debit (longs less shorts).
         const entryMid = markValue(first.structure, first.legs, q, "mid");
         const limit = entryMid == null ? null : isIC ? floorCent(entryMid - XIC.retryStep) : floorCent(entryMid + XIC.retryStep);
-        const ok = limit != null && (isIC ? limit + 1e-9 >= (first.width ?? 0) - XIC.maxLossDollars / 100 : limit > 0 && limit <= XIC.maxDebit + 1e-9);
+        const natural = markValue(first.structure, first.legs, q, "openNatural");
+        const ok = limit != null && (isIC
+          ? limit + 1e-9 >= (first.width ?? 0) - XIC.maxLossDollars / 100 && limit < (first.width ?? 0) && natural != null && natural > 0
+          : limit >= 0.01 && limit <= XIC.maxDebit + 1e-9);
         if (!ok || limit == null) {
-          await log(positionId, "xic_skip", { ...lastRec, attempt: 2, entryMid: entryMid ?? undefined, reason: "re-send price fails the $25 cap" }, null, "skipped");
+          const reason = entryMid == null ? "quotes missing at re-send" : isIC && !(natural != null && natural > 0) ? "natural credit not above 0 at re-send" : "re-send price fails the $25 cap";
+          await log(positionId, "xic_skip", { ...lastRec, attempt: 2, entryMid: entryMid ?? undefined, reason }, null, "skipped");
           continue;
         }
         const rec2: TradeRecord = { ...first, attempt: 2, entryMid: r2(entryMid!), limit };
-        const o2 = await send(rec2, `xic1-${positionId.slice(0, 8)}-e2`, true, isIC ? -limit : limit);
-        out.placed++;
-        await log(positionId, "xic_entry", rec2, o2);
+        await sendLogged(positionId, "xic_entry", rec2, `xic1-${positionId.slice(0, 8)}-e2`, true, isIC ? -limit : limit);
         continue;
       }
 
@@ -339,8 +387,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
           continue;
         }
         if (order && !FINAL.has(order.status)) {
-          await cancelOrder(creds, order.id).catch(() => undefined);
-          const after = await getOrder(creds, order.id);
+          const after = await cancelAndSettle(order.id);
           if (after.status === "filled" || !FINAL.has(after.status)) continue;
         }
       }
@@ -365,9 +412,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
         if (!(limit > 0)) limit = 0.01;
       }
       const recX: TradeRecord = { ...held, exitReason: reason, exitMid: r2(valueMid), natural: r2(natural), limit };
-      const ox = await send(recX, `xic1-${positionId.slice(0, 8)}-x${n}`, false, isIC ? limit : held.legs.length === 1 ? limit : -limit);
-      out.placed++;
-      await log(positionId, "xic_exit", recX, ox);
+      await sendLogged(positionId, "xic_exit", recX, `xic1-${positionId.slice(0, 8)}-x${n}`, false, isIC ? limit : held.legs.length === 1 ? limit : -limit);
     } catch (err) {
       out.errors.push(`xic ${positionId}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -386,6 +431,7 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
   }
   for (const [und, width] of Object.entries(XIC.underlyings)) {
     if (startedToday.has(und) || openIC.has(und)) continue;
+    if (Date.now() > deadline) { out.errors.push("xic: run deadline reached before entries"); break; }
     try {
       const spot = await fetchLatestPrice(und, "us_equity");
       const snaps = await fetchOptionSnapshots({ underlying: und, filters: { expiration_date: XIC.expiry, strike_price_gte: String(Math.floor(spot * 0.9)), strike_price_lte: String(Math.ceil(spot * 1.1)) } });
@@ -420,15 +466,18 @@ export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCre
               legs: [{ symbol: d.long.symbol, side: "buy", strike: d.long.strike }, { symbol: d.short.symbol, side: "sell", strike: d.short.strike }] }
           : { structure, underlying: und, expiry: XIC.expiry, legs: [], spot, reason: "no spread at a mid debit of $0.25 or less" });
       }
+      // Each pick on its own: a refused condor never stops the comparators (§5).
       for (const rec of picks) {
         const positionId = randomUUID();
-        if (rec.legs.length === 0 || !(rec.limit != null && rec.limit > 0)) {
-          await log(positionId, "xic_skip", rec, null, "skipped");
-          continue;
+        try {
+          if (rec.legs.length === 0 || !(rec.limit != null && rec.limit >= 0.01)) {
+            await log(positionId, "xic_skip", { ...rec, reason: rec.reason ?? "price under one cent" }, null, "skipped");
+            continue;
+          }
+          await sendLogged(positionId, "xic_entry", rec, `xic1-${positionId.slice(0, 8)}-e1`, true, rec.structure === "IC" ? -rec.limit : rec.limit);
+        } catch (err) {
+          out.errors.push(`xic ${und} ${rec.structure}: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const o = await send(rec, `xic1-${positionId.slice(0, 8)}-e1`, true, rec.structure === "IC" ? -rec.limit : rec.limit);
-        out.placed++;
-        await log(positionId, "xic_entry", rec, o);
       }
     } catch (err) {
       out.errors.push(`xic ${und}: ${err instanceof Error ? err.message : String(err)}`);

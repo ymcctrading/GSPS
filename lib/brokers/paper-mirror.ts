@@ -1048,7 +1048,7 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
     if (mode === "paper") await placePaperIdeas(supabase, planCreds, Date.now()).catch((err) => result.errors.push(`paper idea: ${err instanceof Error ? err.message : String(err)}`));
     // EXP-OPT-IC v1 (owner, 2026-12-11): a one-week paper-only options test, batch 2026-12-14..18 only.
     if (mode === "paper" && (await isMarketOpen(planCreds).catch(() => false))) {
-      await runIcExperiment(supabase, planCreds, Date.now())
+      await runIcExperiment(supabase, planCreds, Date.now(), started + 50_000)
         .then((x) => { result.placed += x.placed; result.errors.push(...x.errors); })
         .catch((err) => result.errors.push(`ic experiment: ${err instanceof Error ? err.message : String(err)}`));
     }
