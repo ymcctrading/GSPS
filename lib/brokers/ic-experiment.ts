@@ -283,8 +283,9 @@ export interface XicResult { placed: number; notes: string[]; errors: string[] }
 export async function runIcExperiment(supabase: SupabaseClient, creds: AlpacaCreds, now: number, deadline: number = Number.POSITIVE_INFINITY): Promise<XicResult> {
   const out: XicResult = { placed: 0, notes: [], errors: [] };
   if (creds.mode !== "paper") return { ...out, notes: ["not paper: refused"] };
-  const { day, minutes } = etClock(now);
+  const day = nyDate(now);
   if (!XIC.batchDays.includes(day)) return out;
+  const { minutes } = etClock(now);
   // The runner's cron is on UTC hours (13-21 UTC is 8:09 AM-4:39 PM EST but 9:09 AM-5:39 PM EDT):
   // a pass outside the New York regular session does nothing, whatever the broker clock says.
   if (!inRegularSession(now)) return { ...out, notes: ["outside 9:30 AM-4:00 PM ET: skipped"] };
