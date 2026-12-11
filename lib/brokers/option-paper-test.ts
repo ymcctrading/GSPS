@@ -63,10 +63,14 @@ import { readGannExitFromBars } from "@/lib/trade/gann-exit-live";
 import { GANN_OPTION_DAYS } from "@/lib/options/gannOptionPlan";
 import type { Bar } from "@/lib/types";
 
-export type ArmId = "A" | "B";
+export type ArmId = "A" | "B" | "C";
 export type Kind = "single" | "vertical" | "condor";
-/** `cap` is fixed, or "live": floor(25% of (model equity - $18)) to the cent, recomputed at each order. */
-export interface Arm { id: ArmId; cap: number | "live"; start: number; floor: number | null }
+/**
+ * `cap` is fixed, "live" (floor(25% of (model equity - $18)) to the cent, recomputed at each order),
+ * or "none". `fillAt` "natural" sends every order at the natural side (the ask to buy, the bid to
+ * sell) instead of the mid.
+ */
+export interface Arm { id: ArmId; cap: number | "live" | "none"; start: number | null; floor: number | null; fillAt: "mid" | "natural"; condor: boolean; label?: "DIFFERS" }
 
 /** The live cap rule (owner, 2026-12-11 2:37 PM ET): floor(0.25 x (equity - 18)) to the cent; $5.21 at $38.87. */
 export function liveCap(equity: number): number {
@@ -76,7 +80,8 @@ export function liveCap(equity: number): number {
 
 /** An arm's cap at its model equity (start plus the realised net P&L of its own book). */
 export function armCap(arm: Arm, realised: number): number {
-  return arm.cap === "live" ? liveCap(arm.start + realised) : arm.cap;
+  if (arm.cap === "none") return Number.POSITIVE_INFINITY;
+  return arm.cap === "live" ? liveCap((arm.start ?? 0) + realised) : arm.cap;
 }
 
 export const V2 = {
@@ -96,8 +101,12 @@ export const V2 = {
    * Arm B: $25, 5% of the $500 model, no floor set.
    */
   arms: [
-    { id: "A", cap: "live", start: 38.87, floor: 18 },
-    { id: "B", cap: 25, start: 500, floor: null },
+    { id: "A", cap: "live", start: 38.87, floor: 18, fillAt: "mid", condor: true },
+    { id: "B", cap: 25, start: 500, floor: null, fillAt: "mid", condor: true },
+    // Arm C (owner, 2026-12-11 2:49 PM ET, "A"): the main structure test. Paper only, one contract,
+    // no dollar cap, R against its own debit, natural-side fills, the same gates; DIFFERS (no cap).
+    // Not used for the condor comparator (an engineering read: C tests the setups' structures).
+    { id: "C", cap: "none", start: null, floor: null, fillAt: "natural", condor: false, label: "DIFFERS" },
   ] as readonly Arm[],
   minDays: 7,
   maxDays: 45,
@@ -142,7 +151,7 @@ export const V2 = {
    * Pre-registration section 1: the primary arm prefers singles (a spread only when the single is
    * not bought and the spread passes the cap check); the secondary arm takes singles and spreads.
    */
-  preference: { A: { order: ["single", "vertical"], exclusive: true }, B: { order: ["single", "vertical"], exclusive: false } } as Readonly<Record<ArmId, { order: readonly ("single" | "vertical")[]; exclusive: boolean }>>,
+  preference: { A: { order: ["single", "vertical"], exclusive: true }, B: { order: ["single", "vertical"], exclusive: false }, C: { order: ["single", "vertical"], exclusive: false } } as Readonly<Record<ArmId, { order: readonly ("single" | "vertical")[]; exclusive: boolean }>>,
   condor: {
     underlyings: { SPY: 1, IWM: 1, GLD: 1, SLV: 0.5 } as Readonly<Record<string, number>>,
     expiry: "2026-12-18",
@@ -312,6 +321,8 @@ export interface Pick {
 export function chooseStructure(args: {
   kind: "single" | "vertical"; type: "call" | "put"; spot: number; tp1: number | null; quotes: Quote[];
   openInterest: Map<string, number>; today: string; cap: number;
+  /** "natural": the order goes at the natural side (the ask, or the spread's natural debit), sent once more at the then-natural. */
+  fillAt?: "mid" | "natural";
 }): Pick | { reason: string; candidates: number } {
   const { kind, type, spot, tp1, today, cap } = args;
   if (!(spot > 0)) return { reason: "no price for the stock", candidates: 0 };
@@ -337,9 +348,10 @@ export function chooseStructure(args: {
       const spreadRatio = (L.ask - L.bid) / L.ask;
       if (!(spreadRatio < V2.spreadA)) { fail(`${L.symbol}: spread ${(spreadRatio * 100).toFixed(1)}% of the ask (rule A: under 20%)`); continue; }
       const tick = quoteTick(L);
-      const limit = r2(floorTo(mid(L), tick));
+      const atNatural = args.fillAt === "natural";
+      const limit = atNatural ? r2(L.ask) : r2(floorTo(mid(L), tick));
       if (!(limit > 0)) { fail(`${L.symbol}: mid under one tick`); continue; }
-      const resend = r2(floorTo(mid(L) + V2.resendStep, tick));
+      const resend = atNatural ? limit : r2(floorTo(mid(L) + V2.resendStep, tick));
       // Worst case at the natural-side cost (the ask) or the highest limit sent, whichever is more, plus fees.
       const maxLoss = r2(Math.max(limit, resend, L.ask) * 100 + fees);
       if (maxLoss > cap + 1e-9) { fail(`${L.symbol}: worst case $${maxLoss.toFixed(2)} over the $${cap} cap`); continue; }
@@ -362,9 +374,10 @@ export function chooseStructure(args: {
     const natural = L.ask - S.bid;
     const naturalMinusMid = natural - midDebit;
     if (!(naturalMinusMid <= V2.spreadB + 1e-9)) { fail(`${L.symbol}/${S.strike}: natural - mid $${naturalMinusMid.toFixed(3)} (rule B: at most $0.01)`); continue; }
-    const limit = r2(floorTo(midDebit, 0.01));
-    if (!(limit > 0) || !(limit < width)) { fail(`${L.symbol}/${S.strike}: mid debit $${midDebit.toFixed(3)} not between $0.01 and the width`); continue; }
-    const resend = r2(floorTo(midDebit + V2.resendStep, 0.01));
+    const atNatural = args.fillAt === "natural";
+    const limit = atNatural ? r2(ceilTo(natural, 0.01)) : r2(floorTo(midDebit, 0.01));
+    if (!(limit > 0) || !(limit < width)) { fail(`${L.symbol}/${S.strike}: debit $${limit.toFixed(2)} not between $0.01 and the width`); continue; }
+    const resend = atNatural ? limit : r2(floorTo(midDebit + V2.resendStep, 0.01));
     const maxLoss = r2(Math.max(limit, resend, natural) * 100 + fees);
     if (maxLoss > cap + 1e-9) { fail(`${L.symbol}/${S.strike}: worst case $${maxLoss.toFixed(2)} over the $${cap} cap`); continue; }
     const intrinsic = Math.min(width, intrinsicL);
@@ -540,7 +553,7 @@ export function preTradeBlock(fullBook: Book, arm: Arm, kind: Kind, maxLoss: num
   const cap = armCap(arm, realised);
   if (maxLoss > cap + 1e-9) return `worst case $${maxLoss.toFixed(2)} over the $${cap} cap`;
   if (arm.floor != null) {
-    const after = arm.start + realised - book.open.filter((o) => o.arm === arm.id).reduce((a, o) => a + o.maxLoss, 0) - maxLoss;
+    const after = (arm.start ?? 0) + realised - book.open.filter((o) => o.arm === arm.id).reduce((a, o) => a + o.maxLoss, 0) - maxLoss;
     if (after < arm.floor - 1e-9) return `model equity after the worst case $${after.toFixed(2)} under the $${arm.floor} floor`;
   }
   if (book.open.filter((o) => o.arm === arm.id && o.kind === kind).length >= V2.maxOpenPerStructure) return `${V2.maxOpenPerStructure} ${kind} positions already open in arm ${arm.id}`;
@@ -605,8 +618,10 @@ export interface TradeRecord {
   wing?: "put" | "call";
   wingBasis?: "LEG-FILLS" | "MODELED-MID";
   exitLegMids?: Record<string, number>;
-  /** The arm's cap at the entry's pass. */
-  cap?: number;
+  /** The arm's cap at the entry's pass (null: none). */
+  cap?: number | null;
+  /** How the arm prices its orders. */
+  fillAt?: "mid" | "natural";
   /** Execute (primary) or Watch (comparator); none for the condor. */
   signal?: string;
   band?: string | null;
@@ -832,12 +847,15 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const q = await quotesFor(first.legs.map((l) => l.symbol));
         const entryMid = markValue(credit, first.legs, q, "mid");
         const tick = first.tick ?? 0.01;
-        const limit = entryMid == null ? null : r2(credit ? floorTo(entryMid - V2.condor.retryStep, 0.01) : floorTo(entryMid + V2.resendStep, tick));
+        const openNat = markValue(credit, first.legs, q, "openNatural");
+        const limit = entryMid == null ? null
+          : first.fillAt === "natural" ? (openNat == null || !(openNat > 0) ? null : r2(ceilTo(openNat, first.legs.length === 1 ? tick : 0.01)))
+          : r2(credit ? floorTo(entryMid - V2.condor.retryStep, 0.01) : floorTo(entryMid + V2.resendStep, tick));
         const fees = first.fees ?? 0;
         const maxLoss = limit == null ? null : r2((credit ? (first.width ?? 0) - limit : limit) * 100 + fees);
         const arm = V2.arms.find((a) => a.id === first.arm)!;
         // The cap the entry was chosen under (the live arm's cap is fixed at the entry's pass).
-        const ok = limit != null && limit > 0 && maxLoss != null && maxLoss <= (first.cap ?? armCap(arm, 0)) + 1e-9 && (!credit || limit < (first.width ?? 0));
+        const ok = limit != null && limit > 0 && maxLoss != null && maxLoss <= (first.cap == null ? armCap(arm, 0) : first.cap) + 1e-9 && (!credit || limit < (first.width ?? 0));
         if (!ok) {
           await log(positionId, "xo2_skip", { ...lastRec, attempt: 2, entryMid: entryMid ?? undefined, reason: entryMid == null ? "quotes missing at re-send" : "re-send price fails the cap" }, null, "skipped");
           continue;
@@ -986,7 +1004,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   const closeMin = nyMinutes(sessionCloseAt(day).getTime());
   if (!V2.entryDays.includes(day) || minutes < V2.entryFromMin || minutes >= closeMin - V2.noEntryBeforeCloseMin) return out;
 
-  const book: Book = { realised: { A: 0, B: 0 }, open: [], closed: [] };
+  const book: Book = { realised: { A: 0, B: 0, C: 0 }, open: [], closed: [] };
   const attempted = new Set<string>();
   const gatePrev = new Map<string, { at: number; beyond: boolean }>();
   const condorToday = new Set<string>();
@@ -1079,14 +1097,14 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
             continue;
           }
           const cap = capNow(armDef, verdict);
-          const p = chooseStructure({ kind, type, spot, tp1: s.tp1, quotes, openInterest: oi, today: day, cap });
+          const p = chooseStructure({ kind, type, spot, tp1: s.tp1, quotes, openInterest: oi, today: day, cap, fillAt: armDef.fillAt });
           if ("reason" in p) {
             await log(randomUUID(), "xo2_block", { ...rec, reason: `${p.reason} (${p.candidates} contracts read)` }, null, "blocked");
             continue;
           }
           const full: TradeRecord = {
-            ...rec, cap, legs: p.legs, expiry: p.expiry, width: p.width, entryMid: p.entryMid, limit: p.limit, natural: p.natural, tick: p.tick, fees: p.fees, maxLoss: p.maxLoss,
-            riskPctOfModel: r4(p.maxLoss / armDef.start), spreadRatio: p.spreadRatio, naturalMinusMid: p.naturalMinusMid, reach: p.reach, leg: p.leg,
+            ...rec, cap: Number.isFinite(cap) ? cap : null, fillAt: armDef.fillAt, label: armDef.label, legs: p.legs, expiry: p.expiry, width: p.width, entryMid: p.entryMid, limit: p.limit, natural: p.natural, tick: p.tick, fees: p.fees, maxLoss: p.maxLoss,
+            riskPctOfModel: armDef.start ? r4(p.maxLoss / armDef.start) : undefined, spreadRatio: p.spreadRatio, naturalMinusMid: p.naturalMinusMid, reach: p.reach, leg: p.leg,
             timeExitDay: tradingDaysBefore(p.expiry, V2.timeExitTradingDays),
             rules: { setup: true, nyse: true, surge: true, legBid: true, legVolume: true, legOpenInterest: true, spreadRule: true, days7to45: true, reachability: true, cap: true, feesInWorstCase: true, notLast30Min: true, session: true },
           };
@@ -1112,7 +1130,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         let spot: number | null = null;
         let puts: Quote[] = [];
         let calls: Quote[] = [];
-        for (const armDef of V2.arms) {
+        for (const armDef of V2.arms.filter((a) => a.condor)) {
           if (condorToday.has(`${und}|${armDef.id}`) || book.open.some((o) => o.arm === armDef.id && o.kind === "condor" && o.underlying === und)) continue;
           if (spot == null) {
             spot = await fetchLatestPrice(und, "us_equity");
@@ -1131,7 +1149,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           }
           const limit = r2(floorTo(ic.midCredit, 0.01));
           const rec: TradeRecord = {
-            ...base, cap, entryMid: r4(ic.midCredit), entryLegMids: Object.fromEntries([ic.shortPut, ic.longPut, ic.shortCall, ic.longCall].map((x) => [x.symbol, r4(mid(x))])), natural: r4(ic.naturalCredit), limit, maxLoss: r2((width - limit) * 100 + fees), riskPctOfModel: r4(((width - limit) * 100 + fees) / armDef.start),
+            ...base, cap, entryMid: r4(ic.midCredit), entryLegMids: Object.fromEntries([ic.shortPut, ic.longPut, ic.shortCall, ic.longCall].map((x) => [x.symbol, r4(mid(x))])), natural: r4(ic.naturalCredit), limit, maxLoss: r2((width - limit) * 100 + fees), riskPctOfModel: armDef.start ? r4(((width - limit) * 100 + fees) / armDef.start) : undefined,
             legs: [
               { symbol: ic.shortPut.symbol, side: "sell", strike: ic.shortPut.strike },
               { symbol: ic.longPut.symbol, side: "buy", strike: ic.longPut.strike },

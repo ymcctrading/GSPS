@@ -161,7 +161,7 @@ describe("chooseStructure", () => {
 describe("pre-trade and P&L", () => {
   const A = V2.arms[0];
   const B = V2.arms[1];
-  const empty = (): Book => ({ realised: { A: 0, B: 0 }, open: [], closed: [] });
+  const empty = (): Book => ({ realised: { A: 0, B: 0, C: 0 }, open: [], closed: [] });
   it("cap, floor, open count", () => {
     expect(preTradeBlock(empty(), A, "single", 5.22, TODAY)).toMatch(/\$5.21 cap/);
     const b = empty();
@@ -295,7 +295,7 @@ describe("runOptionPaperV2", () => {
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
-  it("second consecutive pass: every structure and arm logged; arm B bought, arm A blocked", async () => {
+  it("second consecutive pass: every structure and arm logged; arms B and C bought, arm A blocked", async () => {
     const prevGate: Row = {
       id: 1, created_at: "2026-12-14T15:50:00Z", action: "xo2_gate", position_id: "g1", status: "blocked", broker_order_id: null,
       note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: `${TODAY}:ABC:bullish`, legs: [], surge: { beyond: true } })}`,
@@ -304,10 +304,18 @@ describe("runOptionPaperV2", () => {
     const r = await runOptionPaperV2(client, creds, NOW);
     expect(r.errors).toEqual([]);
     expect(inserted.find((x) => x.action === "xo2_gate")!.status).toBe("pass");
-    expect(alpaca.placeOrder).toHaveBeenCalledTimes(1);
+    // Arm B at the mid: the 107 call and the 106/107 spread.
+    expect(alpaca.placeOrder).toHaveBeenCalledTimes(2);
     expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ symbol: occ("ABC", "2027-01-15", "C", 107), side: "buy", limitPrice: 0.21 });
-    expect(alpaca.placeSpreadOrder).toHaveBeenCalledTimes(1);
+    // Arm C, uncapped, at the natural side: the call closest to the money that passes (104, at its 1.02 ask).
+    expect(alpaca.placeOrder.mock.calls[1][1]).toMatchObject({ symbol: occ("ABC", "2027-01-15", "C", 104), side: "buy", limitPrice: 1.02 });
+    expect(alpaca.placeSpreadOrder).toHaveBeenCalledTimes(2);
     expect(alpaca.placeSpreadOrder.mock.calls[0][1]).toMatchObject({ limitPrice: 0.2 });
+    // 105/106 fails rule B ($0.015); 106/107 at its natural $0.21.
+    expect(alpaca.placeSpreadOrder.mock.calls[1][1]).toMatchObject({ limitPrice: 0.21 });
+    const cRow = inserted.find((x) => x.action === "xo2_entry" && String(x.note).includes('"arm":"C"'))!;
+    expect(String(cRow.note)).toMatch(/"label":"DIFFERS"/);
+    expect(String(cRow.note)).toMatch(/"fillAt":"natural"/);
     const blocks = inserted.filter((x) => x.action === "xo2_block" && !String(x.note).includes('"kind":"condor"'));
     expect(blocks).toHaveLength(2);
     expect(blocks.every((b) => String(b.note).includes('"arm":"A"'))).toBe(true);
