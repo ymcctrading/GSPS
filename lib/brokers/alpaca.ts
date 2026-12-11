@@ -460,6 +460,8 @@ export interface AlpacaAccount {
   shorting_enabled?: boolean;
   /** Day trades in the last five sessions; under $25,000 a fourth is refused. */
   daytrade_count?: number | string;
+  /** "1" for a cash account, "2" or "4" for margin (Alpaca's buying-power multiplier). */
+  multiplier?: number | string;
   /** The options level the account may trade at (0 none, 1 covered calls and cash-secured puts, 2 buying calls and puts, 3 spreads). */
   options_trading_level?: number | string;
   options_approved_level?: number | string;
