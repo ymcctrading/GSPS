@@ -3,12 +3,13 @@
  * (the one-week iron condor test), which was frozen but never traded.
  *
  * The rules are the owner's private pre-registration
- * (options-ic-test/EXP-OPT-v2-prereg-DRAFT.md in project files). The runner
- * does nothing until its frozen hash is written into `V2.preregSha256`: the
- * freeze is the owner's act, recorded in FREEZE.md, never a session's.
+ * (options-ic-test/EXP-OPT-v2-prereg-DRAFT.md in project files). Its hash
+ * goes into `V2.preregSha256` only on the owner's word (FREEZE-v2.md); the
+ * runner does nothing while it is unset. A change to the rules is a new variant.
  *
  * What it does, one pass about every 30 minutes inside 9:30 AM-4:00 PM New York time:
- * - Signal: each Execute setup on today's scan (`daily_scans`), NYSE-listed,
+ * - Signal: each Execute (primary) or Watch (comparator) setup on today's
+ *   scan (`daily_scans`), NYSE-listed,
  *   plus the surge gate's PASS, logged before any order. No setup, no trade.
  *   Every candidate is logged on every pass, blocked ones included, with the
  *   gate's values.
@@ -50,7 +51,9 @@ import {
   type AlpacaOrder,
   type SpreadLeg,
 } from "@/lib/brokers/alpaca";
-import { fetchBars, fetchLatestPrice, fetchOptionSnapshots } from "@/lib/data/alpaca";
+import { fetchBars, fetchBarsBatch, fetchLatestPrice, fetchOptionSnapshots } from "@/lib/data/alpaca";
+import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
+import { isComplete, isInvalidated } from "@/lib/dailyScans";
 import { nyDate, nyMinutes } from "@/lib/brokers/live-momentum";
 import { averageDailyRange } from "@/lib/brokers/live-options";
 import { availableBars, resolveFeedPolicy, sessionCloseAt } from "@/lib/data/timeliness";
@@ -62,12 +65,24 @@ import type { Bar } from "@/lib/types";
 
 export type ArmId = "A" | "B";
 export type Kind = "single" | "vertical" | "condor";
-export interface Arm { id: ArmId; cap: number; start: number; floor: number | null }
+/** `cap` is fixed, or "live": floor(25% of (model equity - $18)) to the cent, recomputed at each order. */
+export interface Arm { id: ArmId; cap: number | "live"; start: number; floor: number | null }
+
+/** The live cap rule (owner, 2026-12-11 2:37 PM ET): floor(0.25 x (equity - 18)) to the cent; $5.21 at $38.87. */
+export function liveCap(equity: number): number {
+  if (!Number.isFinite(equity)) return 0;
+  return Math.max(0, Math.floor(0.25 * (equity - 18) * 100 + 1e-9) / 100);
+}
+
+/** An arm's cap at its model equity (start plus the realised net P&L of its own book). */
+export function armCap(arm: Arm, realised: number): number {
+  return arm.cap === "live" ? liveCap(arm.start + realised) : arm.cap;
+}
 
 export const V2 = {
   version: "v2",
   tag: "EXP-OPT v2",
-  /** The frozen pre-registration's sha256. Null: not frozen, so the runner does nothing. */
+  /** The frozen pre-registration's sha256, written here only once the owner freezes it (FREEZE-v2.md). Null: nothing runs. Null: not frozen, so the runner does nothing. */
   preregSha256: null as string | null,
   /** Entries Mon-Fri 2026-12-14..18 only; positions run to their own exits. */
   entryDays: ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"] as readonly string[],
@@ -76,12 +91,12 @@ export const V2 = {
   /** No new multi-day entry in the last 30 minutes before the close (T8). */
   noEntryBeforeCloseMin: 30,
   /**
-   * Arm A: worst case at most 25% of (live equity - $18). $38.88 is the owner's reported balance
-   * ($5.22 cap); the broker showed $38.87 ($5.21) on 2026-12-11, not yet confirmed as the baseline.
+   * Arm A: worst case at most floor(25% of (model equity - $18)), from the broker's $38.87 (owner,
+   * 2026-12-11 2:37 PM ET: "$5.21 at $38.87"), recomputed at each order from its realised P&L.
    * Arm B: $25, 5% of the $500 model, no floor set.
    */
   arms: [
-    { id: "A", cap: 5.22, start: 38.88, floor: 18 },
+    { id: "A", cap: "live", start: 38.87, floor: 18 },
     { id: "B", cap: 25, start: 500, floor: null },
   ] as readonly Arm[],
   minDays: 7,
@@ -115,6 +130,19 @@ export const V2 = {
   },
   /** Alpaca's option fee schedule read 2026-12-11 (not a statement): per contract per side, TAF per contract sold. */
   fees: { orf: 0.02685, occ: 0.02, taf: 0.00279 },
+  /**
+   * The fee used in every worst case and P&L: the larger of the dated schedule's round trip
+   * ($0.0965 a leg) and the owner's reported $0.12 round trip on one contract (MSTR, 2026-12-09;
+   * user-reported, broker statement NOT MEASURED). The owner's cap example uses $0.24 on a spread.
+   */
+  reportedRoundTripPerLeg: 0.12,
+  /** Signals traded on paper: Execute (primary) and Watch (comparator). The lowest band (Reject, 0-3) is logged, never traded. */
+  tradedVerdicts: ["Execute", "Watch"] as readonly string[],
+  /**
+   * Pre-registration section 1: the primary arm prefers singles (a spread only when the single is
+   * not bought and the spread passes the cap check); the secondary arm takes singles and spreads.
+   */
+  preference: { A: { order: ["single", "vertical"], exclusive: true }, B: { order: ["single", "vertical"], exclusive: false } } as Readonly<Record<ArmId, { order: readonly ("single" | "vertical")[]; exclusive: boolean }>>,
   condor: {
     underlyings: { SPY: 1, IWM: 1, GLD: 1, SLV: 0.5 } as Readonly<Record<string, number>>,
     expiry: "2026-12-18",
@@ -154,7 +182,30 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00
 /** Round-trip fees on one contract per leg: ORF + OCC on both sides, TAF once (each leg is sold once). */
 export function roundTripFees(legs: number): number {
   const f = V2.fees;
-  return r4(legs * (2 * (f.orf + f.occ) + f.taf));
+  return r4(legs * Math.max(2 * (f.orf + f.occ) + f.taf, V2.reportedRoundTripPerLeg));
+}
+
+/** The score band: 0-3, 4-6, 7-9. */
+export function scoreBand(score: number): "0-3" | "4-6" | "7-9" | null {
+  if (!Number.isFinite(score)) return null;
+  return score >= 7 ? "7-9" : score >= 4 ? "4-6" : "0-3";
+}
+
+/**
+ * The stock-R shadow of a setup (no order): entered at the plan's entry at signal time, it ends at
+ * the first usable bar through the plan's stop (-1R) or TP1 (+ its R multiple); a bar that reaches
+ * both is read as the stop. MODELED. Null while neither has been reached.
+ */
+export function stockROutcome(direction: "bullish" | "bearish", entry: number | null, stop: number | null, tp1: number | null, bars: readonly Bar[]): { r: number; hit: "stop" | "tp1"; at: string } | null {
+  if (entry == null || stop == null || tp1 == null) return null;
+  const long = direction === "bullish";
+  const risk = long ? entry - stop : stop - entry;
+  if (!(risk > 0)) return null;
+  for (const b of bars) {
+    if (long ? b.l <= stop : b.h >= stop) return { r: -1, hit: "stop", at: b.t };
+    if (long ? b.h >= tp1 : b.l <= tp1) return { r: r4((long ? tp1 - entry : entry - tp1) / risk), hit: "tp1", at: b.t };
+  }
+  return null;
 }
 
 /**
@@ -289,7 +340,8 @@ export function chooseStructure(args: {
       const limit = r2(floorTo(mid(L), tick));
       if (!(limit > 0)) { fail(`${L.symbol}: mid under one tick`); continue; }
       const resend = r2(floorTo(mid(L) + V2.resendStep, tick));
-      const maxLoss = r2(Math.max(limit, resend) * 100 + fees);
+      // Worst case at the natural-side cost (the ask) or the highest limit sent, whichever is more, plus fees.
+      const maxLoss = r2(Math.max(limit, resend, L.ask) * 100 + fees);
       if (maxLoss > cap + 1e-9) { fail(`${L.symbol}: worst case $${maxLoss.toFixed(2)} over the $${cap} cap`); continue; }
       if (!(intrinsicL >= 2 * limit - 1e-9)) { fail(`${L.symbol}: worth $${intrinsicL.toFixed(2)} at TP1 $${tp1}, under 2x the $${limit} debit`); continue; }
       const model = L.iv != null ? bsValue(type, tp1, L.strike, years, L.iv) : null;
@@ -313,7 +365,7 @@ export function chooseStructure(args: {
     const limit = r2(floorTo(midDebit, 0.01));
     if (!(limit > 0) || !(limit < width)) { fail(`${L.symbol}/${S.strike}: mid debit $${midDebit.toFixed(3)} not between $0.01 and the width`); continue; }
     const resend = r2(floorTo(midDebit + V2.resendStep, 0.01));
-    const maxLoss = r2(Math.max(limit, resend) * 100 + fees);
+    const maxLoss = r2(Math.max(limit, resend, natural) * 100 + fees);
     if (maxLoss > cap + 1e-9) { fail(`${L.symbol}/${S.strike}: worst case $${maxLoss.toFixed(2)} over the $${cap} cap`); continue; }
     const intrinsic = Math.min(width, intrinsicL);
     if (!(intrinsic >= 2 * limit - 1e-9)) { fail(`${L.symbol}/${S.strike}: worth $${intrinsic.toFixed(2)} at TP1 $${tp1}, under 2x the $${limit} debit`); continue; }
@@ -463,7 +515,7 @@ export function condorWings(held: TradeRecord, exitLegFills: Record<string, numb
     const debit = outS! - outL!;
     const maxLoss = r2((width - credit) * 100 + fees2);
     const pnl = r2((credit - debit) * 100 - fees2);
-    out.push({ ...held, kind: "condor", wing, legs: [short, long], entryFill: r4(credit), exitFill: r4(debit), fees: fees2, maxLoss, pnl, pnlR: maxLoss > 0 ? r4(pnl / maxLoss) : undefined, pnlPerCapital: held.maxLoss ? r4(pnl / held.maxLoss) : undefined, wingBasis: fromFills ? "LEG-FILLS" : "MODELED-MID" });
+    out.push({ ...held, kind: "condor", wing, legs: [short, long], entryFill: r4(credit), exitFill: r4(debit), fees: fees2, maxLoss, pnl, pnlR: maxLoss > 0 ? r4(pnl / maxLoss) : undefined, capitalHeld: held.maxLoss, wingBasis: fromFills ? "LEG-FILLS" : "MODELED-MID" });
   }
   return out;
 }
@@ -473,16 +525,22 @@ export interface Book {
   /** Realised net P&L by arm. */
   realised: Record<ArmId, number>;
   /** Open trades (entries working, held, exiting). */
-  open: { arm: ArmId; kind: Kind; maxLoss: number; underlying: string; direction?: string }[];
+  open: { arm: ArmId; kind: Kind; maxLoss: number; underlying: string; direction?: string; signal?: string }[];
   /** Closed trades, oldest first. */
-  closed: { arm: ArmId; kind: Kind; pnl: number; maxLoss: number; day: string; seq?: number }[];
+  closed: { arm: ArmId; kind: Kind; pnl: number; maxLoss: number; day: string; seq?: number; signal?: string }[];
 }
 
-/** The reason an order is blocked, or null. Section 7 items 1, 2, 3 and 8 (G10). */
-export function preTradeBlock(book: Book, arm: Arm, kind: Kind, maxLoss: number, today: string): string | null {
-  if (maxLoss > arm.cap + 1e-9) return `worst case $${maxLoss.toFixed(2)} over the $${arm.cap} cap`;
+/**
+ * The reason an order is blocked, or null. Section 7 items 1, 2, 3 and 8 (G10). Each signal
+ * (Execute, Watch, the condor) keeps its own model book, so the comparator never blocks the primary.
+ */
+export function preTradeBlock(fullBook: Book, arm: Arm, kind: Kind, maxLoss: number, today: string, signal?: string): string | null {
+  const book: Book = { realised: fullBook.realised, open: fullBook.open.filter((o) => o.signal === signal), closed: fullBook.closed.filter((c) => c.signal === signal) };
+  const realised = book.closed.filter((c) => c.arm === arm.id).reduce((a, c) => a + c.pnl, 0);
+  const cap = armCap(arm, realised);
+  if (maxLoss > cap + 1e-9) return `worst case $${maxLoss.toFixed(2)} over the $${cap} cap`;
   if (arm.floor != null) {
-    const after = arm.start + book.realised[arm.id] - book.open.filter((o) => o.arm === arm.id).reduce((a, o) => a + o.maxLoss, 0) - maxLoss;
+    const after = arm.start + realised - book.open.filter((o) => o.arm === arm.id).reduce((a, o) => a + o.maxLoss, 0) - maxLoss;
     if (after < arm.floor - 1e-9) return `model equity after the worst case $${after.toFixed(2)} under the $${arm.floor} floor`;
   }
   if (book.open.filter((o) => o.arm === arm.id && o.kind === kind).length >= V2.maxOpenPerStructure) return `${V2.maxOpenPerStructure} ${kind} positions already open in arm ${arm.id}`;
@@ -501,6 +559,8 @@ export interface TradeRecord {
   underlying: string;
   label?: "DIFFERS";
   setupKey?: string;
+  setupLog?: Record<string, unknown>;
+  stockR?: { r: number; hit: string; at: string; basis: string };
   setup?: Omit<Setup, "key">;
   direction?: "bullish" | "bearish";
   legs: Leg[];
@@ -544,8 +604,15 @@ export interface TradeRecord {
   /** Condor wing shadow: which wing, and how its numbers were read. */
   wing?: "put" | "call";
   wingBasis?: "LEG-FILLS" | "MODELED-MID";
-  pnlPerCapital?: number;
   exitLegMids?: Record<string, number>;
+  /** The arm's cap at the entry's pass. */
+  cap?: number;
+  /** Execute (primary) or Watch (comparator); none for the condor. */
+  signal?: string;
+  band?: string | null;
+  /** Condor wing rows: the condor's buying power held, and condor P&L minus the two wings' (0 when the legs add up). */
+  capitalHeld?: number;
+  identityDiff?: number;
   entryLegMids?: Record<string, number>;
   reason?: string;
   fill?: "PAPER-FILL";
@@ -585,7 +652,7 @@ export function toQuotes(snaps: Record<string, unknown>, today?: string): Quote[
   return out;
 }
 
-export const XO2_ACTIONS = ["xo2_wing", "xo2_gate", "xo2_block", "xo2_entry", "xo2_cancel", "xo2_filled", "xo2_exit", "xo2_closed", "xo2_shadow", "xo2_skip", "xo2_error"] as const;
+export const XO2_ACTIONS = ["xo2_setup", "xo2_stockr", "xo2_wing", "xo2_gate", "xo2_block", "xo2_entry", "xo2_cancel", "xo2_filled", "xo2_exit", "xo2_closed", "xo2_shadow", "xo2_skip", "xo2_error"] as const;
 const OPEN_ACTIONS = new Set(["xo2_entry", "xo2_cancel", "xo2_filled", "xo2_exit"]);
 const PAGE = 1000;
 const FINAL = new Set(["filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended"]);
@@ -769,7 +836,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const fees = first.fees ?? 0;
         const maxLoss = limit == null ? null : r2((credit ? (first.width ?? 0) - limit : limit) * 100 + fees);
         const arm = V2.arms.find((a) => a.id === first.arm)!;
-        const ok = limit != null && limit > 0 && maxLoss != null && maxLoss <= arm.cap + 1e-9 && (!credit || limit < (first.width ?? 0));
+        // The cap the entry was chosen under (the live arm's cap is fixed at the entry's pass).
+        const ok = limit != null && limit > 0 && maxLoss != null && maxLoss <= (first.cap ?? armCap(arm, 0)) + 1e-9 && (!credit || limit < (first.width ?? 0));
         if (!ok) {
           await log(positionId, "xo2_skip", { ...lastRec, attempt: 2, entryMid: entryMid ?? undefined, reason: entryMid == null ? "quotes missing at re-send" : "re-send price fails the cap" }, null, "skipped");
           continue;
@@ -791,9 +859,15 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const exitSlippage = exitMid == null ? undefined : r2((credit ? fill - exitMid : exitMid - fill) * 100);
         const pnlNatural = held.entryNatural != null && exitNatural != null ? netPnl(held.kind, held.entryNatural, exitNatural, fees) : undefined;
         const exitLegFills = o && held.legs.length > 1 ? (await legFillsOf(o, (id) => getOrder(creds, id, { nested: true }))) ?? undefined : undefined;
-        const closed: TradeRecord = { ...held, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined, pnlPerCapital: credit && held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined };
+        const closed: TradeRecord = { ...held, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined, capitalHeld: credit ? held.maxLoss : undefined };
         await log(positionId, "xo2_closed", closed, o, o?.status ?? "expired_worthless", o ? { fill_price: fill, filled_qty: Number(o.filled_qty), filled_at: o.filled_at ?? null } : {});
-        if (credit) for (const w of condorWings(held, exitLegFills ?? null, exitMids)) await log(positionId, "xo2_wing", w, null, "shadow");
+        if (credit) {
+          const wings = condorWings(held, exitLegFills ?? null, exitMids);
+          const sum = wings.reduce((a, w) => (w.pnl == null || a == null ? null : a + w.pnl), 0 as number | null);
+          // Identity check: the wings' P&L adds up to the condor's (the fees split two legs each).
+          const identityDiff = sum == null ? undefined : r2(pnl - sum);
+          for (const w of wings) await log(positionId, "xo2_wing", { ...w, identityDiff }, null, "shadow");
+        }
       };
 
       if (last.action === "xo2_exit") {
@@ -850,6 +924,64 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     }
   }
 
+  // 1b. Every setup on today's scan, every band, logged once at signal time (append-only), and the
+  // stock-R shadow of every logged setup resolved on usable bars.
+  const { data: scanRows, error: scanErr } = await supabase
+    .from("daily_scans")
+    .select("id, scan_date, symbol, direction, score, output_state, entry, stop_loss, take_profit_1, master_profit, detail")
+    .eq("scan_date", day);
+  if (scanErr) out.errors.push(`daily_scans: ${scanErr.message}`);
+  const num = (x: unknown) => (x == null || !Number.isFinite(Number(x)) ? null : Number(x));
+  // The same filter the dashboard's list applies: complete levels, not retired or already through the stop.
+  const live = (r: Record<string, unknown>) => isComplete(r as never) && !isInvalidated(r as never);
+  const allSetups: (Setup & { verdict: string; scoreSummary: unknown; tradable: boolean })[] = ((scanRows ?? []) as Record<string, unknown>[]).map((r) => ({
+    key: `${r.scan_date}:${String(r.symbol).toUpperCase()}:${r.direction}`, id: String(r.id), symbol: String(r.symbol).toUpperCase(),
+    direction: r.direction === "bearish" ? "bearish" : "bullish", score: Number(r.score), entry: num(r.entry), stop: num(r.stop_loss), tp1: num(r.take_profit_1), mtp: num(r.master_profit), scanDate: String(r.scan_date),
+    verdict: String(r.output_state), scoreSummary: (r.detail as { scoreSummary?: unknown } | null)?.scoreSummary ?? null, tradable: live(r),
+  }));
+  const loggedSetups = new Map<string, { rec: TradeRecord; at: string }>();
+  const resolved = new Set<string>();
+  for (const list of trades.values()) {
+    const rec = parseRecord(list[0].note);
+    if (!rec?.setupKey) continue;
+    if (list[0].action === "xo2_setup") loggedSetups.set(rec.setupKey, { rec, at: list[0].created_at });
+    if (list[0].action === "xo2_stockr") resolved.add(rec.setupKey);
+  }
+  const dataSource = `live: ${resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).basis}`;
+  for (const s0 of allSetups) {
+    if (loggedSetups.has(s0.key)) continue;
+    const { key, verdict, scoreSummary, tradable, ...setup } = s0;
+    const rec: TradeRecord = {
+      v: "v2", kind: "single", arm: "A", underlying: s0.symbol, setupKey: key, setup, direction: s0.direction, legs: [], signal: verdict, band: scoreBand(s0.score),
+      setupLog: { signalAtUtc: new Date(now).toISOString(), timeframe: "1Day", engineVersion: STORED_STRATEGY_VERSION, score: s0.score, verdict, band: scoreBand(s0.score), dataSource, scoreSummary, invalidatedOrIncomplete: !tradable, flags: "NOT STORED: daily_scans keeps the score rollup only (R-021)" },
+    };
+    try {
+      await log(randomUUID(), "xo2_setup", rec, null, "logged");
+      loggedSetups.set(key, { rec, at: new Date(now).toISOString() });
+    } catch (err) {
+      out.errors.push(`xo2 setup log ${s0.symbol}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const pending = [...loggedSetups.entries()].filter(([k]) => !resolved.has(k));
+  if (pending.length && Date.now() < deadline) {
+    try {
+      const fromMs = Math.min(...pending.map(([, v]) => Date.parse(v.at)));
+      const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).contractualDelayMs;
+      const bars = await fetchBarsBatch([...new Set(pending.map(([, v]) => v.rec.underlying))], "15Min", new Date(fromMs - 15 * 60_000), new Date(now), "us_equity");
+      for (const [, v] of pending) {
+        const signalMs = Date.parse(v.at);
+        const session = (bars.get(v.rec.underlying) ?? []).filter((b) => { const m = nyMinutes(Date.parse(b.t)); return m >= SESSION_OPEN_MIN && m < SESSION_CLOSE_MIN; });
+        // Bars that opened after the signal and were usable by now.
+        const usable = availableBars(session, { timeframe: "15Min", assetClass: "us_equity", delayMs, evaluatedAt: new Date(now) }).filter((b) => Date.parse(b.t) >= signalMs);
+        const st = v.rec.setup;
+        const o = st ? stockROutcome(v.rec.direction ?? "bullish", st.entry, st.stop, st.tp1, usable) : null;
+        if (o) await log(randomUUID(), "xo2_stockr", { ...v.rec, stockR: { ...o, basis: "MODELED: entered at the plan's entry at signal time; stop or TP1, first usable 15-minute bar; both in one bar read as the stop" } }, null, o.hit);
+      }
+    } catch (err) {
+      out.errors.push(`xo2 stock-R shadow: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   // 2. New entries.
   const closeMin = nyMinutes(sessionCloseAt(day).getTime());
   if (!V2.entryDays.includes(day) || minutes < V2.entryFromMin || minutes >= closeMin - V2.noEntryBeforeCloseMin) return out;
@@ -874,46 +1006,41 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     if (first.setupKey) attempted.add(`${first.setupKey}|${first.arm}|${first.kind}`);
     if (first.kind === "condor" && nyDate(Date.parse(list[0].created_at)) === day) condorToday.add(`${first.underlying}|${first.arm}`);
     const lastRec = parseRecord(last.note) ?? first;
-    if (OPEN_ACTIONS.has(last.action)) book.open.push({ arm: first.arm, kind: first.kind, maxLoss: lastRec.maxLoss ?? first.maxLoss ?? 0, underlying: first.underlying, direction: first.direction });
+    if (OPEN_ACTIONS.has(last.action)) book.open.push({ arm: first.arm, kind: first.kind, maxLoss: lastRec.maxLoss ?? first.maxLoss ?? 0, underlying: first.underlying, direction: first.direction, signal: first.signal });
     const closedRow = list.find((r) => r.action === "xo2_closed");
     const closedRec = closedRow ? parseRecord(closedRow.note) : null;
     if (closedRec?.pnl != null) {
       book.realised[first.arm] += closedRec.pnl;
-      book.closed.push({ arm: first.arm, kind: first.kind, pnl: closedRec.pnl, maxLoss: closedRec.maxLoss ?? 0, day: nyDate(Date.parse(closedRow!.created_at)), seq: closedRow!.id });
+      book.closed.push({ arm: first.arm, kind: first.kind, pnl: closedRec.pnl, maxLoss: closedRec.maxLoss ?? 0, day: nyDate(Date.parse(closedRow!.created_at)), seq: closedRow!.id, signal: first.signal });
     }
   }
   book.closed.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
 
+  /** An arm's cap now, from the realised P&L of its own book (the signal's). */
+  const capNow = (armDef: Arm, signal?: string) => armCap(armDef, book.closed.filter((c) => c.arm === armDef.id && c.signal === signal).reduce((a, c) => a + c.pnl, 0));
+
   const tryEntry = async (rec: TradeRecord, armDef: Arm) => {
     const positionId = randomUUID();
-    const block = preTradeBlock(book, armDef, rec.kind, rec.maxLoss ?? Infinity, day);
+    const block = preTradeBlock(book, armDef, rec.kind, rec.maxLoss ?? Infinity, day, rec.signal);
     if (block) {
       await log(positionId, "xo2_block", { ...rec, reason: block }, null, "blocked");
-      return;
+      return false;
     }
     const limit = rec.limit!;
     await sendLogged(positionId, "xo2_entry", { ...rec, attempt: 1 }, clientId(rec.setupKey ?? `${rec.underlying}|${day}`, rec.arm, rec.kind, "e1"), true, rec.kind === "condor" ? -limit : limit);
-    book.open.push({ arm: rec.arm, kind: rec.kind, maxLoss: rec.maxLoss ?? 0, underlying: rec.underlying, direction: rec.direction });
+    book.open.push({ arm: rec.arm, kind: rec.kind, maxLoss: rec.maxLoss ?? 0, underlying: rec.underlying, direction: rec.direction, signal: rec.signal });
+    return true;
   };
 
-  // 2a. Execute setups on today's scan.
-  const { data: scanRows, error: scanErr } = await supabase
-    .from("daily_scans")
-    .select("id, scan_date, symbol, direction, score, output_state, entry, stop_loss, take_profit_1, master_profit")
-    .eq("scan_date", day)
-    .eq("output_state", "Execute");
-  if (scanErr) out.errors.push(`daily_scans: ${scanErr.message}`);
-  const num = (x: unknown) => (x == null || !Number.isFinite(Number(x)) ? null : Number(x));
-  const setups: Setup[] = ((scanRows ?? []) as Record<string, unknown>[]).map((r) => ({
-    key: `${r.scan_date}:${String(r.symbol).toUpperCase()}:${r.direction}`, id: String(r.id), symbol: String(r.symbol).toUpperCase(),
-    direction: r.direction === "bearish" ? "bearish" : "bullish", score: Number(r.score), entry: num(r.entry), stop: num(r.stop_loss), tp1: num(r.take_profit_1), mtp: num(r.master_profit), scanDate: String(r.scan_date),
-  }));
-  out.notes.push(`${setups.length} Execute setups on ${day}`);
-
+  // 2a. Execute (primary) and Watch (comparator) setups on today's scan; the lowest band is never traded.
+  const setups = allSetups.filter((x) => V2.tradedVerdicts.includes(x.verdict) && x.tradable);
+  out.notes.push(`${allSetups.length} setups on ${day}, ${setups.length} Execute or Watch`);
   for (const s of setups) {
     if (Date.now() > deadline) { out.errors.push("xo2: run deadline reached before every setup"); break; }
-    const { key: setupKey, ...setup } = s;
-    const base: TradeRecord = { v: "v2", kind: "single", arm: "A", underlying: s.symbol, setupKey, setup, direction: s.direction, legs: [] };
+    const { key: setupKey, verdict, scoreSummary: _summary, tradable: _tradable, ...setup } = s;
+    void _summary;
+    void _tradable;
+    const base: TradeRecord = { v: "v2", kind: "single", arm: "A", underlying: s.symbol, setupKey, setup, direction: s.direction, legs: [], signal: verdict, band: scoreBand(s.score) };
     try {
       const asset = await getAsset(creds, s.symbol).catch(() => null);
       if (asset?.exchange !== "NYSE") {
@@ -939,28 +1066,36 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
       const contracts = await listOptionContracts(creds, { underlying: s.symbol, type, price: spot, pct: 0.25, expirationBefore: addDays(day, V2.maxDays) });
       const oi = new Map(contracts.map((c) => [String(c.symbol).toUpperCase(), Number(c.open_interest)] as const).filter(([, v]) => Number.isFinite(v)));
       const quotes = toQuotes(snaps, day);
-      for (const kind of ["single", "vertical"] as const) {
-        for (const armDef of V2.arms) {
+      for (const armDef of V2.arms) {
+        // The preferred structure first; once one is bought, the other is logged as not taken.
+        let bought: string | null = null;
+        const pref = V2.preference[armDef.id];
+        for (const kind of pref.order) {
           const tag = `${setupKey}|${armDef.id}|${kind}`;
-          if (attempted.has(tag)) continue;
+          if (attempted.has(tag)) { if (pref.exclusive) bought ??= kind; continue; }
           const rec: TradeRecord = { ...base, kind, arm: armDef.id, spot, surge };
-          if (book.open.some((o) => o.arm === armDef.id && o.kind === kind && o.underlying === s.symbol && o.direction === s.direction)) {
+          if (book.open.some((o) => o.arm === armDef.id && o.kind === kind && o.underlying === s.symbol && o.direction === s.direction && o.signal === verdict)) {
             await log(randomUUID(), "xo2_block", { ...rec, reason: "already open on this stock and direction" }, null, "blocked");
             continue;
           }
-          const p = chooseStructure({ kind, type, spot, tp1: s.tp1, quotes, openInterest: oi, today: day, cap: armDef.cap });
+          const cap = capNow(armDef, verdict);
+          const p = chooseStructure({ kind, type, spot, tp1: s.tp1, quotes, openInterest: oi, today: day, cap });
           if ("reason" in p) {
             await log(randomUUID(), "xo2_block", { ...rec, reason: `${p.reason} (${p.candidates} contracts read)` }, null, "blocked");
             continue;
           }
           const full: TradeRecord = {
-            ...rec, legs: p.legs, expiry: p.expiry, width: p.width, entryMid: p.entryMid, limit: p.limit, natural: p.natural, tick: p.tick, fees: p.fees, maxLoss: p.maxLoss,
+            ...rec, cap, legs: p.legs, expiry: p.expiry, width: p.width, entryMid: p.entryMid, limit: p.limit, natural: p.natural, tick: p.tick, fees: p.fees, maxLoss: p.maxLoss,
             riskPctOfModel: r4(p.maxLoss / armDef.start), spreadRatio: p.spreadRatio, naturalMinusMid: p.naturalMinusMid, reach: p.reach, leg: p.leg,
             timeExitDay: tradingDaysBefore(p.expiry, V2.timeExitTradingDays),
             rules: { setup: true, nyse: true, surge: true, legBid: true, legVolume: true, legOpenInterest: true, spreadRule: true, days7to45: true, reachability: true, cap: true, feesInWorstCase: true, notLast30Min: true, session: true },
           };
-          attempted.add(tag);
-          await tryEntry(full, armDef).catch((err) => out.errors.push(`xo2 ${s.symbol} ${kind} ${armDef.id}: ${err instanceof Error ? err.message : String(err)}`));
+          if (bought) {
+            await log(randomUUID(), "xo2_block", { ...full, reason: `not taken: the preferred ${bought} was bought for this setup in arm ${armDef.id}` }, null, "blocked");
+            continue;
+          }
+          const sent = await tryEntry(full, armDef).catch((err) => { out.errors.push(`xo2 ${s.symbol} ${kind} ${armDef.id}: ${err instanceof Error ? err.message : String(err)}`); return true; });
+          if (sent) { attempted.add(tag); if (pref.exclusive) bought = kind; }
         }
       }
     } catch (err) {
@@ -987,15 +1122,16 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           }
           const fees = roundTripFees(4);
           const base: TradeRecord = { v: "v2", kind: "condor", arm: armDef.id, underlying: und, label: "DIFFERS", legs: [], expiry: c.expiry, width, spot, fees, setupKey: `${day}:${und}:condor` };
-          const ic = chooseCondor(spot, puts, calls, width, armDef.cap);
+          const cap = capNow(armDef, undefined);
+          const ic = chooseCondor(spot, puts, calls, width, cap);
           condorToday.add(`${und}|${armDef.id}`);
           if (!ic) {
-            await log(randomUUID(), "xo2_block", { ...base, reason: `no condor within the $${armDef.cap} cap with fees` }, null, "blocked");
+            await log(randomUUID(), "xo2_block", { ...base, cap, reason: `no condor within the $${cap} cap with fees` }, null, "blocked");
             continue;
           }
           const limit = r2(floorTo(ic.midCredit, 0.01));
           const rec: TradeRecord = {
-            ...base, entryMid: r4(ic.midCredit), entryLegMids: Object.fromEntries([ic.shortPut, ic.longPut, ic.shortCall, ic.longCall].map((x) => [x.symbol, r4(mid(x))])), natural: r4(ic.naturalCredit), limit, maxLoss: r2((width - limit) * 100 + fees), riskPctOfModel: r4(((width - limit) * 100 + fees) / armDef.start),
+            ...base, cap, entryMid: r4(ic.midCredit), entryLegMids: Object.fromEntries([ic.shortPut, ic.longPut, ic.shortCall, ic.longCall].map((x) => [x.symbol, r4(mid(x))])), natural: r4(ic.naturalCredit), limit, maxLoss: r2((width - limit) * 100 + fees), riskPctOfModel: r4(((width - limit) * 100 + fees) / armDef.start),
             legs: [
               { symbol: ic.shortPut.symbol, side: "sell", strike: ic.shortPut.strike },
               { symbol: ic.longPut.symbol, side: "buy", strike: ic.longPut.strike },

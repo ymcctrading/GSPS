@@ -27,6 +27,7 @@ import {
   OPTION_PLAN,
   biasAllows,
   lossStreakDate,
+  isCashAccount,
   nextWeekday,
   optionPlanPass,
   planEntryHold,
@@ -458,6 +459,16 @@ describe("optionPlanPass", () => {
     const r = await optionPlanPass(supabase, creds, { ...account, daytrade_count: 2 }, [held() as never], OPEN, [line(), fresh], new Set(), Date.now() + 30_000, MON_11);
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
     expect(r.held.join(" ")).toMatch(/reserve/);
+  });
+
+  it("a cash account counts and reserves no day trades (owner, 2026-12-11)", async () => {
+    alpaca.listOrders.mockResolvedValue(bought("2026-11-16T15:00:00Z"));
+    const fresh = line({ positionId: "44444444-4444-4444-8444-444444444444", symbol: "NEW" });
+    const r = await optionPlanPass(supabase, creds, { ...account, daytrade_count: 2, multiplier: "1" }, [held() as never], OPEN, [line(), fresh], new Set(), Date.now() + 30_000, MON_11);
+    expect(r.held.join(" ")).not.toMatch(/reserve/);
+    expect(isCashAccount({ multiplier: "1" })).toBe(true);
+    expect(isCashAccount({ multiplier: "2" })).toBe(false);
+    expect(isCashAccount({})).toBe(false);
   });
 
   it("a paper same-day test day enters on a Friday and sells before the close; live keeps its rules", async () => {

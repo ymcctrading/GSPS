@@ -268,6 +268,11 @@ export function enteredLevel(side: "long" | "short", entry: number | null | unde
 }
 
 export type PlanExitReason = "trade_closed" | "stock_stop" | "cut" | "break_even" | "tp1" | "close_out" | "close_gain" | "expiry_window";
+/** A cash account by Alpaca's buying-power multiplier ("1"); an absent multiplier reads as margin. */
+export function isCashAccount(account: { multiplier?: number | string }): boolean {
+  return account.multiplier != null && Number(account.multiplier) === 1;
+}
+
 /** Exits that may spend the reserved day trade. */
 export const EMERGENCY_EXITS: ReadonlySet<PlanExitReason> = new Set(["trade_closed", "stock_stop", "cut", "break_even"]);
 
@@ -626,7 +631,10 @@ export async function optionPlanPass(
   // Day trades: a same-day contract with a sell already resting holds one;
   // an emergency exit may take the last free one; any other same-day sell
   // only while one more stays free.
-  let free = !DAY_TRADE_LIMIT_ACTIVE || equity >= PDT_EQUITY ? Infinity : Number.isFinite(dayTrades) ? Math.max(0, PDT_MAX - dayTrades) : 0;
+  // A cash account counts no day trades (owner, 2026-12-11 2:14 PM ET: the live account "is a cash
+  // account"); what binds it is settled cash (options settle the next business day), which the
+  // broker enforces. So no day trade is reserved or counted there.
+  let free = !DAY_TRADE_LIMIT_ACTIVE || equity >= PDT_EQUITY || isCashAccount(account) ? Infinity : Number.isFinite(dayTrades) ? Math.max(0, PDT_MAX - dayTrades) : 0;
   for (const p of held) if (boughtToday.has(p.symbol) && restingSells(p.symbol).length > 0) free -= 1;
   free = Math.max(free, 0);
 

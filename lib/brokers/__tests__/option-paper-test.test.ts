@@ -4,7 +4,7 @@ import type { Bar } from "@/lib/types";
 
 const { alpaca, data, kill } = vi.hoisted(() => ({
   alpaca: { cancelOrder: vi.fn(), getAsset: vi.fn(), getOrder: vi.fn(), getOrderByClientId: vi.fn(), listOptionContracts: vi.fn(), placeOrder: vi.fn(), placeSpreadOrder: vi.fn() },
-  data: { fetchBars: vi.fn(), fetchLatestPrice: vi.fn(), fetchOptionSnapshots: vi.fn() },
+  data: { fetchBars: vi.fn(), fetchBarsBatch: vi.fn(), fetchLatestPrice: vi.fn(), fetchOptionSnapshots: vi.fn() },
   kill: { tradingDisabled: vi.fn(() => false) },
 }));
 vi.mock("@/lib/brokers/alpaca", () => alpaca);
@@ -12,8 +12,8 @@ vi.mock("@/lib/data/alpaca", () => data);
 vi.mock("@/lib/trade/kill-switch", () => kill);
 
 import {
-  V2, allLegsUnbid, bsValue, netFillOf, toQuotes, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
-  runOptionPaperV2, surgeStock, tradingDaysBefore, type Book, type Quote, type TradeRecord,
+  V2, allLegsUnbid, armCap, liveCap, bsValue, netFillOf, toQuotes, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
+  runOptionPaperV2, scoreBand, stockROutcome, surgeStock, tradingDaysBefore, type Book, type Quote, type TradeRecord,
 } from "@/lib/brokers/option-paper-test";
 import { isTradingDay } from "@/lib/market/calendar";
 
@@ -30,9 +30,10 @@ const OI = new Map(CHAIN.map((q) => [q.symbol, 500]));
 
 describe("fees, ticks, dates", () => {
   it("round-trip fees per contract per leg from the dated schedule", () => {
-    expect(roundTripFees(1)).toBeCloseTo(0.0965, 4);
-    expect(roundTripFees(2)).toBeCloseTo(0.193, 4);
-    expect(roundTripFees(4)).toBeCloseTo(0.386, 4);
+    // The owner's reported $0.12 a contract round trip is above the schedule's $0.0965, so it is used.
+    expect(roundTripFees(1)).toBeCloseTo(0.12, 6);
+    expect(roundTripFees(2)).toBeCloseTo(0.24, 6);
+    expect(roundTripFees(4)).toBeCloseTo(0.48, 6);
   });
   it("reads the price step from the quote", () => {
     expect(quoteTick({ bid: 0.2, ask: 0.25 })).toBe(0.05);
@@ -78,6 +79,33 @@ const history = prior.flatMap((d) => sessionBars(d, 26, () => ({})));
 const daily: Bar[] = priorDays(TODAY, 15).map((d) => ({ t: `${d}T05:00:00Z`, o: 100, h: 101, l: 99, c: 100, v: 2600 }));
 const todayBars = sessionBars(TODAY, 6, (i) => (i < 2 ? { h: 101, l: 99, v: 200 } : { h: 102, l: 100.5, c: 101.5, v: 200 }));
 
+describe("live cap", () => {
+  it("floor(25% of (equity - 18)) to the cent, rounding down", () => {
+    expect(liveCap(38.87)).toBe(5.21);
+    expect(liveCap(38.88)).toBe(5.22);
+    expect(liveCap(38.899)).toBe(5.22);
+    expect(liveCap(18)).toBe(0);
+    expect(liveCap(10)).toBe(0);
+    expect(liveCap(NaN)).toBe(0);
+    expect(armCap(V2.arms[0], -2)).toBe(4.71); // $36.87 after a $2 loss
+    expect(armCap(V2.arms[1], -2)).toBe(25);
+  });
+});
+
+describe("setup log helpers", () => {
+  it("bands", () => {
+    expect([scoreBand(0), scoreBand(3), scoreBand(4), scoreBand(6), scoreBand(7), scoreBand(9)]).toEqual(["0-3", "0-3", "4-6", "4-6", "7-9", "7-9"]);
+  });
+  it("stock-R shadow: first of stop or TP1; both in one bar reads as the stop", () => {
+    const b = (h: number, l: number, t = "2026-12-14T15:00:00Z"): Bar => ({ t, o: 100, h, l, c: 100, v: 1 });
+    expect(stockROutcome("bullish", 100, 98, 104, [b(101, 99), b(104.5, 100)])).toMatchObject({ r: 2, hit: "tp1" });
+    expect(stockROutcome("bullish", 100, 98, 104, [b(104.5, 97.5)])).toMatchObject({ r: -1, hit: "stop" });
+    expect(stockROutcome("bearish", 100, 102, 97, [b(101, 96.5)])).toMatchObject({ r: 1.5, hit: "tp1" });
+    expect(stockROutcome("bullish", 100, 98, 104, [b(101, 99)])).toBeNull();
+    expect(stockROutcome("bullish", 100, 101, 104, [b(101, 99)])).toBeNull(); // stop on the wrong side
+  });
+});
+
 describe("surge gate (stock half)", () => {
   it("time-of-day volume, range and opening range", () => {
     const s = surgeStock([...history, ...todayBars], daily, TODAY, "bullish");
@@ -102,7 +130,7 @@ describe("chooseStructure", () => {
     if ("reason" in p) return;
     expect(p.legs[0].strike).toBe(107);
     expect(p.limit).toBe(0.21);
-    expect(p.maxLoss).toBeCloseTo(22.1, 2); // re-send 0.22 x 100 + fees
+    expect(p.maxLoss).toBeCloseTo(22.12, 2); // the ask (natural) 0.22 x 100 + $0.12 fees
     expect(p.reach.intrinsic).toBe(1);
   });
   it("single under the $5.22 cap: the cheap strike fails rule A, so it is blocked with the nearest reason", () => {
@@ -135,10 +163,10 @@ describe("pre-trade and P&L", () => {
   const B = V2.arms[1];
   const empty = (): Book => ({ realised: { A: 0, B: 0 }, open: [], closed: [] });
   it("cap, floor, open count", () => {
-    expect(preTradeBlock(empty(), A, "single", 5.3, TODAY)).toMatch(/cap/);
+    expect(preTradeBlock(empty(), A, "single", 5.22, TODAY)).toMatch(/\$5.21 cap/);
     const b = empty();
     b.open = [1, 2, 3, 4].map(() => ({ arm: "A" as const, kind: "vertical" as const, maxLoss: 5, underlying: "X" }));
-    expect(preTradeBlock(b, A, "single", 5, TODAY)).toMatch(/floor/); // 38.88 - 20 - 5 < 18
+    expect(preTradeBlock(b, A, "single", 5, TODAY)).toMatch(/floor/); // 38.87 - 20 - 5 < 18
     const c = empty();
     c.open = [1, 2].map(() => ({ arm: "B" as const, kind: "single" as const, maxLoss: 20, underlying: "X" }));
     expect(preTradeBlock(c, B, "single", 20, TODAY)).toMatch(/already open/);
@@ -164,10 +192,10 @@ describe("pre-trade and P&L", () => {
     };
     const w = condorWings(held, { SP: 0.1, LP: 0.05, SC: 0.9, LC: 0.3 }, null);
     expect(w.map((x) => x.wing)).toEqual(["put", "call"]);
-    expect(w[0].pnl).toBeCloseTo(34.81, 2); // (0.40 - 0.05) x 100 - 0.19
-    expect(w[1].pnl).toBeCloseTo(-20.19, 2); // (0.40 - 0.60) x 100 - 0.19
-    expect(w[0].maxLoss).toBeCloseTo(60.19, 2);
-    expect(w[1].pnlPerCapital).toBeCloseTo(-20.19 / 25, 4);
+    expect(w[0].pnl).toBeCloseTo(34.76, 2); // (0.40 - 0.05) x 100 - 0.24
+    expect(w[1].pnl).toBeCloseTo(-20.24, 2); // (0.40 - 0.60) x 100 - 0.24
+    expect(w[0].maxLoss).toBeCloseTo(60.24, 2);
+    expect(w[1].capitalHeld).toBe(25);
   });
   it("condor wings fall back to the logged mids when leg fills are missing", () => {
     const held: TradeRecord = {
@@ -177,7 +205,7 @@ describe("pre-trade and P&L", () => {
     };
     const w = condorWings(held, null, { SP: 0.1, LP: 0.05, SC: 0.9, LC: 0.3 });
     expect(w.map((x) => x.wingBasis)).toEqual(["MODELED-MID", "MODELED-MID"]);
-    expect(w[0].pnl).toBeCloseTo(34.81, 2);
+    expect(w[0].pnl).toBeCloseTo(34.76, 2);
   });
   it("a missing quote is never read as no bid; stale daily volume does not count", () => {
     const sym = occ("ABC", "2027-01-15", "C", 107);
@@ -238,6 +266,7 @@ describe("runOptionPaperV2", () => {
     alpaca.placeSpreadOrder.mockResolvedValue({ id: "o2", status: "new" });
     alpaca.listOptionContracts.mockResolvedValue(CHAIN.map((q) => ({ symbol: q.symbol, open_interest: "500" })));
     data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? daily : [...history, ...todayBars]));
+    data.fetchBarsBatch.mockResolvedValue(new Map());
     data.fetchLatestPrice.mockResolvedValue(101.5);
     data.fetchOptionSnapshots.mockResolvedValue(Object.fromEntries(CHAIN.map((q) => [q.symbol, snapOf(q)])));
     kill.tradingDisabled.mockReturnValue(false);
@@ -287,10 +316,23 @@ describe("runOptionPaperV2", () => {
     expect(String(entry.note)).toMatch(/"timeExitDay":"2027-01-13"/);
   });
 
+  it("logs every setup once, every band; gates only Execute and Watch", async () => {
+    const reject = { ...SETUP, id: "s2", symbol: "XYZ", score: 2, output_state: "Reject" };
+    const watch = { ...SETUP, id: "s3", symbol: "WWW", score: 5, output_state: "Watch" };
+    const { client, inserted } = fakeSupabase([], [SETUP, reject, watch]);
+    await runOptionPaperV2(client, creds, NOW);
+    const setupRows = inserted.filter((x) => x.action === "xo2_setup").map((x) => JSON.parse(String(x.note).slice(String(x.note).indexOf("{"))));
+    expect(setupRows.map((r) => [r.underlying, r.signal, r.band])).toEqual([["ABC", "Execute", "7-9"], ["XYZ", "Reject", "0-3"], ["WWW", "Watch", "4-6"]]);
+    expect(setupRows[0].setupLog).toMatchObject({ timeframe: "1Day", score: 7, verdict: "Execute" });
+    const gated = inserted.filter((x) => x.action === "xo2_gate").map((x) => x.symbol);
+    expect(gated).toEqual(["ABC", "WWW"]);
+  });
+
   it("no entries in the last 30 minutes before the close", async () => {
     const { client, inserted } = fakeSupabase([], [SETUP]);
     await runOptionPaperV2(client, creds, Date.parse("2026-12-14T20:35:00Z")); // 3:35 PM EST
-    expect(inserted).toHaveLength(0);
+    // The setup is still logged (every setup, every pass until logged once); nothing is gated or sent.
+    expect(inserted.map((x) => x.action)).toEqual(["xo2_setup"]);
   });
 
   it("a held single leaves on the setup's stop, through the stock exit's rules", async () => {
