@@ -10,6 +10,8 @@ const { alpaca, data, kill } = vi.hoisted(() => ({
 vi.mock("@/lib/brokers/alpaca", () => alpaca);
 vi.mock("@/lib/data/alpaca", () => data);
 vi.mock("@/lib/trade/kill-switch", () => kill);
+const earn = vi.hoisted(() => ({ fetchEarningsDates: vi.fn() }));
+vi.mock("@/lib/data/yahoo-earnings", async (orig) => ({ ...(await orig<typeof import("@/lib/data/yahoo-earnings")>()), fetchEarningsDates: earn.fetchEarningsDates }));
 
 import {
   V2, allLegsUnbid, armCap, r2, chooseCondorF, chooseCredit, eligibility, expectedMove, inHorizon, realizedVol, relativeRuleB, termOf, timeExitFor, weeklyExpiry, planKey, liveCap, bsValue, netFillOf, toQuotes, chooseCondor, chooseStructure, condorWings, inRegularSession, netPnl, preTradeBlock, quoteTick, roundTripFees,
@@ -323,6 +325,7 @@ describe("runOptionPaperV2", () => {
     alpaca.getPositions.mockResolvedValue([]);
     alpaca.getOptionEvents.mockResolvedValue([]);
     data.fetchCashDividendExDates.mockResolvedValue([]);
+    earn.fetchEarningsDates.mockResolvedValue(null);
   });
 
   it("refuses live keys, an unfrozen pre-registration, the kill switch and passes outside the session", async () => {
@@ -765,6 +768,16 @@ describe("runOptionPaperV2", () => {
     const days15 = data.fetchBarsBatch.mock.calls.filter((c: unknown[]) => c[1] === "15Min").map((c: unknown[]) => nyDateOf((c[2] as Date).getTime() + 8 * 3600_000));
     expect(days15).toEqual(["2026-12-10"]);
     expect(parse(inserted.find((x) => x.action === "xo2_stockr")!).stockR).toMatchObject({ hit: "tp1" });
+  });
+
+  it("A4.1 / A4.2: an earnings date from Yahoo inside the hold blocks the F and S entries; baseline arms are unaffected; dates are logged", async () => {
+    earn.fetchEarningsDates.mockResolvedValue(["2027-01-05"]);
+    const { client, inserted } = fakeSupabase([prevGateRow()], [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    const blocked = inserted.filter((x) => x.action === "xo2_block" && /earnings 2027-01-05 inside the hold/.test(String(x.note))).map(parse);
+    expect(blocked.map((x) => x.arm)).toEqual(expect.arrayContaining(["BF", "CF"]));
+    expect(blocked[0].dates).toMatchObject({ earnings: ["2027-01-05"], flagged: false });
+    expect(inserted.some((x) => x.action === "xo2_entry" && parse(x).arm === "C")).toBe(true);
   });
 });
 

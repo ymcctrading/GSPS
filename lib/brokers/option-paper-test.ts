@@ -64,6 +64,7 @@ import {
   type SpreadLeg,
 } from "@/lib/brokers/alpaca";
 import { fetchBars, fetchBarsBatch, fetchCashDividendExDates, fetchLatestPrice, fetchOptionSnapshots } from "@/lib/data/alpaca";
+import { earningsInside, fetchEarningsDates } from "@/lib/data/yahoo-earnings";
 import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
 import { isComplete, isInvalidated } from "@/lib/dailyScans";
 import { nyDate, nyMinutes } from "@/lib/brokers/live-momentum";
@@ -915,7 +916,7 @@ export interface TradeRecord {
   /** A4.1 / A4.2 write-down (logged, never a gate): breakeven at expiry, the 1-SD expected move, TP1 inside it, model EV after fees and the natural-vs-mid cost. */
   writeDown?: Record<string, unknown>;
   /** Earnings and ex-dividend dates read for the hold (A4.1, A4.2). */
-  dates?: { exDividend: string[] | null; earnings: "unknown"; basis: string; flagged: boolean };
+  dates?: { exDividend: string[] | null; earnings: string[] | "unknown" | "none (ETF)"; basis: string; flagged: boolean };
   /** A4.2: implied vs realized volatility, the short leg's delta, and whether the short strike sits beyond the setup's stop. */
   vrp?: { iv: number; rv: number };
   shortDelta?: number | null;
@@ -1632,21 +1633,30 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     if (!exMemo.has(sym)) exMemo.set(sym, fetchCashDividendExDates(sym, day, addDays(day, V2.terms.F.max + 5)).catch(() => null));
     return exMemo.get(sym)!;
   };
+  /** Yahoo's earnings dates, read once per symbol a pass (null: unreadable or no upcoming date listed). */
+  const earnMemo = new Map<string, Promise<string[] | null>>();
+  const earnDates = (sym: string) => {
+    if (!earnMemo.has(sym)) earnMemo.set(sym, fetchEarningsDates(sym, day));
+    return earnMemo.get(sym)!;
+  };
   /**
-   * A4.1 / A4.2 dates: ex-dividend dates inside the hold (entry to the planned time exit), and a block when
-   * one falls there and the structure has a call that matters (F: any call structure; S and condor-F: a short
-   * call). Earnings dates have no source the runner can reach, so every F and S entry is flagged "dates
-   * unknown" (the rule: the trade goes ahead, flagged, reported apart).
+   * A4.1 / A4.2 dates for the hold (entry to the planned time exit): a block when an earnings date falls there
+   * (Yahoo's calendar; not for an ETF), or when an ex-dividend date does and the structure has a call that
+   * matters (F: any call structure; S and condor-F: a short call). A date that can't be read is "unknown": the
+   * trade goes ahead, flagged, and is reported apart.
    */
-  const datesFor = async (sym: string, legs: Leg[], timeExitDay: string, shortCallOnly: boolean) => {
-    const ex = await exDates(sym);
+  const datesFor = async (sym: string, legs: Leg[], timeExitDay: string, shortCallOnly: boolean, etf = false) => {
+    const [ex, earn] = await Promise.all([exDates(sym), etf ? Promise.resolve(null) : earnDates(sym)]);
     const inside = ex == null ? null : exDivInside(ex, day, timeExitDay);
     const callAtRisk = legs.some((l) => isCall(l.symbol) && (!shortCallOnly || l.side === "sell"));
+    const earningsHit = earn != null && earningsInside(earn, day, timeExitDay);
     const dates: NonNullable<TradeRecord["dates"]> = {
-      exDividend: inside, earnings: "unknown", flagged: true,
-      basis: `ex-dividend: broker corporate actions, announced only${ex == null ? " (unreadable: unknown)" : ""}; earnings: no source the runner can reach (unknown)`,
+      exDividend: inside, earnings: etf ? "none (ETF)" : earn ?? "unknown", flagged: ex == null || (!etf && earn == null),
+      basis: `ex-dividend: broker corporate actions, announced only${ex == null ? " (unreadable: unknown)" : ""}; earnings: ${etf ? "an ETF has no earnings" : `Yahoo calendar${earn == null ? " (unreadable or no upcoming date: unknown)" : ""}`}`,
     };
-    return { dates, block: callAtRisk && inside != null && inside.length > 0 ? `ex-dividend ${inside.join(", ")} inside the hold to ${timeExitDay}` : null };
+    const block = earningsHit ? `earnings ${earn!.join(" to ")} inside the hold to ${timeExitDay}`
+      : callAtRisk && inside != null && inside.length > 0 ? `ex-dividend ${inside.join(", ")} inside the hold to ${timeExitDay}` : null;
+    return { dates, block };
   };
   /**
    * A3.4 in contracts, as the owner's A3.4-R1 (C, C-F) and A6 (S) have it: a contract is blocked as "overlap"
@@ -1860,8 +1870,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
               riskPctOfModel: armDef.start ? r4(maxLoss / armDef.start) : undefined,
               writeDown: { strikes: legs.map((l) => `${l.side} ${l.strike}`).join(" / "), credit: limit, breakevens: [r4(icF.shortPut.strike - limit), r4(icF.shortCall.strike + limit)], maxLoss, expectedMove: icF.em, basis: "logged only" },
             };
-            const d = await datesFor(und, legs, timeExitDay, true);
-            recF.dates = { ...d.dates, basis: `${d.dates.basis}; an ETF has no earnings` };
+            const d = await datesFor(und, legs, timeExitDay, true, true);
+            recF.dates = d.dates;
             if (d.block) {
               await log(randomUUID(), "xo2_block", { ...recF, reason: d.block }, null, "blocked");
               continue;
