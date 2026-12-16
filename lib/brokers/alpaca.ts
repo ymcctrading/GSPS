@@ -668,6 +668,26 @@ export async function listFillActivities(
   return collected;
 }
 
+/** An option exercise, assignment or expiry on the account (Alpaca non-trade activities OPEXC, OPASN, OPEXP). */
+export interface AlpacaOptionEvent { id?: string; activity_type: "OPEXC" | "OPASN" | "OPEXP"; symbol?: string; qty?: string | number; date?: string }
+
+/** Option exercise, assignment and expiry activities on or after `since` (a New York date), newest first. */
+export async function getOptionEvents(creds: AlpacaCreds, since: string, maxPages = 5): Promise<AlpacaOptionEvent[]> {
+  const out: AlpacaOptionEvent[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const q = new URLSearchParams({ activity_types: "OPEXC,OPASN,OPEXP", direction: "desc", page_size: "100", after: since });
+    if (pageToken) q.set("page_token", pageToken);
+    const rows = (await alpacaFetch(creds, `/v2/account/activities?${q.toString()}`)) as AlpacaOptionEvent[];
+    if (!Array.isArray(rows)) throw new Error("Account activities unreadable.");
+    out.push(...rows);
+    if (rows.length < 100) break;
+    pageToken = rows[rows.length - 1]?.id;
+    if (!pageToken) break;
+  }
+  return out;
+}
+
 export async function cancelOrder(creds: AlpacaCreds, orderId: string) {
   return alpacaFetch(creds, `/v2/orders/${orderId}`, { method: "DELETE" });
 }

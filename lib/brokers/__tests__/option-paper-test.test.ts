@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Bar } from "@/lib/types";
 
 const { alpaca, data, kill } = vi.hoisted(() => ({
-  alpaca: { cancelOrder: vi.fn(), getAsset: vi.fn(), getOrder: vi.fn(), getOrderByClientId: vi.fn(), getPositions: vi.fn(), listOptionContracts: vi.fn(), placeOrder: vi.fn(), placeSpreadOrder: vi.fn() },
+  alpaca: { cancelOrder: vi.fn(), getAsset: vi.fn(), getOrder: vi.fn(), getOrderByClientId: vi.fn(), getOptionEvents: vi.fn(), getPositions: vi.fn(), listOptionContracts: vi.fn(), placeOrder: vi.fn(), placeSpreadOrder: vi.fn() },
   data: { fetchBars: vi.fn(), fetchBarsBatch: vi.fn(), fetchCashDividendExDates: vi.fn(), fetchLatestPrice: vi.fn(), fetchOptionSnapshots: vi.fn() },
   kill: { tradingDisabled: vi.fn(() => false) },
 }));
@@ -17,6 +17,7 @@ import {
 } from "@/lib/brokers/option-paper-test";
 import { isTradingDay } from "@/lib/market/calendar";
 
+const nyDateOf = (ms: number) => new Date(ms).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 const occ = (und: string, exp: string, cp: "C" | "P", k: number) => `${und}${exp.slice(2).replace(/-/g, "")}${cp}${String(Math.round(k * 1000)).padStart(8, "0")}`;
 const quote = (k: number, bid: number, ask: number, o: Partial<Quote> = {}): Quote => ({
   symbol: occ("ABC", "2027-01-15", "C", k), strike: k, expiry: "2027-01-15", type: "call", bid, ask, delta: null, iv: null, volume: 100, ...o,
@@ -320,6 +321,7 @@ describe("runOptionPaperV2", () => {
     data.fetchOptionSnapshots.mockResolvedValue(Object.fromEntries(CHAIN.map((q) => [q.symbol, snapOf(q)])));
     kill.tradingDisabled.mockReturnValue(false);
     alpaca.getPositions.mockResolvedValue([]);
+    alpaca.getOptionEvents.mockResolvedValue([]);
     data.fetchCashDividendExDates.mockResolvedValue([]);
   });
 
@@ -529,6 +531,7 @@ describe("runOptionPaperV2", () => {
 
   it("arm S: a short leg assigned early (fewer shorts than the test holds, and the stock delivered) is closed and booked, MODELED", async () => {
     const h = heldCredit([0.3, 0.31], [0.05, 0.06], [{ symbol: occ("ABC", "2027-01-15", "P", 90), qty: "1", side: "long" }, { symbol: "ABC", qty: "100", side: "long" }]);
+    alpaca.getOptionEvents.mockResolvedValue([{ activity_type: "OPASN", symbol: h.s, qty: "1", date: "2026-12-14" }]);
     data.fetchLatestPrice.mockResolvedValue(90.5);
     await runOptionPaperV2(h.client, creds, NOW);
     const closed = h.inserted.find((x) => x.action === "xo2_closed")!;
@@ -541,11 +544,12 @@ describe("runOptionPaperV2", () => {
     expect(alpaca.placeOrder.mock.calls[1][1]).toMatchObject({ symbol: "ABC", side: "sell", qty: 100, type: "market" });
   });
 
-  it("arm S: a short leg missing with no stock delivered is not booked as assigned", async () => {
-    const h = heldCredit([0.3, 0.31], [0.05, 0.06], [{ symbol: occ("ABC", "2027-01-15", "P", 90), qty: "1", side: "long" }]);
+  it("arm S: a short leg missing, with shares in the account but no broker assignment record, is not booked and sells nothing", async () => {
+    const h = heldCredit([0.3, 0.31], [0.05, 0.06], [{ symbol: occ("ABC", "2027-01-15", "P", 90), qty: "1", side: "long" }, { symbol: "ABC", qty: "100", side: "long" }]);
     const r = await runOptionPaperV2(h.client, creds, NOW);
     expect(h.inserted.find((x) => x.action === "xo2_closed")).toBeUndefined();
-    expect(r.errors.join(" ")).toMatch(/no stock from an assignment; not booked/);
+    expect(r.errors.join(" ")).toMatch(/no broker assignment record; not booked/);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
   it("an F debit vertical closes at 50% of its max profit, net, before 2:1", async () => {
@@ -573,7 +577,7 @@ describe("runOptionPaperV2", () => {
     note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", legs: [], surge: { beyond: true } })}`,
   });
 
-  it("B1: the baseline condor leaves 15 minutes before an early close (Dec 24 closes at 1:00 PM ET)", async () => {
+  it("B1: the baseline condor leaves one pass before an early close (Dec 24 closes at 1:00 PM ET: the 12:39 pass)", async () => {
     const legs = [
       { symbol: occ("SPY", "2026-12-24", "P", 99), side: "sell" as const, strike: 99 }, { symbol: occ("SPY", "2026-12-24", "P", 98), side: "buy" as const, strike: 98 },
       { symbol: occ("SPY", "2026-12-24", "C", 101), side: "sell" as const, strike: 101 }, { symbol: occ("SPY", "2026-12-24", "C", 102), side: "buy" as const, strike: 102 },
@@ -588,10 +592,10 @@ describe("runOptionPaperV2", () => {
     // Worth 0.6 to close: no target (half the credit), so only the clock can close it.
     data.fetchOptionSnapshots.mockResolvedValue(Object.fromEntries(legs.map((l) => [l.symbol, { latestQuote: l.side === "sell" ? { bp: 0.34, ap: 0.36 } : { bp: 0.04, ap: 0.06 } }])));
     const early = fakeSupabase(rows, []);
-    await runOptionPaperV2(early.client, creds, Date.parse("2026-12-24T17:40:00Z")); // 12:40 PM EST
+    await runOptionPaperV2(early.client, creds, Date.parse("2026-12-24T17:09:00Z")); // 12:09 PM EST
     expect(early.inserted.find((x) => x.action === "xo2_exit")).toBeUndefined();
     const late = fakeSupabase(rows, []);
-    await runOptionPaperV2(late.client, creds, Date.parse("2026-12-24T17:46:00Z")); // 12:46 PM EST
+    await runOptionPaperV2(late.client, creds, Date.parse("2026-12-24T17:39:00Z")); // 12:39 PM EST
     expect(parse(late.inserted.find((x) => x.action === "xo2_exit")!).exitReason).toBe("time");
   });
 
@@ -607,6 +611,13 @@ describe("runOptionPaperV2", () => {
     alpaca.getOrder.mockResolvedValue({ id: "ox", status: "filled" });
     alpaca.getPositions.mockResolvedValue([{ symbol: "ABC", qty: "100", side: "long" }]);
     data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? [{ t: "2026-12-11T05:00:00Z", o: 91, h: 91.5, l: 90, c: 90.5, v: 1 }] : []));
+    // No broker record yet: wait (the paper mirror's own shares are never sold on the net figure alone).
+    const wait = fakeSupabase(rows, []);
+    const r0 = await runOptionPaperV2(wait.client, creds, NOW);
+    expect(wait.inserted.find((x) => x.action === "xo2_closed")).toBeUndefined();
+    expect(r0.errors.join(" ")).toMatch(/waiting for the broker's exercise or assignment record/);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    alpaca.getOptionEvents.mockResolvedValue([{ activity_type: "OPASN", symbol: s91, qty: "1", date: "2026-12-11" }]);
     const { client, inserted } = fakeSupabase(rows, []);
     await runOptionPaperV2(client, creds, NOW);
     const closed = inserted.find((x) => x.action === "xo2_closed")!;
@@ -729,6 +740,31 @@ describe("runOptionPaperV2", () => {
     expect(withNotes.length).toBeGreaterThan(0);
     for (const q of withNotes) expect(q.filters.some((f) => /created_at>=|position_id in|symbol in|action=xo2_closed/.test(f))).toBe(true);
     expect(selects.some((q) => !q.cols.includes("note") && q.filters.includes("action in"))).toBe(true);
+  });
+
+  it("item 2: the broker's positions are read once, before this pass sends any order", async () => {
+    const { client } = fakeSupabase([prevGateRow()], [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    expect(alpaca.getPositions).toHaveBeenCalledTimes(1);
+    expect(alpaca.getPositions.mock.invocationCallOrder[0]).toBeLessThan(alpaca.placeOrder.mock.invocationCallOrder[0]);
+  });
+
+  it("item 6: the stock-R shadow reads 15-minute bars only for days whose daily bar reached the stop or TP1, and today", async () => {
+    const plan: Row = {
+      id: 5, created_at: "2026-12-09T16:00:00Z", action: "xo2_setup", position_id: "sp", status: "first", broker_order_id: null,
+      note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "QQQ", setupKey: "QQQ:bullish:101:99", direction: "bullish", legs: [], signal: "Watch", setup: { ...SETUP_REC, symbol: "QQQ", scanDate: "2026-12-09" } })}`,
+    };
+    const dailyQ: Bar[] = ["2026-12-09", "2026-12-10", "2026-12-11"].map((d, i) => ({ t: `${d}T05:00:00Z`, o: 100, h: i === 1 ? 108.5 : 102, l: 99.5, c: 100, v: 1 }));
+    data.fetchBarsBatch.mockImplementation(async (_s: string[], tf: string, start: Date) => {
+      if (tf === "1Day") return new Map([["QQQ", dailyQ]]);
+      const d = nyDateOf(start.getTime() + 8 * 3600_000);
+      return new Map([["QQQ", d === "2026-12-10" ? sessionBars("2026-12-10", 26, (i) => (i === 10 ? { h: 108.2, l: 104 } : {})) : []]]);
+    });
+    const { client, inserted } = fakeSupabase([plan], []);
+    await runOptionPaperV2(client, creds, NOW);
+    const days15 = data.fetchBarsBatch.mock.calls.filter((c: unknown[]) => c[1] === "15Min").map((c: unknown[]) => nyDateOf((c[2] as Date).getTime() + 8 * 3600_000));
+    expect(days15).toEqual(["2026-12-10"]);
+    expect(parse(inserted.find((x) => x.action === "xo2_stockr")!).stockR).toMatchObject({ hit: "tp1" });
   });
 });
 

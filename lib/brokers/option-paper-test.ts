@@ -54,6 +54,7 @@ import {
   getAsset,
   getOrder,
   getOrderByClientId,
+  getOptionEvents,
   getPositions,
   listOptionContracts,
   placeOrder,
@@ -1210,6 +1211,18 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     return true;
   };
 
+  // One snapshot of the broker's positions, read before this pass sends any order, so an exit that fills
+  // during the pass is never read as an outside holding or an assignment (round 4, item 2).
+  await brokerPositions();
+  /** The broker's exercise, assignment and expiry records for the read window, read once a pass (null: unreadable). */
+  let eventsMemo: Promise<{ type: string; symbol: string; date: string }[] | null> | null = null;
+  const optionEvents = () => (eventsMemo ??= getOptionEvents(creds, addDays(day, -V2.shadowWindowDays)).then(
+    (rows) => rows.map((r) => ({ type: String(r.activity_type), symbol: String(r.symbol ?? "").toUpperCase(), date: String(r.date ?? "") })),
+    () => null,
+  ));
+  /** The record for one contract on or after `from`, of one of `types`. */
+  const eventFor = async (sym: string, types: string[], from: string) => (await optionEvents())?.find((e) => e.symbol === sym && types.includes(e.type) && e.date.slice(0, 10) >= from) ?? null;
+
   // 1. Manage every trade already started (entries, holdings, exits, 3:1 shadows).
   for (const [positionId, list] of trades) {
     if (list[0].action !== "xo2_entry") continue;
@@ -1224,6 +1237,33 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
       if (last.action === "xo2_shadow" || last.action === "xo2_wing") continue;
 
       if (last.action === "xo2_closed") {
+        // Booked at $0 and left to expire (no bid on any leg): after expiry, check the broker's records once,
+        // and close any stock an in-the-money expiry delivered (round 4, item 7).
+        if (/left to expire/.test(String(lastRec.exitReason ?? ""))) {
+          const exp = expiryOf(lastRec);
+          if (!exp || day <= exp) continue;
+          const recs = await Promise.all(lastRec.legs.map((l) => eventFor(l.symbol, ["OPEXC", "OPASN"], exp)));
+          if (!recs.some(Boolean)) {
+            if (daysBetween(exp, day) <= 3) continue;
+            await log(positionId, "xo2_shadow", { ...lastRec, reason: `expiry checked: no exercise or assignment record after ${exp}` }, null, "expiry_checked");
+            continue;
+          }
+          const bars = await fetchBars(lastRec.underlying, "1Day", new Date(Date.parse(`${exp}T00:00:00Z`)), new Date(Date.parse(`${exp}T00:00:00Z`) + 2 * DAY_MS), "us_equity");
+          const close = bars.find((b) => nyDate(Date.parse(b.t)) === exp)?.c;
+          if (close == null || !Number.isFinite(close)) continue;
+          const x = expirySettlement(lastRec.legs, close, credit);
+          const shown = (await brokerPositions())?.get(lastRec.underlying) ?? 0;
+          const matches = x.shares !== 0 && Math.sign(shown) === Math.sign(x.shares) && Math.abs(shown) >= Math.abs(x.shares) - 1e-9;
+          const sent = matches
+            ? await placeOrder(creds, { symbol: lastRec.underlying, qty: Math.abs(x.shares), side: x.shares > 0 ? "sell" : "buy", type: "market", clientOrderId: clientId(positionId, "exp-stock") })
+              .then((o) => (o as AlpacaOrder).id ?? null, (err: unknown) => { out.errors.push(`xo2 ${positionId}: stock from expiry not closed: ${err instanceof Error ? err.message : String(err)}`); return null; })
+            : null;
+          await log(positionId, "xo2_shadow", {
+            ...lastRec, assignedStock: { shares: x.shares, brokerShares: shown, closeOrderId: sent, basis: "booked at $0 and left to expire, then exercised or assigned at expiry; the stock's P&L is not in the booked pnl" },
+            reason: `expiry checked: worth $${x.value} at the ${lastRec.underlying} close $${close} (MODELED)`,
+          }, null, "expiry_checked");
+          continue;
+        }
         // 3:1 shadow: after a 2:1 close, watch until the trade's original exit would have come.
         if (credit || !String(lastRec.exitReason ?? "").startsWith("target")) continue;
         const entryFill = lastRec.entryFill!;
@@ -1302,7 +1342,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const closed: TradeRecord = { ...held, ...extra, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined, capitalHeld: credit ? held.maxLoss : undefined };
         await log(positionId, "xo2_closed", closed, o, status ?? o?.status ?? "expired_worthless", o ? { fill_price: fill, filled_qty: Number(o.filled_qty), filled_at: o.filled_at ?? null } : {});
         // The wing shadow is the baseline condor's (spec section 3); an S credit spread or condor-F has none.
-        if (held.kind === "condor") {
+        if (held.kind === "condor" && !held.version) {
           const wings = condorWings(held, exitLegFills ?? null, exitMids);
           const sum = wings.reduce((a, w) => (w.pnl == null || a == null ? null : a + w.pnl), 0 as number | null);
           // Identity check: the wings' P&L adds up to the condor's (the fees split two legs each).
@@ -1334,12 +1374,25 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const shown = pos?.get(held.underlying) ?? 0;
         let stock: TradeRecord["assignedStock"];
         if (x.shares !== 0) {
-          const matches = Math.sign(shown) === Math.sign(x.shares) && Math.abs(shown) >= Math.abs(x.shares) - 1e-9;
+          // Stock is closed only on the broker's own exercise or assignment record for a leg of this trade,
+          // never on the account's net stock alone (the paper mirror holds stock in the same account).
+          const itm = held.legs.filter((l) => Math.max(0, isCall(l.symbol) ? close - l.strike : l.strike - close) >= 0.01);
+          const recs = await Promise.all(itm.map((l) => eventFor(l.symbol, ["OPEXC", "OPASN"], expiry)));
+          const lapsed = await Promise.all(itm.map((l) => eventFor(l.symbol, ["OPEXP"], expiry)));
+          if (!recs.some(Boolean) && !lapsed.some(Boolean) && daysBetween(expiry, day) <= 3) {
+            out.errors.push(`xo2 ${positionId}: expired ${expiry} in the money; waiting for the broker's exercise or assignment record`);
+            continue;
+          }
+          const matches = recs.some(Boolean) && Math.sign(shown) === Math.sign(x.shares) && Math.abs(shown) >= Math.abs(x.shares) - 1e-9;
           const sent = matches
             ? await placeOrder(creds, { symbol: held.underlying, qty: Math.abs(x.shares), side: x.shares > 0 ? "sell" : "buy", type: "market", clientOrderId: clientId(positionId, "exp-stock") })
               .then((o) => (o as AlpacaOrder).id ?? null, (err: unknown) => { out.errors.push(`xo2 ${positionId}: stock from expiry not closed: ${err instanceof Error ? err.message : String(err)}`); return null; })
             : null;
-          stock = { shares: x.shares, brokerShares: pos == null ? null : shown, closeOrderId: sent, basis: matches ? "closed at market at the next pass; its difference from the expiry close is not in pnl" : "the broker does not show these shares; nothing sent" };
+          stock = {
+            shares: x.shares, brokerShares: pos == null ? null : shown, closeOrderId: sent,
+            basis: matches ? "broker exercise/assignment record found; closed at market at the next pass; its difference from the expiry close is not in pnl"
+              : recs.some(Boolean) ? "broker record found, but the account does not show these shares; nothing sent" : "no broker exercise or assignment record for these legs; nothing sent",
+          };
         }
         await settle(x.value, null, `expired ${expiry}: settled at intrinsic from the ${held.underlying} close $${close} (MODELED)`, null, null, null, x.shares !== 0 ? "assigned" : "expired", { assignedStock: stock });
         continue;
@@ -1353,8 +1406,9 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const assignedLeg = pos ? held.legs.find((l) => l.side === "sell" && takeAssignment(pos, l.symbol)) : undefined;
         const shares = assignedLeg ? (isCall(assignedLeg.symbol) ? -100 : 100) : 0;
         const shown = pos?.get(held.underlying) ?? 0;
-        if (assignedLeg && !(Math.sign(shown) === Math.sign(shares) && Math.abs(shown) >= 100 - 1e-9)) {
-          out.errors.push(`xo2 ${positionId}: fewer ${assignedLeg.symbol} shorts at the broker than this test holds, but no stock from an assignment; not booked`);
+        const record = assignedLeg ? await eventFor(assignedLeg.symbol, ["OPASN"], nyDate(Date.parse(filledRow!.created_at))) : null;
+        if (assignedLeg && (!record || !(Math.sign(shown) === Math.sign(shares) && Math.abs(shown) >= 100 - 1e-9))) {
+          out.errors.push(`xo2 ${positionId}: fewer ${assignedLeg.symbol} shorts at the broker than this test holds, but ${record ? "no stock from the assignment" : "no broker assignment record"}; not booked`);
         } else if (assignedLeg) {
           const others = held.legs.filter((l) => l.symbol !== assignedLeg.symbol);
           const lq = others.length ? await quotesFor(others.map((l) => l.symbol)) : new Map<string, Quote>();
@@ -1390,8 +1444,9 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           // The baseline condor: half the credit net, or the week's expiry day at 3:00 PM ET.
           const exp = held.expiry ?? "9999";
           if (netPnl("condor", held.entryFill, natural, fees) >= V2.condor.targetFracOfCredit * held.entryFill * 100 - 1e-9) reason = "target (half the credit, net)";
-          // Out at 3:00 PM ET, or 15 minutes before an early close (Dec 24 closes at 1:00 PM).
-          else if (day > exp || (day === exp && minutes >= Math.min(V2.condor.timeExitMin, closeMin - 15))) reason = "time";
+          // Out at 3:00 PM ET, or one pass interval (30 minutes) before an early close, so a :09/:39 pass
+          // always lands before the bell (Dec 24 closes at 1:00 PM: out at the 12:39 pass).
+          else if (day > exp || (day === exp && minutes >= Math.min(V2.condor.timeExitMin, closeMin - 30))) reason = "time";
         } else if (credit) {
           // Condor-F and arm S (A4): the buy-back at the natural side against the credit taken.
           if (natural <= V2.creditTakeFrac * held.entryFill + 1e-9) reason = "take profit (buy-back at 50% of the credit)";
@@ -1479,17 +1534,36 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   const pending = [...plans.entries()].filter(([k, v]) => !resolved.has(k) && firstSeen.has(k) && Date.parse(v.at) >= shadowFrom);
   if (pending.length && Date.now() < deadline) {
     try {
+      // Round 4, item 6: closed daily bars say which days could hold the stop or TP1; 15-minute bars are read
+      // only for those days and today, one batch per day, instead of every 15-minute bar since the oldest plan.
       const fromMs = Math.min(...pending.map(([, v]) => Date.parse(v.at)));
       const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).contractualDelayMs;
-      const bars = await fetchBarsBatch([...new Set(pending.map(([, v]) => v.rec.underlying))], "15Min", new Date(fromMs - 15 * 60_000), new Date(now), "us_equity");
+      const dailyBy = await fetchBarsBatch([...new Set(pending.map(([, v]) => v.rec.underlying))], "1Day", new Date(fromMs - DAY_MS), new Date(now), "us_equity");
+      const dayBatch = new Map<string, Promise<Map<string, Bar[]>>>();
+      const intraday = (d: string, syms: string[]) => {
+        const k = `${d}|${syms.join(",")}`;
+        if (!dayBatch.has(k)) dayBatch.set(k, fetchBarsBatch(syms, "15Min", new Date(sessionCloseAt(d).getTime() - 8 * 3600_000), d === day ? new Date(now) : sessionCloseAt(d), "us_equity"));
+        return dayBatch.get(k)!;
+      };
+      const pendingSyms = [...new Set(pending.map(([, v]) => v.rec.underlying))].sort();
       for (const [, v] of pending) {
-        const signalMs = Date.parse(v.at);
-        const session = (bars.get(v.rec.underlying) ?? []).filter((b) => { const m = nyMinutes(Date.parse(b.t)); return m >= SESSION_OPEN_MIN && m < SESSION_CLOSE_MIN; });
-        // Bars that opened after the signal and were usable by now.
-        const usable = availableBars(session, { timeframe: "15Min", assetClass: "us_equity", delayMs, evaluatedAt: new Date(now) }).filter((b) => Date.parse(b.t) >= signalMs);
         const st = v.rec.setup;
-        const o = st ? stockROutcome(v.rec.direction ?? "bullish", st.entry, st.stop, st.tp1, usable) : null;
-        if (o) await log(randomUUID(), "xo2_stockr", { ...v.rec, stockR: { ...o, basis: "MODELED: entered at the plan's entry at signal time; stop or TP1, first usable 15-minute bar; both in one bar read as the stop" } }, null, o.hit);
+        if (!st) continue;
+        const long = (v.rec.direction ?? "bullish") === "bullish";
+        const signalMs = Date.parse(v.at);
+        const signalDay = nyDate(signalMs);
+        // The same test stockROutcome applies, on the day's whole range.
+        const touched = (b: Bar) => (st.stop != null && (long ? b.l <= st.stop : b.h >= st.stop)) || (st.tp1 != null && (long ? b.h >= st.tp1 : b.l <= st.tp1));
+        const days = (dailyBy.get(v.rec.underlying) ?? []).map((b) => ({ d: nyDate(Date.parse(b.t)), b })).filter((x) => x.d >= signalDay && x.d < day && touched(x.b)).map((x) => x.d);
+        if (signalDay <= day) days.push(day);
+        for (const d of [...new Set(days)]) {
+          const bars = (await intraday(d, pendingSyms)).get(v.rec.underlying) ?? [];
+          const session = bars.filter((b) => nyDate(Date.parse(b.t)) === d && nyMinutes(Date.parse(b.t)) >= SESSION_OPEN_MIN && nyMinutes(Date.parse(b.t)) < SESSION_CLOSE_MIN);
+          // Bars that opened after the signal and were usable by now.
+          const usable = availableBars(session, { timeframe: "15Min", assetClass: "us_equity", delayMs, evaluatedAt: new Date(now) }).filter((b) => Date.parse(b.t) >= signalMs);
+          const o = stockROutcome(v.rec.direction ?? "bullish", st.entry, st.stop, st.tp1, usable);
+          if (o) { await log(randomUUID(), "xo2_stockr", { ...v.rec, stockR: { ...o, basis: "MODELED: entered at the plan's entry at signal time; stop or TP1, first usable 15-minute bar; both in one bar read as the stop" } }, null, o.hit); break; }
+        }
       }
     } catch (err) {
       out.errors.push(`xo2 stock-R shadow: ${err instanceof Error ? err.message : String(err)}`);
