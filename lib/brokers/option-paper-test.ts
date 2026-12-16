@@ -3,8 +3,8 @@
  * (the one-week iron condor test), which was frozen but never traded.
  *
  * The rules are the owner's private pre-registration
- * (options-ic-test/EXP-OPT-v2-prereg-DRAFT.md in project files). Its hash
- * goes into `V2.preregSha256` only on the owner's word (FREEZE-v2.md); the
+ * (options-ic-test/EXP-OPT-v2.frozen-6626a091.md in project files). Its hash
+ * goes into `V2.preregSha256` only on the owner's word (FREEZE.md); the
  * runner does nothing while it is unset. A change to the rules is a new variant.
  *
  * What it does, one pass about every 30 minutes inside 9:30 AM-4:00 PM New York time:
@@ -25,7 +25,9 @@
  * - The iron condor stays a comparator on SPY, IWM, GLD and SLV weeklies,
  *   labelled DIFFERS (no setup, weekly term).
  * - A3 (arm C, and the rows that carry its items): no option-volume minimum,
- *   relative rule B, 26 weeks of entries (A3.3, A5), no contract overlap (A3.4).
+ *   relative rule B, 26 weeks of entries (A3.3, A5), no contract overlap (A3.4,
+ *   as amended by A6 and the owner's A3.4-R1: only a contract held outside the
+ *   test, or held on the other side, blocks; each block logs its kind and holder).
  * - A4: version F (rows A-F, B-F, C-F and condor-F: 30-45 day terms, out 7
  *   calendar days before expiry, the write-down logged, a debit vertical also
  *   closes at 50% of its max profit, dividend and earnings dates checked) and
@@ -100,8 +102,11 @@ export function armCap(arm: Arm, realised: number): number {
 export const V2 = {
   version: "v2",
   tag: "EXP-OPT v2",
-  /** The frozen pre-registration's sha256, written here only once the owner freezes it (FREEZE-v2.md). Null: nothing runs. Null: not frozen, so the runner does nothing. */
-  preregSha256: null as string | null,
+  /**
+   * The frozen pre-registration's sha256 (FREEZE.md): v2 frozen 2026-12-16 with A1-A6 and the owner's
+   * A3.4-R1 (EXP-OPT-v2.frozen-6626a091.md). Null: not frozen, so the runner does nothing.
+   */
+  preregSha256: "6626a091f796c9f6d0c13625656492bde3b7817a309f8b2af44c13c1312ac9bf" as string | null,
   /**
    * A3.3 and A5 (owner's card, 2026-12-16 "This is correct": 26 weeks of entries for every arm): entries
    * for 182 calendar days from the first session the runner logs (read from its own first row); positions
@@ -157,10 +162,15 @@ export const V2 = {
   /** A4.2: the short leg's implied volatility must exceed the stock's 20-day realized volatility. */
   rvDays: 20,
   /**
-   * A3.4 in contracts: "any" blocks a contract any position on the paper account holds (as written);
-   * "outside-or-opposite" blocks one held outside this test, or held by the test on the other side.
+   * Engineering choice (review round 3, B2): each pass reads setup, gate and entry history this many
+   * calendar days back, never all of it. A2's 5 sessions fit inside 9 calendar days across any holiday.
    */
-  overlap: "outside-or-opposite" as "any" | "outside-or-opposite",
+  readWindowDays: 14,
+  /**
+   * Engineering choice: a closed trade's 3:1 shadow and a setup's stock-R shadow are followed this many
+   * calendar days (the longest term is 45 days), and then left.
+   */
+  shadowWindowDays: 50,
   /** Debit re-send: once, at mid + $0.01, the same day. */
   resendStep: 0.01,
   /** Minutes an entry may rest before its one re-send. */
@@ -512,9 +522,11 @@ export function chooseStructure(args: {
     const natural = L.ask - S.bid;
     const naturalMinusMid = natural - midDebit;
     const relB = relativeRuleB(natural, L.bid - S.ask);
+    // A3.2: the ratio and the natural-vs-mid cost are logged on every vertical, in every arm, blocked ones too.
+    const ratioNote = `A3.2 ratio ${relB.ratio == null ? "n/a" : relB.ratio.toFixed(4)}, natural - mid $${naturalMinusMid.toFixed(3)}`;
     if (args.a3) {
-      if (!relB.ok) { fail(`${L.symbol}/${S.strike}: natural $${natural.toFixed(2)} vs combo bid $${(L.bid - S.ask).toFixed(2)} (A3.2 relative rule B: under 20%)`); continue; }
-    } else if (!(naturalMinusMid <= V2.spreadB + 1e-9)) { fail(`${L.symbol}/${S.strike}: natural - mid $${naturalMinusMid.toFixed(3)} (rule B: at most $0.01)`); continue; }
+      if (!relB.ok) { fail(`${L.symbol}/${S.strike}: natural $${natural.toFixed(2)} vs combo bid $${(L.bid - S.ask).toFixed(2)} (A3.2 relative rule B: under 20%; ${ratioNote})`); continue; }
+    } else if (!(naturalMinusMid <= V2.spreadB + 1e-9)) { fail(`${L.symbol}/${S.strike}: natural - mid $${naturalMinusMid.toFixed(3)} (rule B: at most $0.01; ${ratioNote})`); continue; }
     const atNatural = args.fillAt === "natural";
     const limit = atNatural ? r2(ceilTo(natural, 0.01)) : r2(floorTo(midDebit, 0.01));
     if (!(limit > 0) || !(limit < width)) { fail(`${L.symbol}/${S.strike}: debit $${limit.toFixed(2)} not between $0.01 and the width`); continue; }
@@ -773,12 +785,38 @@ export function condorWings(held: TradeRecord, exitLegFills: Record<string, numb
   return out;
 }
 
+/** OCC symbols carry C or P before the 8-digit strike. */
+export const isCall = (sym: string) => /C\d{8}$/.test(sym);
+/** The trade's expiry: its record's, or read from its first leg's OCC symbol. */
+export function expiryOf(rec: { expiry?: string; legs: Leg[] }): string | null {
+  if (rec.expiry) return rec.expiry;
+  const m = rec.legs[0] ? /(\d{2})(\d{2})(\d{2})[CP]\d{8}$/.exec(rec.legs[0].symbol) : null;
+  return m ? `20${m[1]}-${m[2]}-${m[3]}` : null;
+}
+/**
+ * Settlement at expiry from the stock's close: the structure's value (a debit's proceeds, a credit's cost
+ * to close, as `markValue` reads them) at intrinsic, and the shares exercise and assignment deliver
+ * (a long call or short put in the money +100, a short call or long put -100). In the money: a cent or more.
+ */
+export function expirySettlement(legs: Leg[], close: number, credit: boolean): { value: number; shares: number } {
+  let buys = 0;
+  let sells = 0;
+  let shares = 0;
+  for (const l of legs) {
+    const call = isCall(l.symbol);
+    const intr = Math.max(0, call ? close - l.strike : l.strike - close);
+    if (l.side === "buy") buys += intr; else sells += intr;
+    if (intr >= 0.01) shares += (call ? 100 : -100) * (l.side === "buy" ? 1 : -1);
+  }
+  return { value: r4(credit ? sells - buys : buys - sells), shares };
+}
+
 // ---------- Pre-trade (section 7) ----------
 export interface Book {
   /** Realised net P&L by arm. */
   realised: Record<ArmId, number>;
   /** Open trades (entries working, held, exiting). */
-  open: { arm: ArmId; kind: Kind; maxLoss: number; underlying: string; direction?: string; signal?: string; legs?: Leg[]; filled?: boolean }[];
+  open: { arm: ArmId; kind: Kind; maxLoss: number; underlying: string; direction?: string; signal?: string; legs?: Leg[]; filled?: boolean; positionId?: string }[];
   /** Closed trades, oldest first. */
   closed: { arm: ArmId; kind: Kind; pnl: number; maxLoss: number; day: string; seq?: number; signal?: string }[];
 }
@@ -885,6 +923,14 @@ export interface TradeRecord {
   relB?: number | null;
   /** C-F and S: max loss as a share of a $500 account (shadow, the guide's 1-5% band). */
   shareOf500?: number;
+  /** Stock from exercise or assignment, and the order that closed it. */
+  assignedStock?: { shares: number; brokerShares: number | null; closeOrderId: string | null; basis: string };
+  /** A3.4-R1 / A6: an overlap block's kind and holder ("plan", or the test's arms). */
+  overlapKind?: "outside" | "opposite";
+  overlapHolder?: string;
+  /** A3.4-R1 section 4: contracts this position shares, same side, with other arms of this test, and those arms' positions. */
+  sharedContracts?: string[];
+  sharedWith?: { arm: ArmId; positionId?: string }[];
 }
 
 interface EventRow { id: number; created_at: string; position_id: string; action: string; status: string; broker_order_id: string | null; note: string | null }
@@ -927,6 +973,79 @@ const PAGE = 1000;
 const FINAL = new Set(["filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended"]);
 const clientId = (...parts: string[]) => `xo2-${createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 20)}`;
 
+const TRADE_ACTIONS = ["xo2_entry", "xo2_cancel", "xo2_filled", "xo2_exit", "xo2_closed", "xo2_shadow", "xo2_wing", "xo2_skip", "xo2_error"];
+/** The part of a select builder that paging needs (kept structural so each select keeps its own row type). */
+type Pageable = { order: (col: string, o: { ascending: boolean }) => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }> } };
+/** Every page of a select (PAGE rows at a time), in id order. */
+async function pageAll<T>(build: () => Pageable): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await build().order("id", { ascending: true }).range(from, from + PAGE - 1);
+    if (error) throw new Error(`paper_mirror_events: ${error.message}`);
+    const page = (data ?? []) as T[];
+    out.push(...page);
+    if (page.length < PAGE) return out;
+  }
+}
+
+export interface V2State {
+  /** Trades still to manage (working, held, exiting; a closed one inside the shadow window), every row in id order. */
+  active: Map<string, EventRow[]>;
+  /** One xo2_closed row per finished trade (the model books' realised P&L and the G10 checks). */
+  closedRows: EventRow[];
+  /** xo2_entry rows inside the read window (A2's one entry per plan, arm and structure; the condor's day). */
+  recentEntries: EventRow[];
+  /** xo2_setup and xo2_stockr rows: inside the read window, the "first" rows and stock-R rows inside the shadow window, and every one for today's scan symbols. */
+  setupRows: EventRow[];
+  /** Today's xo2_gate rows (the surge gate's consecutive passes). */
+  gatesToday: EventRow[];
+  /** When the runner logged its first setup (A3.3's horizon), or null. */
+  firstSetupAt: string | null;
+}
+
+/**
+ * The pass's reads (review round 3, B2): bounded by trades and by the read windows, never by every row
+ * ever logged. Gate, block, wing and shadow rows older than today are never read with their notes.
+ */
+export async function loadState(supabase: SupabaseClient, now: number, scanSymbols: readonly string[]): Promise<V2State> {
+  const pm = () => supabase.from("paper_mirror_events");
+  const COLS = "id, created_at, position_id, action, status, broker_order_id, note";
+  const windowFrom = new Date(now - V2.readWindowDays * DAY_MS).toISOString();
+  const shadowFrom = new Date(now - V2.shadowWindowDays * DAY_MS).toISOString();
+  const todayFrom = new Date(now - 24 * 3600_000).toISOString();
+  type Light = { id: number; created_at: string; position_id: string; action: string };
+  const [light, closedRows, recentEntries, inWindow, firstsAndShadows, gatesToday, firstSetup] = await Promise.all([
+    pageAll<Light>(() => pm().select("id, created_at, position_id, action").eq("mode", "paper").in("action", TRADE_ACTIONS)),
+    pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").eq("action", "xo2_closed")),
+    pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").eq("action", "xo2_entry").gte("created_at", windowFrom)),
+    pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").in("action", ["xo2_setup", "xo2_stockr"]).gte("created_at", windowFrom)),
+    pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").in("action", ["xo2_setup", "xo2_stockr"]).in("status", ["first", "stop", "tp1"]).gte("created_at", shadowFrom)),
+    pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").eq("action", "xo2_gate").gte("created_at", todayFrom)),
+    pm().select("id, created_at").eq("mode", "paper").eq("action", "xo2_setup").order("id", { ascending: true }).limit(1)
+      .then(({ data, error }) => { if (error) throw new Error(`paper_mirror_events: ${error.message}`); return (data ?? []) as { created_at: string }[]; }),
+  ]);
+  const bySymbol: EventRow[] = [];
+  const syms = [...new Set(scanSymbols)];
+  for (let i = 0; i < syms.length; i += 100) {
+    bySymbol.push(...(await pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").in("action", ["xo2_setup", "xo2_stockr"]).in("symbol", syms.slice(i, i + 100)))));
+  }
+  const lastOf = new Map<string, Light>();
+  for (const r of light) lastOf.set(r.position_id, r);
+  const wanted = [...lastOf.values()]
+    .filter((r) => OPEN_ACTIONS.has(r.action) || (r.action === "xo2_closed" && r.created_at >= shadowFrom))
+    .map((r) => r.position_id);
+  const activeRows: EventRow[] = [];
+  for (let i = 0; i < wanted.length; i += 100) {
+    activeRows.push(...(await pageAll<EventRow>(() => pm().select(COLS).eq("mode", "paper").in("position_id", wanted.slice(i, i + 100)))));
+  }
+  activeRows.sort((a, b) => a.id - b.id);
+  const active = new Map<string, EventRow[]>();
+  for (const r of activeRows) if (TRADE_ACTIONS.includes(r.action)) active.set(r.position_id, [...(active.get(r.position_id) ?? []), r]);
+  const seen = new Set<number>();
+  const setupRows = [...inWindow, ...firstsAndShadows, ...bySymbol].filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true))).sort((a, b) => a.id - b.id);
+  return { active, closedRows, recentEntries, setupRows, gatesToday, firstSetupAt: firstSetup[0]?.created_at ?? null };
+}
+
 /** Usable regular-session 15-minute bars (the feed's delay applied) and the closed daily bars, for one symbol. */
 async function readBars(symbol: string, now: number, fromMs: number, dailyDays = 40): Promise<{ bars15: Bar[]; daily: Bar[] }> {
   const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).contractualDelayMs;
@@ -951,22 +1070,28 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   const day = nyDate(now);
   const minutes = nyMinutes(now);
 
-  const rows: EventRow[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase
-      .from("paper_mirror_events")
-      .select("id, created_at, position_id, action, status, broker_order_id, note")
-      .eq("mode", "paper")
-      .in("action", XO2_ACTIONS as unknown as string[])
-      .order("id", { ascending: true })
-      .range(from, from + PAGE - 1);
-    if (error) throw new Error(`paper_mirror_events: ${error.message}`);
-    const page = (data ?? []) as EventRow[];
-    rows.push(...page);
-    if (page.length < PAGE) break;
-  }
-  const trades = new Map<string, EventRow[]>();
-  for (const r of rows) trades.set(r.position_id, [...(trades.get(r.position_id) ?? []), r]);
+  const closeMin = nyMinutes(sessionCloseAt(day).getTime());
+  // Today's scan, read first: its symbols pick which older setup rows the pass needs (B2).
+  const { data: scanRows, error: scanErr } = await supabase
+    .from("daily_scans")
+    .select("id, scan_date, symbol, direction, score, output_state, entry, stop_loss, take_profit_1, master_profit, detail, created_at")
+    .eq("scan_date", day);
+  if (scanErr) out.errors.push(`daily_scans: ${scanErr.message}`);
+  const num = (x: unknown) => (x == null || !Number.isFinite(Number(x)) ? null : Number(x));
+  // The same filter the dashboard's list applies: complete levels, not retired or already through the stop.
+  const live = (r: Record<string, unknown>) => isComplete(r as never) && !isInvalidated(r as never);
+  const todays = ((scanRows ?? []) as Record<string, unknown>[]).map((r) => {
+    const symbol = String(r.symbol).toUpperCase();
+    const direction: "bullish" | "bearish" = r.direction === "bearish" ? "bearish" : "bullish";
+    const entry = num(r.entry);
+    const stop = num(r.stop_loss);
+    return {
+      key: planKey(symbol, direction, entry, stop), id: String(r.id), symbol, direction, score: Number(r.score), entry, stop, tp1: num(r.take_profit_1), mtp: num(r.master_profit), scanDate: String(r.scan_date),
+      verdict: String(r.output_state), scoreSummary: (r.detail as { scoreSummary?: unknown } | null)?.scoreSummary ?? null, tradable: live(r), scanCreatedAt: r.created_at == null ? null : String(r.created_at),
+    };
+  });
+  const st = await loadState(supabase, now, todays.map((t) => t.symbol));
+  const trades = st.active;
 
   const log = async (positionId: string, action: string, rec: TradeRecord, o: AlpacaOrder | null, status?: string, extra: Record<string, unknown> = {}) => {
     const { error: e } = await supabase.from("paper_mirror_events").insert({
@@ -1048,6 +1173,43 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     return crossed ? `stop (setup stop ${reading.stopReason} ${r2(reading.stop)} crossed)` : null;
   };
 
+  /**
+   * This test's own signed holding in each contract (+1 a long leg, -1 a short leg) as a range: an entry
+   * still working, or an exit still out, may have filled since its last row, so it counts either way.
+   * Used by the overlap check (A3.4-R1) and the assignment check, never to net one arm against another.
+   */
+  type Holder = { arm: ArmId; side: "buy" | "sell"; positionId: string };
+  const own = new Map<string, { lo: number; hi: number; holders: Holder[] }>();
+  const addOwn = (l: Leg, arm: ArmId, positionId: string, certain: boolean) => {
+    const b = own.get(l.symbol) ?? { lo: 0, hi: 0, holders: [] };
+    const q = l.side === "buy" ? 1 : -1;
+    if (certain) { b.lo += q; b.hi += q; } else { b.lo += Math.min(q, 0); b.hi += Math.max(q, 0); }
+    b.holders.push({ arm, side: l.side, positionId });
+    own.set(l.symbol, b);
+  };
+  for (const [positionId, list] of trades) {
+    if (list[0].action !== "xo2_entry") continue;
+    const first = parseRecord(list[0].note);
+    if (!first) continue;
+    const last = list[list.length - 1];
+    const lastRec = parseRecord(last.note) ?? first;
+    const leftToExpire = last.action === "xo2_closed" && /left to expire/.test(String(lastRec.exitReason ?? "")) && (expiryOf(first) ?? "") >= day;
+    const certain = last.action === "xo2_filled" ? true : ["xo2_entry", "xo2_cancel", "xo2_exit"].includes(last.action) || leftToExpire ? false : null;
+    if (certain == null) continue;
+    for (const l of first.legs) addOwn(l, first.arm, positionId, certain);
+  }
+  /** True for one more short in `sym` than the broker still holds against what this test can hold (an assignment). */
+  const assignedUsed = new Map<string, number>();
+  const takeAssignment = (pos: Map<string, number>, sym: string) => {
+    const b = own.get(sym);
+    if (!b) return false;
+    const excess = Math.round((pos.get(sym) ?? 0) - b.hi);
+    const used = assignedUsed.get(sym) ?? 0;
+    if (excess - used < 1) return false;
+    assignedUsed.set(sym, used + 1);
+    return true;
+  };
+
   // 1. Manage every trade already started (entries, holdings, exits, 3:1 shadows).
   for (const [positionId, list] of trades) {
     if (list[0].action !== "xo2_entry") continue;
@@ -1108,7 +1270,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         const tick = first.tick ?? 0.01;
         const openNat = markValue(credit, first.legs, q, "openNatural");
         const limit = entryMid == null ? null
-          : first.fillAt === "natural" ? (openNat == null || !(openNat > 0) ? null : r2(ceilTo(openNat, first.legs.length === 1 ? tick : 0.01)))
+          // At natural: a debit pays the ask side rounded up; a credit takes the combo bid rounded down (review round 3, item 3).
+          : first.fillAt === "natural" ? (openNat == null || !(openNat > 0) ? null : r2(credit ? floorTo(openNat, 0.01) : ceilTo(openNat, first.legs.length === 1 ? tick : 0.01)))
           : r2(credit ? floorTo(entryMid - V2.condor.retryStep, 0.01) : floorTo(entryMid + V2.resendStep, tick));
         const fees = first.fees ?? 0;
         const maxLoss = limit == null ? null : r2((credit ? (first.width ?? 0) - limit : limit) * 100 + fees);
@@ -1131,14 +1294,15 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
       const held = filledRow ? parseRecord(filledRow.note) : null;
       if (!held || held.entryFill == null || held.maxLoss == null) continue;
       const fees = held.fees ?? 0;
-      const settle = async (fill: number, o: AlpacaOrder | null, reason: string, exitMid: number | null, exitNatural: number | null, exitMids: Record<string, number> | null) => {
+      const settle = async (fill: number, o: AlpacaOrder | null, reason: string, exitMid: number | null, exitNatural: number | null, exitMids: Record<string, number> | null, status?: string, extra: Partial<TradeRecord> = {}) => {
         const pnl = netPnl(held.kind, held.entryFill!, fill, fees);
         const exitSlippage = exitMid == null ? undefined : r2((credit ? fill - exitMid : exitMid - fill) * 100);
         const pnlNatural = held.entryNatural != null && exitNatural != null ? netPnl(held.kind, held.entryNatural, exitNatural, fees) : undefined;
         const exitLegFills = o && held.legs.length > 1 ? (await legFillsOf(o, (id) => getOrder(creds, id, { nested: true }))) ?? undefined : undefined;
-        const closed: TradeRecord = { ...held, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined, capitalHeld: credit ? held.maxLoss : undefined };
-        await log(positionId, "xo2_closed", closed, o, o?.status ?? "expired_worthless", o ? { fill_price: fill, filled_qty: Number(o.filled_qty), filled_at: o.filled_at ?? null } : {});
-        if (credit) {
+        const closed: TradeRecord = { ...held, ...extra, exitReason: reason, exitMid: exitMid ?? undefined, exitFill: fill, exitSlippage, exitNatural: exitNatural ?? undefined, exitLegFills, pnl, pnlNatural, pnlR: held.maxLoss! > 0 ? r4(pnl / held.maxLoss!) : undefined, capitalHeld: credit ? held.maxLoss : undefined };
+        await log(positionId, "xo2_closed", closed, o, status ?? o?.status ?? "expired_worthless", o ? { fill_price: fill, filled_qty: Number(o.filled_qty), filled_at: o.filled_at ?? null } : {});
+        // The wing shadow is the baseline condor's (spec section 3); an S credit spread or condor-F has none.
+        if (held.kind === "condor") {
           const wings = condorWings(held, exitLegFills ?? null, exitMids);
           const sum = wings.reduce((a, w) => (w.pnl == null || a == null ? null : a + w.pnl), 0 as number | null);
           // Identity check: the wings' P&L adds up to the condor's (the fees split two legs each).
@@ -1158,22 +1322,59 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         }
       }
 
-      // A4.2: a short leg assigned anyway is closed at the next pass and logged "assigned". Read as the
-      // short leg's contract no longer held at the broker (credit structures only; an engineering read).
+      // Past expiry (review round 3, B1): the contracts are gone, so the trade is settled at intrinsic value
+      // from the stock's close on expiry day, and stock the broker shows from exercise or assignment is closed.
+      const expiry = expiryOf(held);
+      if (expiry && day > expiry) {
+        const bars = await fetchBars(held.underlying, "1Day", new Date(Date.parse(`${expiry}T00:00:00Z`)), new Date(Date.parse(`${expiry}T00:00:00Z`) + 2 * DAY_MS), "us_equity");
+        const close = bars.find((b) => nyDate(Date.parse(b.t)) === expiry)?.c;
+        if (close == null || !Number.isFinite(close)) { out.errors.push(`xo2 ${positionId}: expired ${expiry}, no close for ${held.underlying} on that day yet`); continue; }
+        const x = expirySettlement(held.legs, close, credit);
+        const pos = x.shares !== 0 ? await brokerPositions() : null;
+        const shown = pos?.get(held.underlying) ?? 0;
+        let stock: TradeRecord["assignedStock"];
+        if (x.shares !== 0) {
+          const matches = Math.sign(shown) === Math.sign(x.shares) && Math.abs(shown) >= Math.abs(x.shares) - 1e-9;
+          const sent = matches
+            ? await placeOrder(creds, { symbol: held.underlying, qty: Math.abs(x.shares), side: x.shares > 0 ? "sell" : "buy", type: "market", clientOrderId: clientId(positionId, "exp-stock") })
+              .then((o) => (o as AlpacaOrder).id ?? null, (err: unknown) => { out.errors.push(`xo2 ${positionId}: stock from expiry not closed: ${err instanceof Error ? err.message : String(err)}`); return null; })
+            : null;
+          stock = { shares: x.shares, brokerShares: pos == null ? null : shown, closeOrderId: sent, basis: matches ? "closed at market at the next pass; its difference from the expiry close is not in pnl" : "the broker does not show these shares; nothing sent" };
+        }
+        await settle(x.value, null, `expired ${expiry}: settled at intrinsic from the ${held.underlying} close $${close} (MODELED)`, null, null, null, x.shares !== 0 ? "assigned" : "expired", { assignedStock: stock });
+        continue;
+      }
+
+      // A4.2: a short leg assigned anyway is closed at the next pass and logged "assigned" (review round 3,
+      // item 1): the broker holds fewer shorts in the contract than this test can hold, and shows the stock
+      // the assignment delivers. P&L is MODELED from the stock's price and the other legs' quotes now.
       if (credit && last.action === "xo2_filled") {
         const pos = await brokerPositions();
-        if (pos && held.legs.some((l) => l.side === "sell" && !(pos.get(l.symbol) ?? 0))) {
-          const longs = held.legs.filter((l) => l.side === "buy" && (pos.get(l.symbol) ?? 0) > 0);
-          const lq = longs.length ? await quotesFor(longs.map((l) => l.symbol)) : new Map<string, Quote>();
-          const sold: string[] = [];
-          for (const l of longs) {
+        const assignedLeg = pos ? held.legs.find((l) => l.side === "sell" && takeAssignment(pos, l.symbol)) : undefined;
+        const shares = assignedLeg ? (isCall(assignedLeg.symbol) ? -100 : 100) : 0;
+        const shown = pos?.get(held.underlying) ?? 0;
+        if (assignedLeg && !(Math.sign(shown) === Math.sign(shares) && Math.abs(shown) >= 100 - 1e-9)) {
+          out.errors.push(`xo2 ${positionId}: fewer ${assignedLeg.symbol} shorts at the broker than this test holds, but no stock from an assignment; not booked`);
+        } else if (assignedLeg) {
+          const others = held.legs.filter((l) => l.symbol !== assignedLeg.symbol);
+          const lq = others.length ? await quotesFor(others.map((l) => l.symbol)) : new Map<string, Quote>();
+          const spot = await fetchLatestPrice(held.underlying, "us_equity");
+          const sent: string[] = [];
+          for (const l of others) {
             const x = lq.get(l.symbol);
-            const px = x && x.bid > 0 ? r2(x.bid) : 0.01;
-            await placeOrder(creds, { symbol: l.symbol, qty: 1, side: "sell", type: "limit", limitPrice: px, clientOrderId: clientId(positionId, "asg", l.symbol) })
-              .then(() => sold.push(`${l.symbol} at $${px}`))
-              .catch((err: unknown) => out.errors.push(`xo2 ${positionId} assigned, ${l.symbol} not sold: ${err instanceof Error ? err.message : String(err)}`));
+            const px = l.side === "buy" ? (x && x.bid > 0 ? r2(x.bid) : 0.01) : x && x.ask > 0 ? r2(x.ask) : null;
+            if (px == null) { out.errors.push(`xo2 ${positionId} assigned, ${l.symbol}: no ask to buy it back`); continue; }
+            await placeOrder(creds, { symbol: l.symbol, qty: 1, side: l.side === "buy" ? "sell" : "buy", type: "limit", limitPrice: px, clientOrderId: clientId(positionId, "asg", l.symbol) })
+              .then(() => sent.push(`${l.side === "buy" ? "sell" : "buy"} ${l.symbol} at $${px}`))
+              .catch((err: unknown) => out.errors.push(`xo2 ${positionId} assigned, ${l.symbol} not closed: ${err instanceof Error ? err.message : String(err)}`));
           }
-          await log(positionId, "xo2_closed", { ...held, exitReason: "assigned", reason: `short leg gone at the broker; long legs sent to sell: ${sold.join(", ") || "none"}; P&L NOT MEASURED` }, null, "assigned");
+          const stockOrder = await placeOrder(creds, { symbol: held.underlying, qty: 100, side: shares > 0 ? "sell" : "buy", type: "market", clientOrderId: clientId(positionId, "asg-stock") })
+            .then((o) => (o as AlpacaOrder).id ?? null, (err: unknown) => { out.errors.push(`xo2 ${positionId} assigned stock not closed: ${err instanceof Error ? err.message : String(err)}`); return null; });
+          const assignedCost = Math.max(0, isCall(assignedLeg.symbol) ? spot - assignedLeg.strike : assignedLeg.strike - spot);
+          const rest = others.reduce((a, l) => { const x = lq.get(l.symbol); return a + (l.side === "sell" ? (x?.ask ?? NaN) : -(x?.bid ?? 0)); }, 0);
+          const cost = assignedCost + rest;
+          if (!Number.isFinite(cost)) { out.errors.push(`xo2 ${positionId}: assigned, but a leg has no quote to value it`); continue; }
+          await settle(r4(cost), null, `assigned (${assignedLeg.symbol}); stock at $${spot}; other legs sent: ${sent.join(", ") || "none"} (MODELED)`, null, null, null, "assigned", { assignedStock: { shares, brokerShares: shown, closeOrderId: stockOrder, basis: "early assignment: the stock is closed at market; P&L uses the stock's price and the other legs' quotes at this pass" } });
           continue;
         }
       }
@@ -1189,7 +1390,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           // The baseline condor: half the credit net, or the week's expiry day at 3:00 PM ET.
           const exp = held.expiry ?? "9999";
           if (netPnl("condor", held.entryFill, natural, fees) >= V2.condor.targetFracOfCredit * held.entryFill * 100 - 1e-9) reason = "target (half the credit, net)";
-          else if (day > exp || (day === exp && minutes >= V2.condor.timeExitMin)) reason = "time";
+          // Out at 3:00 PM ET, or 15 minutes before an early close (Dec 24 closes at 1:00 PM).
+          else if (day > exp || (day === exp && minutes >= Math.min(V2.condor.timeExitMin, closeMin - 15))) reason = "time";
         } else if (credit) {
           // Condor-F and arm S (A4): the buy-back at the natural side against the credit taken.
           if (natural <= V2.creditTakeFrac * held.entryFill + 1e-9) reason = "take profit (buy-back at 50% of the credit)";
@@ -1237,34 +1439,19 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   // stop). Its first appearance is logged once ("first"); the same plan on a later scan day is logged
   // once that day as "repeat", or "dropped" when that scan puts it below Watch. Every band is logged.
   // The stock-R shadow resolves each first appearance on usable bars.
-  const { data: scanRows, error: scanErr } = await supabase
-    .from("daily_scans")
-    .select("id, scan_date, symbol, direction, score, output_state, entry, stop_loss, take_profit_1, master_profit, detail, created_at")
-    .eq("scan_date", day);
-  if (scanErr) out.errors.push(`daily_scans: ${scanErr.message}`);
-  const num = (x: unknown) => (x == null || !Number.isFinite(Number(x)) ? null : Number(x));
-  // The same filter the dashboard's list applies: complete levels, not retired or already through the stop.
-  const live = (r: Record<string, unknown>) => isComplete(r as never) && !isInvalidated(r as never);
-  const todays = ((scanRows ?? []) as Record<string, unknown>[]).map((r) => {
-    const symbol = String(r.symbol).toUpperCase();
-    const direction: "bullish" | "bearish" = r.direction === "bearish" ? "bearish" : "bullish";
-    const entry = num(r.entry);
-    const stop = num(r.stop_loss);
-    return {
-      key: planKey(symbol, direction, entry, stop), id: String(r.id), symbol, direction, score: Number(r.score), entry, stop, tp1: num(r.take_profit_1), mtp: num(r.master_profit), scanDate: String(r.scan_date),
-      verdict: String(r.output_state), scoreSummary: (r.detail as { scoreSummary?: unknown } | null)?.scoreSummary ?? null, tradable: live(r), scanCreatedAt: r.created_at == null ? null : String(r.created_at),
-    };
-  });
   type Logged = { rec: TradeRecord; at: string; days: Set<string>; dropped: boolean };
   const plans = new Map<string, Logged>();
   const resolved = new Set<string>();
-  for (const list of trades.values()) {
-    const first = list[0];
+  // A plan whose "first" row is not among the rows read was first seen before the read window, so its
+  // 5 sessions are over (A2: repeats never extend them); it is kept only so that it is not logged "first" again.
+  const firstSeen = new Set<string>();
+  for (const first of st.setupRows) {
     const rec = parseRecord(first.note);
     if (!rec?.setupKey) continue;
     if (first.action === "xo2_setup") {
       const day0 = nyDate(Date.parse(first.created_at));
       const known = plans.get(rec.setupKey);
+      if (first.status === "first") firstSeen.add(rec.setupKey);
       if (first.status === "first" || !known) plans.set(rec.setupKey, { rec: known && first.status !== "first" ? known.rec : rec, at: known && first.status !== "first" ? known.at : first.created_at, days: new Set([...(known?.days ?? []), day0]), dropped: (known?.dropped ?? false) || first.status === "dropped" });
       else { known.days.add(day0); if (first.status === "dropped") known.dropped = true; }
     }
@@ -1282,13 +1469,14 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     };
     try {
       await log(randomUUID(), "xo2_setup", rec, null, status);
-      if (!known) plans.set(key, { rec, at: new Date(now).toISOString(), days: new Set([day]), dropped: false });
+      if (!known) { plans.set(key, { rec, at: new Date(now).toISOString(), days: new Set([day]), dropped: false }); firstSeen.add(key); }
       else { known.days.add(day); if (status === "dropped") known.dropped = true; }
     } catch (err) {
       out.errors.push(`xo2 setup log ${t.symbol}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  const pending = [...plans.entries()].filter(([k]) => !resolved.has(k));
+  const shadowFrom = now - V2.shadowWindowDays * DAY_MS;
+  const pending = [...plans.entries()].filter(([k, v]) => !resolved.has(k) && firstSeen.has(k) && Date.parse(v.at) >= shadowFrom);
   if (pending.length && Date.now() < deadline) {
     try {
       const fromMs = Math.min(...pending.map(([, v]) => Date.parse(v.at)));
@@ -1309,10 +1497,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   }
 
   // 2. New entries.
-  const closeMin = nyMinutes(sessionCloseAt(day).getTime());
   // A3.3 / A5: 26 weeks of entries from the first session the runner logged (today when it has logged none).
-  const firstLogged = rows.find((r) => r.action === "xo2_setup");
-  const horizonStart = firstLogged ? nyDate(Date.parse(firstLogged.created_at)) : day;
+  const horizonStart = st.firstSetupAt ? nyDate(Date.parse(st.firstSetupAt)) : day;
   if (!inHorizon(horizonStart, day)) return { ...out, notes: [...out.notes, `past the ${V2.horizonDays}-day entry horizon from ${horizonStart}: exits only`] };
   if (minutes < V2.entryFromMin || minutes >= Math.min(V2.entryUntilMin, closeMin - V2.noEntryBeforeCloseMin)) return out;
 
@@ -1320,29 +1506,32 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   const attempted = new Set<string>();
   const gatePrev = new Map<string, { at: number; beyond: boolean }>();
   const condorToday = new Set<string>();
+  for (const g of st.gatesToday) {
+    const first = parseRecord(g.note);
+    if (!first?.setupKey || nyDate(Date.parse(g.created_at)) !== day) continue;
+    const at = Date.parse(g.created_at);
+    const prev = gatePrev.get(first.setupKey);
+    if (!prev || at > prev.at) gatePrev.set(first.setupKey, { at, beyond: Boolean(first.surge?.beyond) });
+  }
+  for (const e of st.recentEntries) {
+    const first = parseRecord(e.note);
+    if (!first) continue;
+    if (first.setupKey) attempted.add(`${first.setupKey}|${first.arm}|${first.kind}`);
+    if (first.kind === "condor" && nyDate(Date.parse(e.created_at)) === day) condorToday.add(`${first.underlying}|${first.arm}`);
+  }
   for (const list of trades.values()) {
     const first = parseRecord(list[0].note);
-    if (!first) continue;
+    if (!first || list[0].action !== "xo2_entry") continue;
     const last = list[list.length - 1];
-    if (list[0].action === "xo2_gate") {
-      if (nyDate(Date.parse(list[0].created_at)) === day && first.setupKey) {
-        const at = Date.parse(list[0].created_at);
-        const prev = gatePrev.get(first.setupKey);
-        if (!prev || at > prev.at) gatePrev.set(first.setupKey, { at, beyond: Boolean(first.surge?.beyond) });
-      }
-      continue;
-    }
-    if (list[0].action !== "xo2_entry") continue;
     if (first.setupKey) attempted.add(`${first.setupKey}|${first.arm}|${first.kind}`);
-    if (first.kind === "condor" && nyDate(Date.parse(list[0].created_at)) === day) condorToday.add(`${first.underlying}|${first.arm}`);
     const lastRec = parseRecord(last.note) ?? first;
-    if (OPEN_ACTIONS.has(last.action)) book.open.push({ arm: first.arm, kind: first.kind, maxLoss: lastRec.maxLoss ?? first.maxLoss ?? 0, underlying: first.underlying, direction: first.direction, signal: first.signal, legs: first.legs, filled: list.some((r) => r.action === "xo2_filled") });
-    const closedRow = list.find((r) => r.action === "xo2_closed");
-    const closedRec = closedRow ? parseRecord(closedRow.note) : null;
-    if (closedRec?.pnl != null) {
-      book.realised[first.arm] += closedRec.pnl;
-      book.closed.push({ arm: first.arm, kind: first.kind, pnl: closedRec.pnl, maxLoss: closedRec.maxLoss ?? 0, day: nyDate(Date.parse(closedRow!.created_at)), seq: closedRow!.id, signal: first.signal });
-    }
+    if (OPEN_ACTIONS.has(last.action)) book.open.push({ arm: first.arm, kind: first.kind, maxLoss: lastRec.maxLoss ?? first.maxLoss ?? 0, underlying: first.underlying, direction: first.direction, signal: first.signal, legs: first.legs, filled: list.some((r) => r.action === "xo2_filled"), positionId: list[0].position_id });
+  }
+  for (const c of st.closedRows) {
+    const closedRec = parseRecord(c.note);
+    if (closedRec?.pnl == null) continue;
+    book.realised[closedRec.arm] += closedRec.pnl;
+    book.closed.push({ arm: closedRec.arm, kind: closedRec.kind, pnl: closedRec.pnl, maxLoss: closedRec.maxLoss ?? 0, day: nyDate(Date.parse(c.created_at)), seq: c.id, signal: closedRec.signal });
   }
   book.closed.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
 
@@ -1358,12 +1547,11 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     }
     const limit = rec.limit!;
     await sendLogged(positionId, "xo2_entry", { ...rec, attempt: 1 }, clientId(rec.setupKey ?? `${rec.underlying}|${day}`, rec.arm, rec.kind, "e1"), true, rec.kind === "condor" || rec.kind === "credit" ? -limit : limit);
+    for (const l of rec.legs) addOwn(l, rec.arm, positionId, false);
     book.open.push({ arm: rec.arm, kind: rec.kind, maxLoss: rec.maxLoss ?? 0, underlying: rec.underlying, direction: rec.direction, signal: rec.signal, legs: rec.legs, filled: false });
     return true;
   };
 
-  /** OCC symbols carry C or P before the 8-digit strike. */
-  const isCall = (sym: string) => /C\d{8}$/.test(sym);
   /** Announced ex-dividend dates from today to 50 days out, read once per symbol a pass (null: unreadable). */
   const exMemo = new Map<string, Promise<string[] | null>>();
   const exDates = (sym: string) => {
@@ -1387,27 +1575,26 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     return { dates, block: callAtRisk && inside != null && inside.length > 0 ? `ex-dividend ${inside.join(", ")} inside the hold to ${timeExitDay}` : null };
   };
   /**
-   * A3.4 in contracts (rows that carry A3): with "any", a contract any position on the paper account holds,
-   * or any open entry of this test holds, is blocked; with "outside-or-opposite", one held outside this test
-   * (the broker's quantity less this test's filled legs) or held by this test on the other side. Nothing is
-   * substituted for a blocked contract.
+   * A3.4 in contracts, as the owner's A3.4-R1 (C, C-F) and A6 (S) have it: a contract is blocked as "overlap"
+   * only when (a) it is held outside this test (the broker's quantity outside the range this test can hold:
+   * the app's own options plan), or (b) this test holds it on the other side, in any arm. Arms on the same
+   * side never block each other; the shared contracts and the other arms' positions are returned so the
+   * entry can be tagged for paired analysis (A3.4-R1 section 4). Nothing is substituted for a blocked contract.
    */
-  const overlapBlock = async (legs: Leg[]): Promise<string | null> => {
+  const overlapCheck = async (legs: Leg[]): Promise<{ block: { reason: string; kind: "outside" | "opposite"; holder: string } | null; shared: string[]; sharedWith: Holder[] }> => {
     const pos = await brokerPositions();
-    if (pos == null) return "overlap check: broker positions unreadable";
-    const own = book.open.flatMap((o) => (o.legs ?? []).map((l) => ({ ...l, filled: Boolean(o.filled) })));
+    if (pos == null) return { block: { reason: "overlap check: broker positions unreadable", kind: "outside", holder: "unknown" }, shared: [], sharedWith: [] };
+    const shared: string[] = [];
+    const sharedWith: Holder[] = [];
     for (const l of legs) {
       const brokerQty = pos.get(l.symbol) ?? 0;
-      const mine = own.filter((x) => x.symbol === l.symbol);
-      if (V2.overlap === "any") {
-        if (brokerQty !== 0 || mine.length) return `${l.symbol} already held on the paper account (A3.4)`;
-        continue;
-      }
-      const ownFilled = mine.filter((x) => x.filled).reduce((a, x) => a + (x.side === "buy" ? 1 : -1), 0);
-      if (Math.abs(brokerQty - ownFilled) > 1e-9) return `${l.symbol} held outside this test (A3.4)`;
-      if (mine.some((x) => x.side !== l.side)) return `${l.symbol} held on the other side by this test (A3.4)`;
+      const b = own.get(l.symbol) ?? { lo: 0, hi: 0, holders: [] };
+      if (brokerQty < b.lo - 1e-9 || brokerQty > b.hi + 1e-9) return { block: { reason: `${l.symbol} held outside this test (A3.4-R1 2a)`, kind: "outside", holder: "plan" }, shared: [], sharedWith: [] };
+      const opp = b.holders.filter((h) => h.side !== l.side);
+      if (opp.length) return { block: { reason: `${l.symbol} held on the other side by this test (A3.4-R1 2b)`, kind: "opposite", holder: [...new Set(opp.map((h) => h.arm))].join(",") }, shared: [], sharedWith: [] };
+      if (b.holders.length) { shared.push(l.symbol); sharedWith.push(...b.holders); }
     }
-    return null;
+    return { block: null, shared, sharedWith };
   };
   /** The write-down (A4 / guide section 21): logged before the order, never a gate. */
   const writeDownFor = (p: Pick, type: "call" | "put", spot: number, tp1: number | null, quotes: Map<string, Quote>, credit: boolean) => {
@@ -1440,7 +1627,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     newest.set(nd, Math.max(newest.get(nd) ?? 0, Date.parse(v.at)));
   }
   const setups = [...plans.entries()]
-    .filter(([, v]) => V2.tradedVerdicts.includes(v.rec.signal ?? "") && v.rec.setupLog?.invalidatedOrIncomplete !== true)
+    .filter(([k, v]) => firstSeen.has(k) && V2.tradedVerdicts.includes(v.rec.signal ?? "") && v.rec.setupLog?.invalidatedOrIncomplete !== true)
     .map(([key, v]) => ({ key, v }));
   out.notes.push(`${todays.length} scan rows on ${day}; ${setups.length} Execute or Watch plans logged`);
   for (const { key: setupKey, v } of setups) {
@@ -1485,9 +1672,14 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
       for (const armDef of V2.arms) {
         // The preferred structure first; once one is bought, the other is logged as not taken.
         let bought: string | null = null;
+        let overlapEnded = false;
         const pref = V2.preference[armDef.id];
         for (const kind of pref.order) {
           const tag = `${setupKey}|${armDef.id}|${kind}`;
+          if (overlapEnded) {
+            await log(randomUUID(), "xo2_block", { ...base, kind, arm: armDef.id, spot, surge, version: armDef.version, label: armDef.label, reason: `not tried: an overlap block ended arm ${armDef.id}'s structures for this setup on this pass (A6.1)` }, null, "blocked");
+            continue;
+          }
           if (attempted.has(tag)) { if (pref.exclusive) bought ??= kind; continue; }
           const rec: TradeRecord = { ...base, kind, arm: armDef.id, spot, surge, version: armDef.version, label: armDef.label };
           if (book.open.some((o) => o.arm === armDef.id && o.underlying === s.symbol)) {
@@ -1531,10 +1723,16 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
             continue;
           }
           if (armDef.a3) {
-            const ov = await overlapBlock(p.legs);
-            if (ov) {
-              await log(randomUUID(), "xo2_block", { ...full, reason: ov }, null, "overlap");
+            const ov = await overlapCheck(p.legs);
+            if (ov.block) {
+              await log(randomUUID(), "xo2_block", { ...full, reason: ov.block.reason, overlapKind: ov.block.kind, overlapHolder: ov.block.holder }, null, "overlap");
+              // A6.1: an overlap block ends this arm's structures for the setup on this pass (no fallback).
+              overlapEnded = true;
               continue;
+            }
+            if (ov.shared.length) {
+              full.sharedContracts = ov.shared;
+              full.sharedWith = [...new Map(ov.sharedWith.map((h) => [h.positionId, { arm: h.arm, positionId: h.positionId }])).values()];
             }
           }
           const sent = await tryEntry(full, armDef).catch((err) => { out.errors.push(`xo2 ${s.symbol} ${kind} ${armDef.id}: ${err instanceof Error ? err.message : String(err)}`); return true; });

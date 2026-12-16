@@ -238,18 +238,44 @@ describe("pre-trade and P&L", () => {
 
 // ---------- Runner ----------
 type Row = Record<string, unknown> & { id: number; created_at: string; action: string; position_id: string; note: string | null };
+/**
+ * A fake that applies the filters the runner uses (eq, in, gte, order, range, limit) and records every
+ * select, so the bounded reads are tested. A row's `symbol` defaults to its record's underlying, and a
+ * filter on a column a fixture row leaves out (mode) passes.
+ */
 function fakeSupabase(rows: Row[], scans: Record<string, unknown>[]) {
   const inserted: Record<string, unknown>[] = [];
+  const selects: { cols: string; filters: string[]; returned: number }[] = [];
+  const field = (r: Row, k: string): unknown => {
+    if (k === "symbol" && r.symbol === undefined) { const n = String(r.note ?? ""); try { return JSON.parse(n.slice(n.indexOf("{"))).underlying; } catch { return undefined; } }
+    return r[k];
+  };
   const builder = (table: string) => {
-    const result = () => (table === "daily_scans" ? { data: scans, error: null } : { data: rows, error: null });
+    const preds: ((r: Row) => boolean)[] = [];
+    const names: string[] = [];
+    let cols = "";
+    let lim = Infinity;
+    let from = 0;
+    let to = Infinity;
+    const result = () => {
+      if (table === "daily_scans") return { data: scans, error: null };
+      const data = rows.filter((r) => preds.every((p) => p(r))).sort((a, b) => a.id - b.id).slice(from, Math.min(to + 1, from + lim));
+      selects.push({ cols, filters: names, returned: data.length });
+      return { data, error: null };
+    };
     const b: Record<string, unknown> = {};
-    for (const m of ["select", "eq", "in", "order"]) b[m] = () => b;
-    b.range = () => Promise.resolve(result());
-    b.then = (res: (v: unknown) => unknown) => Promise.resolve(result()).then(res);
+    b.select = (c: string) => { cols = c; return b; };
+    b.eq = (k: string, v: unknown) => { names.push(`${k}=${v}`); preds.push((r) => field(r, k) === undefined || field(r, k) === v); return b; };
+    b.in = (k: string, v: unknown[]) => { names.push(`${k} in`); preds.push((r) => field(r, k) === undefined || v.includes(field(r, k))); return b; };
+    b.gte = (k: string, v: string) => { names.push(`${k}>=`); preds.push((r) => String(field(r, k)) >= v); return b; };
+    b.order = () => b;
+    b.limit = (n: number) => { lim = n; return b; };
+    b.range = (f: number, t: number) => { from = f; to = t; return Promise.resolve(result()); };
+    b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(result()).then(res, rej);
     b.insert = (r: Record<string, unknown>) => { inserted.push(r); return Promise.resolve({ error: null }); };
     return b;
   };
-  return { client: { from: builder } as unknown as SupabaseClient, inserted };
+  return { client: { from: builder } as unknown as SupabaseClient, inserted, selects };
 }
 const creds = { key: "k", secret: "s", mode: "paper" as const };
 const NOW = Date.parse("2026-12-14T16:20:00Z"); // 11:20 AM EST
@@ -320,19 +346,17 @@ describe("runOptionPaperV2", () => {
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
-  it("second consecutive pass: every structure and arm logged; arms B, C and B-F bought, A and A-F blocked, C-F overlaps C, S has no puts", async () => {
+  it("second consecutive pass: every structure and arm logged; arms B, C, B-F and C-F bought, A and A-F blocked, C-F shares C's contract, S has no puts", async () => {
     const prevGate: Row = {
       id: 1, created_at: "2026-12-14T15:50:00Z", action: "xo2_gate", position_id: "g1", status: "blocked", broker_order_id: null,
       note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", legs: [], surge: { beyond: true } })}`,
     };
     const { client, inserted } = fakeSupabase([prevGate], [SETUP]);
-    // A3.4 read literally ("any"): kept as a mode so the strict reading stays tested.
-    (V2 as { overlap: string }).overlap = "any";
-    const r = await runOptionPaperV2(client, creds, NOW).finally(() => { (V2 as { overlap: string }).overlap = "outside-or-opposite"; });
+    const r = await runOptionPaperV2(client, creds, NOW);
     expect(r.errors).toEqual([]);
     expect(inserted.find((x) => x.action === "xo2_gate")!.status).toBe("pass");
-    // Arm B at the mid: the 107 call; arm C at the natural side; arm B-F (A4.1) the same 107 call on its own row.
-    expect(alpaca.placeOrder).toHaveBeenCalledTimes(3);
+    // Arm B at the mid: the 107 call; arm C at the natural side; arm B-F (A4.1) the same 107 call on its own row; C-F C's 104.
+    expect(alpaca.placeOrder).toHaveBeenCalledTimes(4);
     expect(alpaca.placeOrder.mock.calls[2][1]).toMatchObject({ symbol: occ("ABC", "2027-01-15", "C", 107), side: "buy", limitPrice: 0.21 });
     expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ symbol: occ("ABC", "2027-01-15", "C", 107), side: "buy", limitPrice: 0.21 });
     // Arm C, uncapped, at the natural side: the call closest to the money that passes (104, at its 1.02 ask).
@@ -340,10 +364,12 @@ describe("runOptionPaperV2", () => {
     // A2: one open position per name per arm, so the vertical is logged as held in B and C.
     expect(alpaca.placeSpreadOrder).not.toHaveBeenCalled();
     const held = inserted.filter((x) => x.action === "xo2_block" && x.status === "held");
-    expect(held.map((x) => JSON.parse(String(x.note).slice(String(x.note).indexOf("{"))).arm)).toEqual(["B", "C", "BF"]);
-    // A3.4 as written: C-F may not open the contract arm C's entry holds, and nothing is substituted.
-    const overlap = inserted.filter((x) => x.action === "xo2_block" && x.status === "overlap");
-    expect(overlap.map((x) => JSON.parse(String(x.note).slice(String(x.note).indexOf("{"))).arm)).toEqual(["CF", "CF"]);
+    expect(held.map((x) => JSON.parse(String(x.note).slice(String(x.note).indexOf("{"))).arm)).toEqual(["B", "C", "BF", "CF"]);
+    // A3.4-R1 section 3: C-F long the contract C holds long is not an overlap; section 4: it is tagged for pairing.
+    expect(inserted.filter((x) => x.action === "xo2_block" && x.status === "overlap")).toHaveLength(0);
+    const cf = JSON.parse(String(inserted.find((x) => x.action === "xo2_entry" && x.status === "sending" && String(x.note).includes('"arm":"CF"'))!.note).replace(/^[^{]*/, ""));
+    expect(cf.sharedContracts).toEqual([occ("ABC", "2027-01-15", "C", 104)]);
+    expect(cf.sharedWith.map((h: { arm: string }) => h.arm)).toEqual(["C"]);
     // B-F's row carries F's term exit (7 calendar days before expiry), its write-down and its dates.
     const bf = inserted.find((x) => x.action === "xo2_entry" && x.status === "sending" && String(x.note).includes('"arm":"BF"'))!;
     expect(String(bf.note)).toMatch(/"timeExitDay":"2027-01-08"/);
@@ -427,14 +453,12 @@ describe("runOptionPaperV2", () => {
     expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ side: "sell", limitPrice: 0.85 });
   });
 
-  it("A3.4 read as outside-or-opposite: C-F may hold the contract C holds; one held outside the test is blocked", async () => {
+  it("A3.4-R1: a contract held outside the test is blocked as overlap, kind outside, holder plan; no fallback to the vertical", async () => {
     const prevGate: Row = {
       id: 1, created_at: "2026-12-14T15:50:00Z", action: "xo2_gate", position_id: "g1", status: "blocked", broker_order_id: null,
       note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", legs: [], surge: { beyond: true } })}`,
     };
-    const v = V2 as { overlap: string };
-    v.overlap = "outside-or-opposite";
-    try {
+    {
       const a = fakeSupabase([prevGate], [SETUP]);
       await runOptionPaperV2(a.client, creds, NOW);
       expect(alpaca.placeOrder.mock.calls.map((c: unknown[]) => (c[1] as { symbol: string }).symbol)).toContain(occ("ABC", "2027-01-15", "C", 104));
@@ -455,8 +479,12 @@ describe("runOptionPaperV2", () => {
       const ov = b.inserted.filter((x) => x.action === "xo2_block" && x.status === "overlap");
       expect(ov.length).toBeGreaterThan(0);
       expect(String(ov[0].note)).toMatch(/held outside this test/);
-    } finally {
-      v.overlap = "outside-or-opposite";
+      const rec = JSON.parse(String(ov[0].note).replace(/^[^{]*/, ""));
+      expect(rec).toMatchObject({ arm: "C", overlapKind: "outside", overlapHolder: "plan" });
+      // A6.1: C's and C-F's verticals are not tried after their singles' overlap blocks.
+      const notTried = b.inserted.filter((x) => String(x.note).includes("not tried: an overlap block ended arm"));
+      expect(notTried.map((x) => JSON.parse(String(x.note).replace(/^[^{]*/, "")).arm)).toEqual(["C", "CF"]);
+      expect(alpaca.placeSpreadOrder).not.toHaveBeenCalled();
     }
   });
 
@@ -499,13 +527,25 @@ describe("runOptionPaperV2", () => {
     expect(String(h.inserted.find((x) => x.action === "xo2_exit")!.note)).toMatch(/loss limit \(buy-back at 3x the credit\)/);
   });
 
-  it("arm S: a short leg gone at the broker is logged assigned and the long leg is sold", async () => {
-    const h = heldCredit([0.3, 0.31], [0.05, 0.06], [{ symbol: occ("ABC", "2027-01-15", "P", 90), qty: "1", side: "long" }]);
+  it("arm S: a short leg assigned early (fewer shorts than the test holds, and the stock delivered) is closed and booked, MODELED", async () => {
+    const h = heldCredit([0.3, 0.31], [0.05, 0.06], [{ symbol: occ("ABC", "2027-01-15", "P", 90), qty: "1", side: "long" }, { symbol: "ABC", qty: "100", side: "long" }]);
+    data.fetchLatestPrice.mockResolvedValue(90.5);
     await runOptionPaperV2(h.client, creds, NOW);
     const closed = h.inserted.find((x) => x.action === "xo2_closed")!;
     expect(closed.status).toBe("assigned");
-    expect(String(closed.note)).toMatch(/P&L NOT MEASURED/);
+    const rec = JSON.parse(String(closed.note).replace(/^[^{]*/, ""));
+    // Cost to close: the 91 put's intrinsic at $90.50 (0.50) less the long 90 put's bid (0.05) = 0.45; credit 0.20.
+    expect(rec.pnl).toBe(r2((0.2 - 0.45) * 100 - 0.24));
+    expect(rec.assignedStock).toMatchObject({ shares: 100, brokerShares: 100 });
     expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ symbol: h.l, side: "sell", limitPrice: 0.05 });
+    expect(alpaca.placeOrder.mock.calls[1][1]).toMatchObject({ symbol: "ABC", side: "sell", qty: 100, type: "market" });
+  });
+
+  it("arm S: a short leg missing with no stock delivered is not booked as assigned", async () => {
+    const h = heldCredit([0.3, 0.31], [0.05, 0.06], [{ symbol: occ("ABC", "2027-01-15", "P", 90), qty: "1", side: "long" }]);
+    const r = await runOptionPaperV2(h.client, creds, NOW);
+    expect(h.inserted.find((x) => x.action === "xo2_closed")).toBeUndefined();
+    expect(r.errors.join(" ")).toMatch(/no stock from an assignment; not booked/);
   });
 
   it("an F debit vertical closes at 50% of its max profit, net, before 2:1", async () => {
@@ -524,6 +564,171 @@ describe("runOptionPaperV2", () => {
     await runOptionPaperV2(client, creds, NOW);
     expect(String(inserted.find((x) => x.action === "xo2_exit")!.note)).toMatch(/target \(50% of max profit, net\)/);
     expect(alpaca.placeSpreadOrder.mock.calls[0][1]).toMatchObject({ limitPrice: -0.7 });
+  });
+
+  const parse = (x: Record<string, unknown>) => JSON.parse(String(x.note).replace(/^[^{]*/, ""));
+  const SETUP_REC = { id: "s1", symbol: "ABC", direction: "bullish", score: 7, entry: 101, stop: 99, tp1: 108, mtp: 112, scanDate: TODAY } as const;
+  const prevGateRow = (): Row => ({
+    id: 1, created_at: "2026-12-14T15:50:00Z", action: "xo2_gate", position_id: "g1", status: "blocked", broker_order_id: null,
+    note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", legs: [], surge: { beyond: true } })}`,
+  });
+
+  it("B1: the baseline condor leaves 15 minutes before an early close (Dec 24 closes at 1:00 PM ET)", async () => {
+    const legs = [
+      { symbol: occ("SPY", "2026-12-24", "P", 99), side: "sell" as const, strike: 99 }, { symbol: occ("SPY", "2026-12-24", "P", 98), side: "buy" as const, strike: 98 },
+      { symbol: occ("SPY", "2026-12-24", "C", 101), side: "sell" as const, strike: 101 }, { symbol: occ("SPY", "2026-12-24", "C", 102), side: "buy" as const, strike: 102 },
+    ];
+    const rec: TradeRecord = { v: "v2", kind: "condor", arm: "B", underlying: "SPY", label: "DIFFERS", legs, expiry: "2026-12-24", width: 1, fees: 0.39, limit: 0.8 };
+    const rows: Row[] = [
+      { id: 1, created_at: "2026-12-21T15:30:00Z", action: "xo2_entry", position_id: "pc", status: "new", broker_order_id: "oc", note: `${V2.tag} ${JSON.stringify(rec)}` },
+      { id: 2, created_at: "2026-12-21T15:40:00Z", action: "xo2_filled", position_id: "pc", status: "filled", broker_order_id: "oc", note: `${V2.tag} ${JSON.stringify({ ...rec, entryFill: 0.8, maxLoss: 20.39 })}` },
+    ];
+    alpaca.getOrder.mockResolvedValue({ id: "oc", status: "filled" });
+    alpaca.getPositions.mockResolvedValue(legs.map((l) => ({ symbol: l.symbol, qty: l.side === "buy" ? "1" : "-1", side: l.side === "buy" ? "long" : "short" })));
+    // Worth 0.6 to close: no target (half the credit), so only the clock can close it.
+    data.fetchOptionSnapshots.mockResolvedValue(Object.fromEntries(legs.map((l) => [l.symbol, { latestQuote: l.side === "sell" ? { bp: 0.34, ap: 0.36 } : { bp: 0.04, ap: 0.06 } }])));
+    const early = fakeSupabase(rows, []);
+    await runOptionPaperV2(early.client, creds, Date.parse("2026-12-24T17:40:00Z")); // 12:40 PM EST
+    expect(early.inserted.find((x) => x.action === "xo2_exit")).toBeUndefined();
+    const late = fakeSupabase(rows, []);
+    await runOptionPaperV2(late.client, creds, Date.parse("2026-12-24T17:46:00Z")); // 12:46 PM EST
+    expect(parse(late.inserted.find((x) => x.action === "xo2_exit")!).exitReason).toBe("time");
+  });
+
+  it("B1: a credit spread past its expiry is settled at intrinsic from the expiry close, and the assigned stock is closed", async () => {
+    const s91 = occ("ABC", "2026-12-11", "P", 91);
+    const l90 = occ("ABC", "2026-12-11", "P", 90);
+    const rec: TradeRecord = { v: "v2", kind: "credit", arm: "S", version: "S", underlying: "ABC", direction: "bullish", expiry: "2026-12-11", width: 1, fees: 0.24, limit: 0.2, timeExitDay: "2026-12-04",
+      setup: SETUP_REC, legs: [{ symbol: s91, side: "sell", strike: 91 }, { symbol: l90, side: "buy", strike: 90 }] };
+    const rows: Row[] = [
+      { id: 1, created_at: "2026-11-10T15:00:00Z", action: "xo2_entry", position_id: "px", status: "new", broker_order_id: "ox", note: `${V2.tag} ${JSON.stringify(rec)}` },
+      { id: 2, created_at: "2026-11-10T15:10:00Z", action: "xo2_filled", position_id: "px", status: "filled", broker_order_id: "ox", note: `${V2.tag} ${JSON.stringify({ ...rec, entryFill: 0.2, maxLoss: 80.24 })}` },
+    ];
+    alpaca.getOrder.mockResolvedValue({ id: "ox", status: "filled" });
+    alpaca.getPositions.mockResolvedValue([{ symbol: "ABC", qty: "100", side: "long" }]);
+    data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? [{ t: "2026-12-11T05:00:00Z", o: 91, h: 91.5, l: 90, c: 90.5, v: 1 }] : []));
+    const { client, inserted } = fakeSupabase(rows, []);
+    await runOptionPaperV2(client, creds, NOW);
+    const closed = inserted.find((x) => x.action === "xo2_closed")!;
+    expect(closed.status).toBe("assigned");
+    const c = parse(closed);
+    expect(c.exitFill).toBe(0.5);
+    expect(c.pnl).toBe(r2((0.2 - 0.5) * 100 - 0.24));
+    expect(c.assignedStock).toMatchObject({ shares: 100, brokerShares: 100 });
+    expect(alpaca.placeOrder.mock.calls[0][1]).toMatchObject({ symbol: "ABC", side: "sell", qty: 100, type: "market" });
+    // No wing shadow on an S spread (review round 3, item 2).
+    expect(inserted.filter((x) => x.action === "xo2_wing")).toHaveLength(0);
+  });
+
+  it("B1: a single past expiry out of the money is settled at $0, with no stock and no endless 'quotes missing'", async () => {
+    const sym = occ("ABC", "2026-12-11", "C", 107);
+    const rec: TradeRecord = { v: "v2", kind: "single", arm: "B", underlying: "ABC", direction: "bullish", expiry: "2026-12-11", setup: SETUP_REC, legs: [{ symbol: sym, side: "buy", strike: 107 }], fees: 0.0965, limit: 0.21, timeExitDay: "2026-12-09" };
+    const rows: Row[] = [
+      { id: 1, created_at: "2026-11-20T15:00:00Z", action: "xo2_entry", position_id: "ps", status: "new", broker_order_id: "os", note: `${V2.tag} ${JSON.stringify(rec)}` },
+      { id: 2, created_at: "2026-11-20T15:10:00Z", action: "xo2_filled", position_id: "ps", status: "filled", broker_order_id: "os", note: `${V2.tag} ${JSON.stringify({ ...rec, entryFill: 0.21, maxLoss: 21.1 })}` },
+    ];
+    alpaca.getOrder.mockResolvedValue({ id: "os", status: "filled" });
+    data.fetchOptionSnapshots.mockResolvedValue({});
+    data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? [{ t: "2026-12-11T05:00:00Z", o: 100, h: 101, l: 99, c: 100, v: 1 }] : []));
+    const { client, inserted } = fakeSupabase(rows, []);
+    const r = await runOptionPaperV2(client, creds, NOW);
+    const closed = inserted.find((x) => x.action === "xo2_closed")!;
+    expect(closed.status).toBe("expired");
+    expect(parse(closed).pnl).toBe(r2(-0.21 * 100 - 0.0965));
+    expect(r.errors.join(" ")).not.toMatch(/quotes missing/);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+  });
+
+  it("A3.4-R1 2b: a contract this test holds short blocks a long entry as opposite, holder the arm", async () => {
+    const c104 = occ("ABC", "2027-01-15", "C", 104);
+    const c105 = occ("ABC", "2027-01-15", "C", 105);
+    const rec: TradeRecord = { v: "v2", kind: "credit", arm: "S", version: "S", underlying: "XYZ", direction: "bearish", expiry: "2027-01-15", width: 1, fees: 0.24, limit: 0.3, timeExitDay: "2027-01-08",
+      legs: [{ symbol: c104, side: "sell", strike: 104 }, { symbol: c105, side: "buy", strike: 105 }] };
+    const rows: Row[] = [prevGateRow(),
+      { id: 2, created_at: "2026-12-14T15:00:00Z", action: "xo2_entry", position_id: "po", status: "new", broker_order_id: "oo", note: `${V2.tag} ${JSON.stringify(rec)}` },
+      { id: 3, created_at: "2026-12-14T15:10:00Z", action: "xo2_filled", position_id: "po", status: "filled", broker_order_id: "oo", note: `${V2.tag} ${JSON.stringify({ ...rec, entryFill: 0.3, maxLoss: 70.24 })}` },
+    ];
+    alpaca.getOrder.mockResolvedValue({ id: "oo", status: "filled" });
+    alpaca.getPositions.mockResolvedValue([{ symbol: c104, qty: "-1", side: "short" }, { symbol: c105, qty: "1", side: "long" }]);
+    const { client, inserted } = fakeSupabase(rows, [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    const ov = inserted.filter((x) => x.action === "xo2_block" && x.status === "overlap").map(parse);
+    expect(ov.map((x) => [x.arm, x.overlapKind, x.overlapHolder])).toEqual([["C", "opposite", "S"], ["CF", "opposite", "S"]]);
+  });
+
+  it("item 3: a credit entry re-sent at natural takes the combo bid rounded down", async () => {
+    const s91 = occ("ABC", "2027-01-15", "P", 91);
+    const l90 = occ("ABC", "2027-01-15", "P", 90);
+    const rec: TradeRecord = { v: "v2", kind: "credit", arm: "S", version: "S", underlying: "ABC", direction: "bullish", expiry: "2027-01-15", width: 1, fees: 0.24, limit: 0.25, fillAt: "natural", cap: null, attempt: 1,
+      setup: SETUP_REC, legs: [{ symbol: s91, side: "sell", strike: 91 }, { symbol: l90, side: "buy", strike: 90 }] };
+    const rows: Row[] = [{ id: 1, created_at: "2026-12-14T15:50:00Z", action: "xo2_entry", position_id: "pr", status: "new", broker_order_id: "or", note: `${V2.tag} ${JSON.stringify(rec)}` }];
+    alpaca.getOrder.mockResolvedValueOnce({ id: "or", status: "new" }).mockResolvedValue({ id: "or", status: "canceled" });
+    alpaca.cancelOrder.mockResolvedValue(undefined);
+    data.fetchOptionSnapshots.mockResolvedValue({ [s91]: { latestQuote: { bp: 0.305, ap: 0.32 } }, [l90]: { latestQuote: { bp: 0.05, ap: 0.06 } } });
+    const { client } = fakeSupabase(rows, []);
+    await runOptionPaperV2(client, creds, NOW);
+    // 0.305 - 0.06 = 0.245: a credit floors to 0.24 (a ceiling would ask 0.25, more than the market's bid).
+    expect(alpaca.placeSpreadOrder.mock.calls[0][1]).toMatchObject({ limitPrice: -0.24 });
+  });
+
+  it("arm S opens a bull put spread as a credit: sell to open the short put, buy to open the long, negative limit", async () => {
+    const puts: Quote[] = [92, 91, 90, 89].map((k, i) => ({ symbol: occ("ABC", "2027-01-15", "P", k), strike: k, expiry: "2027-01-15", type: "put" as const, bid: [0.75, 0.6, 0.4, 0.3][i], ask: [0.76, 0.61, 0.41, 0.31][i], delta: -0.1, iv: 0.3, volume: 0 }));
+    const all = [...CHAIN, ...puts];
+    data.fetchOptionSnapshots.mockResolvedValue(Object.fromEntries(all.map((q) => [q.symbol, { ...snapOf(q), impliedVolatility: q.iv ?? undefined }])));
+    alpaca.listOptionContracts.mockResolvedValue(all.map((q) => ({ symbol: q.symbol, open_interest: "500" })));
+    // 25 sessions of daily closes moving 0.5% a day: realized volatility well under the legs' 30% implied.
+    const daily25: Bar[] = priorDays(TODAY, 25).map((d, i) => ({ t: `${d}T05:00:00Z`, o: 100, h: 101, l: 99, c: i % 2 ? 100.5 : 100, v: 2600 }));
+    data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? daily25 : [...history, ...todayBars]));
+    const { client, inserted } = fakeSupabase([prevGateRow()], [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    const sRow = inserted.find((x) => x.action === "xo2_entry" && x.status === "sending" && parse(x).arm === "S");
+    expect(sRow, JSON.stringify(inserted.filter((x) => String(x.note).includes('"arm":"S"')).map((x) => parse(x).reason))).toBeDefined();
+    const call = alpaca.placeSpreadOrder.mock.calls.find((c: unknown[]) => (c[1] as { legs: { symbol: string }[] }).legs.some((l) => l.symbol.includes("P")))![1] as { limitPrice: number; legs: { side: string; positionIntent: string }[] };
+    expect(call.limitPrice).toBeLessThan(0);
+    expect(call.legs.map((l) => l.positionIntent)).toEqual(["sell_to_open", "buy_to_open"]);
+  });
+
+  it("A4.1: an ex-dividend date inside the hold blocks the F call entry; the baseline arms are unaffected", async () => {
+    data.fetchCashDividendExDates.mockResolvedValue(["2026-12-31"]);
+    const { client, inserted } = fakeSupabase([prevGateRow()], [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    const exd = inserted.filter((x) => x.action === "xo2_block" && /ex-dividend 2026-12-31 inside the hold/.test(String(x.note))).map(parse);
+    expect(exd.map((x) => x.arm)).toEqual(expect.arrayContaining(["BF", "CF"]));
+    expect(alpaca.placeOrder.mock.calls.map((c: unknown[]) => (c[1] as { symbol: string }).symbol)).toContain(occ("ABC", "2027-01-15", "C", 104));
+  });
+
+  it("the weekly condor enters in arm B on Monday at the mid credit; condor-F logs its block when nothing fits the cap", async () => {
+    const W = "2026-12-18";
+    const wk: Quote[] = [[99, "P", 0.5, 0.52], [98, "P", 0.1, 0.12], [101, "C", 0.5, 0.52], [102, "C", 0.1, 0.12]].map(([k, t, b, a]) => ({ symbol: occ("SPY", W, t as "C" | "P", k as number), strike: k as number, expiry: W, type: (t === "C" ? "call" : "put") as "call" | "put", bid: b as number, ask: a as number, delta: null, iv: 0.2, volume: 10 }));
+    data.fetchLatestPrice.mockResolvedValue(100);
+    data.fetchOptionSnapshots.mockImplementation(async (a: { underlying?: string; filters?: Record<string, string> }) =>
+      (a.underlying === "SPY" && a.filters?.expiration_date === W ? Object.fromEntries(wk.map((q) => [q.symbol, snapOf(q)])) : {}));
+    const { client, inserted } = fakeSupabase([], []);
+    await runOptionPaperV2(client, creds, NOW);
+    const c = alpaca.placeSpreadOrder.mock.calls.map((x: unknown[]) => x[1] as { limitPrice: number; legs: { symbol: string }[] });
+    expect(c).toHaveLength(1);
+    expect(c[0].limitPrice).toBe(-0.8);
+    expect(c[0].legs).toHaveLength(4);
+    expect(parse(inserted.find((x) => x.action === "xo2_entry" && x.status === "sending")!).arm).toBe("B");
+    const fBlocks = inserted.filter((x) => x.action === "xo2_block" && String(x.note).includes('"version":"F"') && String(x.note).includes('"underlying":"SPY"')).map(parse);
+    expect(fBlocks.map((x) => x.arm)).toEqual(["AF", "BF"]);
+  });
+
+  it("B2: reads are bounded; old gate and block rows are never read with their notes, and a plan first seen before the window is not traded", async () => {
+    const oldGate: Row = { id: 1, created_at: "2026-10-01T15:00:00Z", action: "xo2_gate", position_id: "og", status: "blocked", broker_order_id: null, note: `${V2.tag} {"underlying":"OLD"}` };
+    const oldBlock: Row = { id: 2, created_at: "2026-10-01T15:00:00Z", action: "xo2_block", position_id: "ob", status: "blocked", broker_order_id: null, note: `${V2.tag} {"underlying":"OLD"}` };
+    // A repeat inside the window whose first appearance is older than the window: its 5 sessions are over.
+    const repeat: Row = {
+      id: 3, created_at: "2026-12-11T15:00:00Z", action: "xo2_setup", position_id: "rp", status: "repeat", broker_order_id: null,
+      note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "QQQ", setupKey: "QQQ:bullish:101:99", direction: "bullish", legs: [], signal: "Execute", band: "7-9", setup: { ...SETUP_REC, symbol: "QQQ", scanDate: "2026-12-11" } })}`,
+    };
+    const { client, inserted, selects } = fakeSupabase([oldGate, oldBlock, repeat], []);
+    await runOptionPaperV2(client, creds, NOW);
+    expect(inserted.filter((x) => x.action === "xo2_gate")).toHaveLength(0);
+    const withNotes = selects.filter((x) => x.cols.includes("note"));
+    expect(withNotes.length).toBeGreaterThan(0);
+    for (const q of withNotes) expect(q.filters.some((f) => /created_at>=|position_id in|symbol in|action=xo2_closed/.test(f))).toBe(true);
+    expect(selects.some((q) => !q.cols.includes("note") && q.filters.includes("action in"))).toBe(true);
   });
 });
 
