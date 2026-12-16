@@ -24,8 +24,8 @@
  * restriction in `docs/GSPS_TIER_ENTITLEMENT_SPEC.md` that only Expert+ gets
  * full, unrestricted intraday scanning. See that doc's 2026-08-29 correction
  * note and ROADMAP.md for the product decision behind widening Pro this far
- * and no further: concurrent-position, consecutive-loss, and daily-loss
- * gating live here (pure) and are enforced at placement for intraday-sourced
+ * and no further: concurrent-position and daily-loss gating (and a
+ * consecutive-loss warning, never a block since 2026-12-16) live here (pure) and are enforced at placement for intraday-sourced
  * orders (`lib/trade/place-order.ts`). The route wires what it can enforce on
  * the scan side: setups-displayed and entry-confirmation. The spec pack's
  * entries-per-day count was removed on 2026-10-21 (Q8, R-019: Gann sets no
@@ -49,6 +49,12 @@ export interface ProIntradayDecision {
   allowed: boolean;
   /** Plain-language reason, set whenever `allowed` is false. */
   reason: string | null;
+  /**
+   * A warning on an allowed entry: the consecutive-loss count, which warns and
+   * never blocks (owner, 2026-12-16: "Paper trading should never be “locked
+   * out” or prevented from practice trades").
+   */
+  warning?: string | null;
 }
 
 /** How many more setups may still be displayed today without exceeding the module's daily ceiling. */
@@ -75,19 +81,16 @@ export function canEnterNewIntradayPosition(
   if (usage.dailyLossPct >= dailyLossLockPct) {
     return { allowed: false, reason: "Daily loss lock reached — no new intraday entries for the rest of the session." };
   }
-  if (usage.consecutiveLosses >= policy.consecutiveLossPauseCount) {
-    return {
-      allowed: false,
-      reason: `${policy.consecutiveLossPauseCount} consecutive stopped-out trades — intraday entries paused for the rest of the session.`,
-    };
-  }
   if (usage.concurrentOpen >= policy.concurrentPositionsMax) {
     return { allowed: false, reason: `Already at the ${policy.concurrentPositionsMax}-position concurrent-intraday limit.` };
   }
   // No count of entries a day (Q8, R-019, 2026-10-21): Gann sets none, and no
-  // surface keeps one. The concurrent, consecutive-loss and daily-loss gates
-  // above stay.
-  return { allowed: true, reason: null };
+  // surface keeps one. The concurrent and daily-loss gates above stay. A run
+  // of consecutive losses warns and never blocks (owner, 2026-12-16).
+  const warning = usage.consecutiveLosses >= policy.consecutiveLossPauseCount
+    ? `Warning: ${usage.consecutiveLosses} intraday trades stopped out in a row this session. Consider stopping to review before the next entry. Nothing is blocked.`
+    : null;
+  return { allowed: true, reason: null, warning };
 }
 
 /**

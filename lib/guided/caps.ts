@@ -5,8 +5,8 @@
  * day and a week, a deployed-percent ceiling, a per-trade budget) are retired
  * for the rules every order path checks (`lib/risk/gannCapital.ts`): 30 points
  * of capital behind every share held (A-RISK-01) and at most five stocks
- * open at once (A-RISK-08). The three-loss pause (`lib/risk/lossSeries.ts`) is
- * checked where the order is placed. Gann sets no daily trade count (Q8).
+ * open at once (A-RISK-08). The three-loss warning (`lib/risk/lossSeries.ts`) is
+ * added where the order is placed; it never blocks (owner, 2026-12-16). Gann sets no daily trade count (Q8).
  *
  * Read from every open paper position, not only Guided's: Gann's capital is
  * the whole account's. Option legs are left out, as on the order path.

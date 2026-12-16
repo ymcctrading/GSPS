@@ -259,5 +259,5 @@ export const SNAPSHOT_CAPS = [
     plain: "Every share held needs capital behind it, scaled to the stock's price.",
   },
   { label: "Markets at once", value: "3", plain: "Watch a few markets closely rather than many loosely." },
-  { label: "Losing streak", value: "Pause", plain: "A losing streak pauses new trades for a short time." },
+  { label: "Losing streak", value: "Warning", plain: "A losing streak shows a warning to stop and review. It never blocks a trade." },
 ] as const;

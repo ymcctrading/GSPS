@@ -17,11 +17,21 @@
  * account's percentage circuit breaker (`lib/risk/circuit-breaker.ts`), so a
  * paper account had no stop-after-losses rule at all.
  *
+ * A warning, never a block (owner, 2026-12-16): "Paper trading should never
+ * be “locked out” or prevented from practice trades. And the live trades
+ * should only give a warning. Never restrict." Until 2026-12-16 a series
+ * refused new entries; now `paused` means only that the study window is open,
+ * and every accepted entry in it carries `note` as a warning. The one place a
+ * series still ends something is the automated reversal chain
+ * (`lib/automation/service.ts`), which the replay ends the same way
+ * (`LOSS_SERIES_LENGTH` in `lib/backtest/replay.ts`); a trader's own entries
+ * and the manager's fresh entries are never held by it.
+ *
  * Engineering choices, labelled as such:
  * - "A series" is three consecutive closed losing trades, the upper end of
  *   Gann's 2-3, so a single unlucky pair never stops a trader.
- * - "Stop and study" is a pause on new entries for the rest of the ET
- *   trading day of the third loss and the next day. Gann names no length.
+ * - "Stop and study" is a warning window over the rest of the ET trading day
+ *   of the third loss and the next day. Gann names no length.
  *   Protective orders (stops, closes, reductions) are never blocked, the same
  *   rule `lib/risk/cooldown.ts` encodes.
  * - An operator's reset (`loss_series_resets`, migration 0141, owner's word
@@ -67,8 +77,9 @@ export interface LossSeriesReading {
   seriesCompletedOn: string | null;
   /** The losses read, newest first (at most `LOSS_SERIES_LENGTH`). */
   losses: SeriesTrade[];
-  /** ET date (YYYY-MM-DD) new entries may resume, while paused. */
+  /** ET date (YYYY-MM-DD) the warning window ends, while it is open. */
   resumesOn: string | null;
+  /** The study window is open: entries carry `note` as a warning (never a block, owner 2026-12-16). */
   paused: boolean;
   note: string | null;
 }
@@ -150,7 +161,7 @@ export function readLossSeries(closedNewestFirst: ClosedTrade[], now: Date = new
     resumesOn,
     paused,
     note: paused && resumesOn
-      ? `${consecutiveLosses} losing trades in a row, the latest: ${losses.map(describeLoss).join("; ")}. New entries resume ${shortDate(resumesOn)}: stop, review what changed, then go on. Stops and closes are never blocked.`
+      ? `Warning: ${consecutiveLosses} losing trades in a row, the latest: ${losses.map(describeLoss).join("; ")}. Consider stopping to review what changed before your next entry (this warning shows through ${shortDate(tradingDayAfter(seriesCompletedOn, 1))}). Nothing is blocked: orders still go through.`
       : null,
   };
 }
@@ -177,7 +188,7 @@ export async function readUserLossSeries(
 ): Promise<LossSeriesReading> {
   // An operator's reset (migration 0141) starts the series afresh: losses
   // closed at or before it no longer count. Unreadable reads as no reset, so
-  // the pause errs toward holding.
+  // the warning errs toward showing.
   const resetAt = await readLossSeriesReset(supabase, userId);
   let query = supabase
     .from("trade_logs")

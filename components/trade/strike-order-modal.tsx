@@ -200,7 +200,7 @@ export function StrikeOrderModal({
       }
       setFeedback({
         ok: true,
-        text: `Paper order placed — ${data.order?.status ?? "accepted"}.`,
+        text: `Paper order placed — ${data.order?.status ?? "accepted"}.${typeof data.warning === "string" && data.warning ? ` ${data.warning}` : ""}`,
       });
     } catch (err) {
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });

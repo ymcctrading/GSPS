@@ -122,7 +122,7 @@ export const OPTION_PLAN = {
    */
   deltaFloorEquity: 200,
   minScore: EXECUTE_SCORE_THRESHOLD,
-  /** Losses in a row that stop entries for the next trading day. */
+  /** Losses in a row that raise a warning through the next trading day (never a hold, owner 2026-12-16). */
   lossesInARow: 2,
   /** Day trades always kept for an emergency same-day exit. */
   dayTradeReserve: 1,
@@ -356,6 +356,19 @@ export function nextWeekday(day: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * The losses-in-a-row warning, or null. It never holds an entry, paper or
+ * live (owner, 2026-12-16: "Paper trading should never be “locked out” or
+ * prevented from practice trades. And the live trades should only give a
+ * warning. Never restrict."); the run records it beside the entry.
+ */
+export function planLossStreakWarning(g: Pick<PlanGateInput, "today" | "lossStreakDate">): string | null {
+  if (g.lossStreakDate && (g.today === g.lossStreakDate || g.today === nextWeekday(g.lossStreakDate))) {
+    return `Warning: ${OPTION_PLAN.lossesInARow} losses in a row (the last on ${g.lossStreakDate}). Nothing is held.`;
+  }
+  return null;
+}
+
 /** Why no entry is made this run, or null when one may be. */
 export function planEntryHold(g: PlanGateInput): string | null {
   if (g.halted) return "Trading is halted.";
@@ -369,9 +382,6 @@ export function planEntryHold(g: PlanGateInput): string | null {
   }
   if (!(g.equity >= MOMENTUM_EQUITY_FLOOR)) return `Account under the $${MOMENTUM_EQUITY_FLOOR} floor.`;
   if (!(g.lastEquity > 0) || (g.equity - g.lastEquity) / g.lastEquity <= -MOMENTUM_DAY_LOSS_HOLD) return `Account down ${MOMENTUM_DAY_LOSS_HOLD * 100}% or more today.`;
-  if (g.lossStreakDate && (g.today === g.lossStreakDate || g.today === nextWeekday(g.lossStreakDate))) {
-    return `${OPTION_PLAN.lossesInARow} losses in a row (the last on ${g.lossStreakDate}): no entry until the trading day after next.`;
-  }
   const cap = g.equity < OPTION_PLAN.smallAccount ? 1 : OPTION_PLAN.maxOpen;
   if (g.openContracts >= cap) return `${cap} trade${cap === 1 ? "" : "s"} already open${cap === 1 ? ` (under $${OPTION_PLAN.smallAccount})` : ""}.`;
   if (!(g.dayTradesFree >= OPTION_PLAN.dayTradeReserve)) return "No day trade free to keep in reserve for an emergency exit.";
@@ -739,12 +749,16 @@ export async function optionPlanPass(
   // One day trade kept for each contract bought today with no sell resting,
   // and one more for the contract an entry would add.
   const sameDayUnreserved = [...heldSyms].filter((sym) => boughtToday.has(sym) && restingSells(sym).length === 0).length;
-  const hold = planEntryHold({
+  const gate: PlanGateInput = {
     minutes, toClose, weekday, today, marketOpen: clock.isOpen, halted: tradingDisabled(), equity, lastEquity: num(account.last_equity),
     openContracts: heldSyms.size, dayTradesFree: free - sameDayUnreserved - (sameDay && mode === "live" ? 1 : 0), lossStreakDate: lossStreakDate(recent, heldSyms), sameDay,
     // The live account's level is read; one the broker doesn't report fails closed. Paper is level 3.
     optionsLevel: mode === "live" ? optionsLevelOf(account) : undefined,
-  });
+  };
+  const hold = planEntryHold(gate);
+  // Losses in a row warn and never hold (owner, 2026-12-16).
+  const streakWarning = planLossStreakWarning(gate);
+  if (streakWarning) result.held.push(`plan: ${streakWarning}`);
   if (hold) {
     result.held.push(`plan: ${hold}`);
     return result;

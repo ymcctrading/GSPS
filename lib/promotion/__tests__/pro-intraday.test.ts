@@ -35,10 +35,12 @@ describe("canEnterNewIntradayPosition", () => {
     expect(decision.reason).toMatch(/daily loss lock/i);
   });
 
-  it("blocks after the consecutive-loss pause threshold", () => {
-    const decision = canEnterNewIntradayPosition({ ...CLEAN, consecutiveLosses: 2 }, 10);
-    expect(decision.allowed).toBe(false);
-    expect(decision.reason).toMatch(/consecutive/i);
+  it("warns after the consecutive-loss threshold and never blocks (owner, 2026-12-16)", () => {
+    const decision = canEnterNewIntradayPosition({ ...CLEAN, consecutiveLosses: 5 }, 10);
+    expect(decision.allowed).toBe(true);
+    expect(decision.reason).toBeNull();
+    expect(decision.warning).toMatch(/5 intraday trades stopped out in a row.*Nothing is blocked/);
+    expect(canEnterNewIntradayPosition({ ...CLEAN, consecutiveLosses: 1 }, 10).warning).toBeNull();
   });
 
   it("blocks at the concurrent-position ceiling", () => {

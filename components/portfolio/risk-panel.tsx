@@ -193,7 +193,7 @@ export function RiskPanel({ refreshKey }: { refreshKey?: unknown }) {
               <Badge variant={data.lossSeries?.paused ? "warn" : "muted"}>
                 {data.lossSeries == null
                   ? "Losing streak: unread"
-                  : `Losses in a row: ${data.lossSeries.consecutiveLosses} (three pause new entries)`}
+                  : `Losses in a row: ${data.lossSeries.consecutiveLosses} (three bring a warning)`}
               </Badge>
               <Badge variant="muted">
                 {data.drawdown30dPct == null

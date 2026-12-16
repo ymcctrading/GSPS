@@ -129,8 +129,8 @@ export function GuidedCapsForm() {
               <span className="font-medium">Capital rules</span>
               <span className="text-xs text-muted">
                 Every share held needs capital behind it, scaled to the stock&apos;s price. At most{" "}
-                {MAX_OPEN_STOCKS} stocks are open at once, and a losing streak pauses new entries for a short
-                time. These limits are built in and the same on every order, so they are not settings.
+                {MAX_OPEN_STOCKS} stocks are open at once, and a losing streak brings a warning to stop and
+                review (it never blocks an order). These limits are built in and the same on every order, so they are not settings.
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-3">

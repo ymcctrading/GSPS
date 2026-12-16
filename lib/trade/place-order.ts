@@ -217,31 +217,20 @@ export interface PlacedOrder {
 }
 
 /**
- * Gann's series-of-losses rule (parity E1, `lib/risk/lossSeries.ts`): after
- * three losing trades in a row, new entries pause for the rest of that day
- * and the next. Both paths call it; protective orders never reach it. A read
- * failure is logged and lets the order through: this is a behavioural pause,
- * and the capital ceilings that fail closed are checked separately.
+ * The series-of-losses rule (parity E1, `lib/risk/lossSeries.ts`): after
+ * three losing trades in a row, the rest of that day and the next are a time
+ * to stop and review. Since 2026-12-16 (owner: "Paper trading should never be
+ * “locked out” or prevented from practice trades. And the live trades
+ * should only give a warning. Never restrict.") it never refuses an order,
+ * paper or live: an accepted entry carries the series' note as a warning.
+ * A read failure is logged and adds nothing.
  */
-async function lossSeriesRefusal(
-  supabase: SupabaseClient,
-  userId: string,
-): Promise<{ status: number; body: Record<string, unknown> } | null> {
+export async function lossSeriesWarning(supabase: SupabaseClient, userId: string): Promise<string | null> {
   const series = await readUserLossSeries(supabase, userId).catch((err) => {
     console.error(`place-order: loss series unreadable for ${userId} — ${String(err)}`);
     return null;
   });
-  if (!series?.paused) return null;
-  return {
-    status: 409,
-    body: {
-      error: series.note,
-      code: "loss_series_pause",
-      consecutiveLosses: series.consecutiveLosses,
-      resumesOn: series.resumesOn,
-      losses: series.losses,
-    },
-  };
+  return series?.paused ? series.note : null;
 }
 
 /**
@@ -644,14 +633,20 @@ export async function placeSimulatedOrder(
   // One new entry at a time per account (F-05, lib/trade/order-lock.ts): the
   // capital checks below read the book and the write follows, so a second
   // entry waits until the first is written. A protective order never waits.
-  const notes: PlacementNotes = { shortWarning: null };
+  const notes: PlacementNotes = { shortWarning: null, intradayStreakWarning: null };
   if (isProtective) return placeChecked(supabase, userId, input, isProtective, existingPosition, notes);
+  // A series of losses warns on an accepted entry and never refuses one,
+  // paper or live (owner, 2026-12-16; `lossSeriesWarning`).
+  const seriesWarning = await lossSeriesWarning(supabase, userId);
   return withWarning(
     withWarning(
-      await withOrderLock(supabase, userId, () => placeChecked(supabase, userId, input, isProtective, existingPosition, notes)),
-      notes.shortWarning,
+      withWarning(
+        await withOrderLock(supabase, userId, () => placeChecked(supabase, userId, input, isProtective, existingPosition, notes)),
+        notes.shortWarning,
+      ),
+      studyWarning,
     ),
-    studyWarning,
+    [seriesWarning, notes.intradayStreakWarning].filter(Boolean).join(" ") || null,
   );
 }
 
@@ -678,6 +673,8 @@ async function optionTierRefusal(supabase: SupabaseClient, userId: string, input
 /** What placement learns on the way that the response carries back. */
 interface PlacementNotes {
   shortWarning: string | null;
+  /** The Pro intraday module's consecutive-loss warning (never a block, owner 2026-12-16). */
+  intradayStreakWarning: string | null;
 }
 
 /** How long the broker's lending record is waited on before deferring to the broker. */
@@ -769,8 +766,8 @@ async function placeChecked(
   }
 
   // Pro intraday module entry gates (lib/promotion/pro-intraday.ts's
-  // `canEnterNewIntradayPosition`): concurrent-position (no count a day, Q8),
-  // consecutive-loss, and daily-loss-lock. That function has existed since
+  // `canEnterNewIntradayPosition`): concurrent-position (no count a day, Q8)
+  // and daily-loss-lock; consecutive losses only warn (owner, 2026-12-16). That function has existed since
   // the Novice-to-Pro tier promotion work with no caller — nothing tagged an
   // order as intraday-sourced. `intradaySourced` (the ticket's intraday plan,
   // or own levels managed within the session) is that missing signal.
@@ -797,6 +794,7 @@ async function placeChecked(
           body: { error: decision.reason, code: "pro_intraday_gate" },
         };
       }
+      notes.intradayStreakWarning = decision.warning ?? null;
     }
   }
 
@@ -828,10 +826,6 @@ async function placeChecked(
   // The group cap is the tier's (`maxCorrelatedRiskGroups`): one for Novice,
   // none above it. Applied to every tier until 2026-10-16, it held a Wall
   // Street account to one open symbol at a time.
-  if (!isProtective) {
-    const paused = await lossSeriesRefusal(supabase, userId);
-    if (paused) return paused;
-  }
 
   if (!isProtective) {
     const [account, openPositions, entitlements, run] = await Promise.all([
@@ -1567,10 +1561,6 @@ async function placeLiveChecked(
         };
       }
     }
-  }
-  if (!isProtective) {
-    const paused = await lossSeriesRefusal(supabase, userId);
-    if (paused) return paused;
   }
 
   // Allocation/correlation ceilings (lib/risk/position-limits.ts) — the same

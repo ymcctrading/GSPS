@@ -12,6 +12,11 @@ const evaluateLiveCircuitBreaker = vi.fn();
 const recordOrderExecution = vi.fn();
 const killSwitchRefusal = vi.fn(() => null);
 const quotePrice = vi.fn();
+const series = vi.hoisted(() => ({ reading: { paused: false, note: null as string | null, consecutiveLosses: 0 } }));
+vi.mock("@/lib/risk/lossSeries", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/risk/lossSeries")>("@/lib/risk/lossSeries");
+  return { ...actual, readUserLossSeries: async () => series.reading };
+});
 
 vi.mock("@/lib/brokers/simulator", () => ({
   assetClassOf: vi.fn(),
@@ -153,6 +158,22 @@ describe("placeSimulatedOrder — live branch", () => {
     // The risk ceilings read the server's quote, never the ticket's price (F-01).
     quotePrice.mockReset().mockResolvedValue(100);
     limits.bypass = false;
+    series.reading = { paused: false, note: null, consecutiveLosses: 0 };
+  });
+
+  it("places a live entry during a losing streak and only warns (owner, 2026-12-16: \"Never restrict.\")", async () => {
+    readLiveAlpacaConnection.mockResolvedValue(connection);
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
+    evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
+    placeOrder.mockResolvedValue({ id: "alpaca-streak", status: "accepted" });
+    series.reading = { paused: true, note: "Warning: 5 losing trades in a row.", consecutiveLosses: 5 };
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", {
+      ...baseInput, entryMode: "advised", limitPrice: 100, referencePrice: 100,
+    });
+    expect(placeOrder).toHaveBeenCalled();
+    expect(result.status).toBe(200);
+    expect(result.body.code).toBeUndefined();
+    expect(String(result.body.warning)).toContain("Warning: 5 losing trades in a row.");
   });
 
   it("refuses a live options order — no live options infrastructure", async () => {
