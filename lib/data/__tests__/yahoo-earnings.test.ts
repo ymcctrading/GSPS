@@ -39,6 +39,14 @@ describe("Yahoo earnings dates", () => {
     expect(await fetchEarningsDates("KO", "2026-12-16")).toBeNull();
   });
 
+  it("a failed session read is not retried for 10 minutes, so one pass waits on Yahoo at most once", async () => {
+    const f = vi.fn(async () => { throw new Error("timeout"); });
+    vi.stubGlobal("fetch", f);
+    expect(await fetchEarningsDates("KO", "2026-12-16")).toBeNull();
+    expect(await fetchEarningsDates("PEP", "2026-12-16")).toBeNull();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
   it("a confirmed date or an estimated window inside the hold", () => {
     expect(earningsInside(["2027-01-05"], "2026-12-16", "2027-01-08")).toBe(true);
     expect(earningsInside(["2027-01-09"], "2026-12-16", "2027-01-08")).toBe(false);

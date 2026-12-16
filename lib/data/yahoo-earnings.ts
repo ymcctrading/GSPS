@@ -15,12 +15,25 @@ const TIMEOUT_MS = 8000;
 
 type Session = { cookie: string; crumb: string; at: number };
 let session: Session | null = null;
+/** When the last session read failed: no new attempt for 10 minutes, so one pass waits on fc.yahoo.com at most once. */
+let failedAt = 0;
+const RETRY_MS = 10 * 60_000;
 
-/** Test hook: forget the cached cookie and crumb. */
-export function resetYahooSession() { session = null; }
+/** Test hook: forget the cached cookie, crumb and failure. */
+export function resetYahooSession() { session = null; failedAt = 0; }
 
 async function readSession(force: boolean): Promise<Session> {
   if (!force && session && Date.now() - session.at < SESSION_MS) return session;
+  if (Date.now() - failedAt < RETRY_MS) throw new Error("Yahoo: session read failed recently");
+  try {
+    return await newSession();
+  } catch (err) {
+    failedAt = Date.now();
+    throw err;
+  }
+}
+
+async function newSession(): Promise<Session> {
   const r = await fetch("https://fc.yahoo.com/", { redirect: "manual", headers: UA, signal: AbortSignal.timeout(TIMEOUT_MS) });
   const raw = typeof r.headers.getSetCookie === "function" ? r.headers.getSetCookie() : [r.headers.get("set-cookie") ?? ""];
   const cookie = raw.filter(Boolean).map((c) => c.split(";")[0].trim()).filter(Boolean).join("; ");

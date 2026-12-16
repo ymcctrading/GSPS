@@ -973,6 +973,8 @@ export const XO2_ACTIONS = ["xo2_setup", "xo2_stockr", "xo2_wing", "xo2_gate", "
 const OPEN_ACTIONS = new Set(["xo2_entry", "xo2_cancel", "xo2_filled", "xo2_exit"]);
 const PAGE = 1000;
 const FINAL = new Set(["filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended"]);
+/** A trade's last row other than its condor wing shadows, which follow its xo2_closed row (round 5, item 2). */
+const lastRow = (list: EventRow[]) => [...list].reverse().find((r) => r.action !== "xo2_wing") ?? list[list.length - 1];
 const clientId = (...parts: string[]) => `xo2-${createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 20)}`;
 
 const TRADE_ACTIONS = ["xo2_entry", "xo2_cancel", "xo2_filled", "xo2_exit", "xo2_closed", "xo2_shadow", "xo2_wing", "xo2_skip", "xo2_error"];
@@ -1193,7 +1195,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     if (list[0].action !== "xo2_entry") continue;
     const first = parseRecord(list[0].note);
     if (!first) continue;
-    const last = list[list.length - 1];
+    const last = lastRow(list);
     const lastRec = parseRecord(last.note) ?? first;
     const leftToExpire = last.action === "xo2_closed" && /left to expire/.test(String(lastRec.exitReason ?? "")) && (expiryOf(first) ?? "") >= day;
     const certain = last.action === "xo2_filled" ? true : ["xo2_entry", "xo2_cancel", "xo2_exit"].includes(last.action) || leftToExpire ? false : null;
@@ -1229,7 +1231,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     if (list[0].action !== "xo2_entry") continue;
     if (Date.now() > deadline) { out.errors.push("xo2: run deadline reached"); return out; }
     try {
-      const last = list[list.length - 1];
+      const last = lastRow(list);
       const first = parseRecord(list[0].note);
       if (!first) continue;
       const lastRec = parseRecord(last.note) ?? first;
@@ -1384,6 +1386,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
             out.errors.push(`xo2 ${positionId}: expired ${expiry} in the money; waiting for the broker's exercise or assignment record`);
             continue;
           }
+          // A record but no readable positions: wait, so delivered stock is never left open (round 5, item 3).
+          if (recs.some(Boolean) && pos == null) { out.errors.push(`xo2 ${positionId}: exercise or assignment recorded, positions unreadable; waiting`); continue; }
           const matches = recs.some(Boolean) && Math.sign(shown) === Math.sign(x.shares) && Math.abs(shown) >= Math.abs(x.shares) - 1e-9;
           const sent = matches
             ? await placeOrder(creds, { symbol: held.underlying, qty: Math.abs(x.shares), side: x.shares > 0 ? "sell" : "buy", type: "market", clientOrderId: clientId(positionId, "exp-stock") })
@@ -1597,7 +1601,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   for (const list of trades.values()) {
     const first = parseRecord(list[0].note);
     if (!first || list[0].action !== "xo2_entry") continue;
-    const last = list[list.length - 1];
+    const last = lastRow(list);
     if (first.setupKey) attempted.add(`${first.setupKey}|${first.arm}|${first.kind}`);
     const lastRec = parseRecord(last.note) ?? first;
     if (OPEN_ACTIONS.has(last.action)) book.open.push({ arm: first.arm, kind: first.kind, maxLoss: lastRec.maxLoss ?? first.maxLoss ?? 0, underlying: first.underlying, direction: first.direction, signal: first.signal, legs: first.legs, filled: list.some((r) => r.action === "xo2_filled"), positionId: list[0].position_id });
@@ -1636,7 +1640,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
   /** Yahoo's earnings dates, read once per symbol a pass (null: unreadable or no upcoming date listed). */
   const earnMemo = new Map<string, Promise<string[] | null>>();
   const earnDates = (sym: string) => {
-    if (!earnMemo.has(sym)) earnMemo.set(sym, fetchEarningsDates(sym, day));
+    // Within 10 seconds of the pass's deadline Yahoo is not called; the date is "unknown" (round 5, item 4).
+    if (!earnMemo.has(sym)) earnMemo.set(sym, Date.now() > deadline - 10_000 ? Promise.resolve(null) : fetchEarningsDates(sym, day));
     return earnMemo.get(sym)!;
   };
   /**
