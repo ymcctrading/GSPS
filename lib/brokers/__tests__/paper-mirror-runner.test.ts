@@ -17,6 +17,7 @@ const alpaca = vi.hoisted(() => ({
   getOrderByClientId: vi.fn(),
   getAsset: vi.fn(async () => ({ symbol: "ETH/USD", tradable: true, minOrderSize: 0.001, minTradeIncrement: 0.000001, priceIncrement: 0.1 }) as Record<string, unknown>),
   getNetDeposits: vi.fn(async () => 30),
+  listOrders: vi.fn(async () => [] as unknown[]),
 }));
 vi.mock("@/lib/brokers/alpaca", () => alpaca);
 const liveConn = vi.hoisted(() => ({ readLiveAlpacaConnection: vi.fn(async () => null as unknown) }));
@@ -486,6 +487,30 @@ describe("runPaperMirror", () => {
       expect.objectContaining({ mode: "live" }),
       expect.objectContaining({ symbol: "LOW", qty: 3, side: "buy", type: "limit", limitPrice: 4 }),
     );
+  });
+
+  it("live: an open spends settled cash only; today's sale proceeds wait for T+1 (owner, 2026-12-16)", async () => {
+    liveSetup({ daytrade_count: 0 });
+    // $30 cash, $6 of it from a sale filled today: $24 settled, $6 above the reserve, one $4 share.
+    alpaca.listOrders.mockResolvedValueOnce([{ id: "s1", symbol: "XYZ", side: "sell", status: "filled", filled_qty: "2", filled_avg_price: "3", filled_at: new Date(NOW).toISOString(), type: "market" }]);
+    const { client } = fakeSupabase({ positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] });
+    alpaca.getPositions.mockResolvedValue([]);
+    alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
+    await runLiveMirror(client);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "live" }),
+      expect.objectContaining({ symbol: "LOW", qty: 1, side: "buy" }),
+    );
+  });
+
+  it("live: unreadable orders open nothing rather than risk unsettled cash", async () => {
+    liveSetup({ daytrade_count: 0 });
+    alpaca.listOrders.mockRejectedValueOnce(new Error("broker down"));
+    const { client } = fakeSupabase({ positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] });
+    alpaca.getPositions.mockResolvedValue([]);
+    await runLiveMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
   it("live: a stock the cash above $18 can't buy one share of is skipped and recorded", async () => {

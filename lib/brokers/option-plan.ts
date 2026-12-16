@@ -51,6 +51,7 @@
  */
 
 import { DAY_TRADE_LIMIT_ACTIVE } from "@/lib/brokers/day-trade-rule";
+import { settledCash } from "@/lib/brokers/settled-cash";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -585,14 +586,16 @@ export async function optionPlanPass(
   const weekday = nyWeekday(now);
   const equity = num(account.equity);
   const dayTrades = num(account.daytrade_count ?? NaN);
+  const recent = await listOrders(creds, { since: new Date(now - 30 * 86_400_000), maxPages: 1 });
   const optionsBp = num((account as unknown as { options_buying_power?: string }).options_buying_power);
-  const cash = Number.isFinite(optionsBp) ? Math.min(num(account.cash), optionsBp) : num(account.cash);
+  const brokerCash = Number.isFinite(optionsBp) ? Math.min(num(account.cash), optionsBp) : num(account.cash);
+  // Live is a cash account: a buy spends settled cash only (lib/brokers/settled-cash.ts).
+  const cash = mode === "live" ? settledCash(brokerCash, recent, now) : brokerCash;
   const budget = opts.fixedBudget != null ? Math.min(opts.fixedBudget, liveOptionBudget(equity, cash)) : liveOptionBudget(equity, cash);
   // The take-profit follows today's trade budget (the cash above the reserve): +50% while small.
   const tpGain = planTakeProfitGain(opts.fixedBudget != null ? opts.fixedBudget : budget);
   const tpLabel = `+${Math.round(tpGain * 100)}%`;
 
-  const recent = await listOrders(creds, { since: new Date(now - 30 * 86_400_000), maxPages: 1 });
   const planBuys = recent.filter((o) => o.side === "buy" && (o.client_order_id ?? "").startsWith(CLIENT_PREFIX) && num(o.filled_qty) > 0);
   // A resting take-profit that filled at the broker since the last run: on
   // live, its own record and a notice to the owner (owner, 2026-12-09).

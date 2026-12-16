@@ -180,6 +180,16 @@ describe("momentumPass", () => {
     expect((events[0] as { mode: string }).mode).toBe("live");
   });
 
+  it("live buys from settled cash only: today's sale proceeds wait for T+1 (owner, 2026-12-16)", async () => {
+    data.fetchMovers.mockResolvedValue({ gainers: [{ symbol: "RUN", pct: 30, price: 20 }], losers: [] });
+    data.fetchDayRanges.mockResolvedValue(new Map([["RUN", { price: 20, high: 20.2, low: 15 }]]));
+    data.fetchOptionSnapshots.mockResolvedValue({ RUN261127C00025000: quote(0.08, 0.06, 0.1) });
+    // $30 cash, $12 of it from a share sold today: $18 settled, nothing above the reserve.
+    alpaca.listOrders.mockResolvedValue([{ id: "s1", side: "sell", symbol: "XYZ", status: "filled", type: "market", filled_qty: "1", filled_avg_price: "12", filled_at: "2026-11-16T15:00:00Z" }]);
+    await momentumPass(supabase, creds, account, [], OPEN, new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+  });
+
   it("paper practices at the live size, and logs as paper", async () => {
     data.fetchMovers.mockResolvedValue({ gainers: [{ symbol: "RUN", pct: 30, price: 20 }], losers: [] });
     data.fetchDayRanges.mockResolvedValue(new Map([["RUN", { price: 20, high: 20.2, low: 15 }]]));

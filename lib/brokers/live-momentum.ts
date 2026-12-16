@@ -41,6 +41,7 @@
  */
 
 import { DAY_TRADE_LIMIT_ACTIVE } from "@/lib/brokers/day-trade-rule";
+import { settledCash } from "@/lib/brokers/settled-cash";
 import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -418,7 +419,9 @@ export async function momentumPass(
     return result;
   }
   const optionsBp = num((account as unknown as { options_buying_power?: string }).options_buying_power);
-  const cash = Number.isFinite(optionsBp) ? Math.min(num(account.cash), optionsBp) : num(account.cash);
+  const brokerCash = Number.isFinite(optionsBp) ? Math.min(num(account.cash), optionsBp) : num(account.cash);
+  // Live is a cash account: a buy spends settled cash only (lib/brokers/settled-cash.ts).
+  const cash = mode === "live" ? settledCash(brokerCash, recent, now) : brokerCash;
   // Paper practices the same picks at the live account's size, not its own $100,000.
   const budget = opts.fixedBudget != null ? Math.min(opts.fixedBudget, liveOptionBudget(equity, cash)) : liveOptionBudget(equity, cash);
   try {

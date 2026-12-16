@@ -316,6 +316,25 @@ describe("optionPlanPass", () => {
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
+  it("live buys from settled cash only: a sale filled today waits for T+1; paper is unchanged (owner, 2026-12-16)", async () => {
+    // $30 cash; $12 of it from a contract sold today leaves $18 settled, nothing above the reserve.
+    const sale = (at: string) => [{ id: "s1", side: "sell", symbol: "OLD261120C00010000", status: "filled", type: "limit", filled_qty: "1", filled_avg_price: "0.12", filled_at: at }];
+    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(0.1, 0.09, 0.3) });
+    alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
+    alpaca.listOrders.mockResolvedValue(sale("2026-11-16T15:00:00Z"));
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).not.toHaveBeenCalledWith(creds, expect.objectContaining({ side: "buy" }));
+    // Paper keeps its own cash: the same sale holds nothing back there.
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11, { mode: "paper", fixedBudget: 10 });
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: CALL, side: "buy" }));
+    alpaca.placeOrder.mockClear();
+    // Friday's sale settled Monday: live buys again.
+    alpaca.listOrders.mockResolvedValue(sale("2026-11-13T15:00:00Z"));
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: CALL, side: "buy" }));
+  });
+
   it("live buys nothing below options level 2, or when the broker reports no level", async () => {
     const r = await optionPlanPass(supabase, creds, { ...account, options_trading_level: 1, options_approved_level: 1 }, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
