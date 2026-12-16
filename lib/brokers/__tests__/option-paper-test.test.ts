@@ -745,6 +745,21 @@ describe("runOptionPaperV2", () => {
     expect(selects.some((q) => !q.cols.includes("note") && q.filters.includes("action in"))).toBe(true);
   });
 
+  it("A2(b): a setup whose TP1 is first seen touched on this pass is not entered on the same pass", async () => {
+    // Today's 11:00 bar reaches TP1 (108); price then pulls back but stays beyond the opening range.
+    const touched = sessionBars(TODAY, 6, (i) => (i < 2 ? { h: 101, l: 99, v: 200 } : i === 3 ? { h: 108.2, l: 100.5, c: 101.5, v: 200 } : { h: 102, l: 100.5, c: 101.5, v: 200 }));
+    data.fetchBarsBatch.mockImplementation(async (syms: string[], tf: string) => new Map(syms.map((s) => [s, tf === "1Day" ? [] : touched])));
+    data.fetchBars.mockImplementation(async (_s: string, tf: string) => (tf === "1Day" ? daily : [...history, ...touched]));
+    const plan: Row = {
+      id: 2, created_at: "2026-12-14T15:05:00Z", action: "xo2_setup", position_id: "sp", status: "first", broker_order_id: null,
+      note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", direction: "bullish", legs: [], signal: "Execute", band: "7-9", setup: SETUP_REC })}`,
+    };
+    const { client, inserted } = fakeSupabase([prevGateRow(), plan], [SETUP]);
+    await runOptionPaperV2(client, creds, NOW);
+    expect(parse(inserted.find((x) => x.action === "xo2_stockr")!).stockR).toMatchObject({ hit: "tp1" });
+    expect(inserted.filter((x) => x.action === "xo2_entry" && x.status === "sending" && parse(x).setupKey === "ABC:bullish:101:99")).toHaveLength(0);
+  });
+
   it("item 2: the broker's positions are read once, before this pass sends any order", async () => {
     const { client } = fakeSupabase([prevGateRow()], [SETUP]);
     await runOptionPaperV2(client, creds, NOW);

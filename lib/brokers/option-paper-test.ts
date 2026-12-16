@@ -1551,7 +1551,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
         return dayBatch.get(k)!;
       };
       const pendingSyms = [...new Set(pending.map(([, v]) => v.rec.underlying))].sort();
-      for (const [, v] of pending) {
+      for (const [k, v] of pending) {
         const st = v.rec.setup;
         if (!st) continue;
         const long = (v.rec.direction ?? "bullish") === "bullish";
@@ -1567,7 +1567,8 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
           // Bars that opened after the signal and were usable by now.
           const usable = availableBars(session, { timeframe: "15Min", assetClass: "us_equity", delayMs, evaluatedAt: new Date(now) }).filter((b) => Date.parse(b.t) >= signalMs);
           const o = stockROutcome(v.rec.direction ?? "bullish", st.entry, st.stop, st.tp1, usable);
-          if (o) { await log(randomUUID(), "xo2_stockr", { ...v.rec, stockR: { ...o, basis: "MODELED: entered at the plan's entry at signal time; stop or TP1, first usable 15-minute bar; both in one bar read as the stop" } }, null, o.hit); break; }
+          // A2(b): a stop or TP1 touched before entry ends the setup's eligibility on this pass too (fresh review, finding 1).
+          if (o) { await log(randomUUID(), "xo2_stockr", { ...v.rec, stockR: { ...o, basis: "MODELED: entered at the plan's entry at signal time; stop or TP1, first usable 15-minute bar; both in one bar read as the stop" } }, null, o.hit); resolved.add(k); break; }
         }
       }
     } catch (err) {
