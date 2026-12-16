@@ -76,6 +76,7 @@ import {
   getOrder,
   getOrderByClientId,
   getPositions,
+  listOrders,
   placeExitOrder,
   placeOrder,
   placeSpreadOrder,
@@ -93,6 +94,7 @@ import { noticeLiveEvent, noticeOpenCount } from "@/lib/brokers/live-notice";
 import { momentumPass } from "@/lib/brokers/live-momentum";
 import { LIVE_SAME_DAY_DAYS, PAPER_TEST_DAYS, optionPlanPass, readOptionPrefs, type PlanStockLine } from "@/lib/brokers/option-plan";
 import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
+import { LIVE_ACCOUNT_IS_CASH, settledCash } from "@/lib/brokers/settled-cash";
 import { OWNER_TEST_MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
 import { nyDate } from "@/lib/brokers/live-momentum";
 import { readPlanScores } from "@/lib/automation/portfolio-manager";
@@ -1222,7 +1224,11 @@ async function mirrorPass(
     // was funded): the first step, never equity read as all gain.
     const deposits = await getNetDeposits(creds).catch(() => NaN);
     const netDeposits = deposits > 0 ? deposits : NaN;
-    const scaled = scaleSimForLive(simAll, mirror, scaleOf, equity, num(account.cash), { tradingGain: equity - netDeposits, lots });
+    // Live is a cash account: an open spends settled cash only (lib/brokers/settled-cash.ts).
+    // Unreadable orders leave no cash to spend this run rather than risk unsettled money.
+    const recentOrders = await listOrders(creds, { since: new Date(Date.now() - 7 * 86_400_000), maxPages: 1 }).catch(() => null);
+    const cash = recentOrders ? settledCash(num(account.cash), recentOrders, Date.now()) : LIVE_ACCOUNT_IS_CASH ? 0 : num(account.cash);
+    const scaled = scaleSimForLive(simAll, mirror, scaleOf, equity, cash, { tradingGain: equity - netDeposits, lots });
     sim = scaled.lines;
     // What the small account could not take is recorded once per position,
     // and only while the open would otherwise have been placed (in session,
