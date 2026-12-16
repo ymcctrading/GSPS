@@ -37,6 +37,21 @@ history and rationale.
   rule about the method goes in the private files, with one neutral line here
   if every session needs it.
 
+## Directive discipline (owner: Chuck)
+1. The owner's explicit instruction beats any inference. If an instruction is ambiguous,
+   ask ONE question before acting. Never substitute your own interpretation.
+2. Do exactly what was asked. No extra files, refactors, or "improvements".
+   If you think something else is needed, state it in one line and wait.
+3. Numbers: report only what a run printed, with date and time (ET).
+   If not measured, write "NOT MEASURED". If you lack information, say
+   "I don't have enough information" instead of guessing.
+4. Before saying done: list each owner instruction and show where it was met
+   (file, test or output). Mark any unmet one as UNMET.
+5. Quote the owner's words for any mandate you rely on. Do not paraphrase a rule.
+6. Enforced elsewhere (do not try to bypass): edits to place-order.ts, kill switches,
+   AUTONOMOUS_PROVING_PERIOD, and merges to main.
+7. After every correction by the owner, add the rule here.
+
 ## Context efficiency — standing (2026-10-30, project owner)
 
 1. Load only what the task needs. Search (`grep`, the index) before reading
