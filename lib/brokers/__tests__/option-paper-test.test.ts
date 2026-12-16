@@ -326,7 +326,9 @@ describe("runOptionPaperV2", () => {
       note: `${V2.tag} ${JSON.stringify({ v: "v2", kind: "single", arm: "A", underlying: "ABC", setupKey: "ABC:bullish:101:99", legs: [], surge: { beyond: true } })}`,
     };
     const { client, inserted } = fakeSupabase([prevGate], [SETUP]);
-    const r = await runOptionPaperV2(client, creds, NOW);
+    // A3.4 read literally ("any"): kept as a mode so the strict reading stays tested.
+    (V2 as { overlap: string }).overlap = "any";
+    const r = await runOptionPaperV2(client, creds, NOW).finally(() => { (V2 as { overlap: string }).overlap = "outside-or-opposite"; });
     expect(r.errors).toEqual([]);
     expect(inserted.find((x) => x.action === "xo2_gate")!.status).toBe("pass");
     // Arm B at the mid: the 107 call; arm C at the natural side; arm B-F (A4.1) the same 107 call on its own row.
@@ -454,7 +456,7 @@ describe("runOptionPaperV2", () => {
       expect(ov.length).toBeGreaterThan(0);
       expect(String(ov[0].note)).toMatch(/held outside this test/);
     } finally {
-      v.overlap = "any";
+      v.overlap = "outside-or-opposite";
     }
   });
 

@@ -160,7 +160,7 @@ export const V2 = {
    * A3.4 in contracts: "any" blocks a contract any position on the paper account holds (as written);
    * "outside-or-opposite" blocks one held outside this test, or held by the test on the other side.
    */
-  overlap: "any" as "any" | "outside-or-opposite",
+  overlap: "outside-or-opposite" as "any" | "outside-or-opposite",
   /** Debit re-send: once, at mid + $0.01, the same day. */
   resendStep: 0.01,
   /** Minutes an entry may rest before its one re-send. */
