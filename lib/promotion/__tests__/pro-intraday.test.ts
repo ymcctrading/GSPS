@@ -29,10 +29,14 @@ describe("canEnterNewIntradayPosition", () => {
     expect(canEnterNewIntradayPosition(CLEAN, 3).allowed).toBe(true);
   });
 
-  it("blocks on the daily loss lock before anything else", () => {
+  it("warns at the daily loss level and never blocks (owner, 2026-12-16)", () => {
     const decision = canEnterNewIntradayPosition({ ...CLEAN, dailyLossPct: 3.5 }, 3);
-    expect(decision.allowed).toBe(false);
-    expect(decision.reason).toMatch(/daily loss lock/i);
+    expect(decision.allowed).toBe(true);
+    expect(decision.reason).toBeNull();
+    expect(decision.warning).toMatch(/losses today have reached 3%.*Nothing is blocked/);
+    const both = canEnterNewIntradayPosition({ ...CLEAN, dailyLossPct: 3.5, consecutiveLosses: 2 }, 3);
+    expect(both.allowed).toBe(true);
+    expect(both.warning).toMatch(/3%.*2 intraday trades stopped out/);
   });
 
   it("warns after the consecutive-loss threshold and never blocks (owner, 2026-12-16)", () => {

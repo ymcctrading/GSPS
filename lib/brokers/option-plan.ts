@@ -68,7 +68,7 @@ import {
 } from "@/lib/brokers/alpaca";
 import { fetchDayRanges, fetchOptionSnapshots } from "@/lib/data/alpaca";
 import { chooseLiveContract, ceilTick, liveOptionBudget, type ChainSnapshot } from "@/lib/brokers/live-options";
-import { MOMENTUM_DAY_LOSS_HOLD, MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWeekday } from "@/lib/brokers/live-momentum";
+import { dayLossWarning, MOMENTUM_EQUITY_FLOOR, nyDate, nyMinutes, nyWeekday } from "@/lib/brokers/live-momentum";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import { EXECUTE_SCORE_THRESHOLD } from "@/lib/scoring/weights";
@@ -381,7 +381,7 @@ export function planEntryHold(g: PlanGateInput): string | null {
     if (!(g.toClose >= OPTION_PLAN.entryStopsBeforeCloseMin)) return "Too close to the close for an entry.";
   }
   if (!(g.equity >= MOMENTUM_EQUITY_FLOOR)) return `Account under the $${MOMENTUM_EQUITY_FLOOR} floor.`;
-  if (!(g.lastEquity > 0) || (g.equity - g.lastEquity) / g.lastEquity <= -MOMENTUM_DAY_LOSS_HOLD) return `Account down ${MOMENTUM_DAY_LOSS_HOLD * 100}% or more today.`;
+  // Down on the day warns and never holds (owner, 2026-12-16): `dayLossWarning`.
   const cap = g.equity < OPTION_PLAN.smallAccount ? 1 : OPTION_PLAN.maxOpen;
   if (g.openContracts >= cap) return `${cap} trade${cap === 1 ? "" : "s"} already open${cap === 1 ? ` (under $${OPTION_PLAN.smallAccount})` : ""}.`;
   if (!(g.dayTradesFree >= OPTION_PLAN.dayTradeReserve)) return "No day trade free to keep in reserve for an emergency exit.";
@@ -759,6 +759,9 @@ export async function optionPlanPass(
   // Losses in a row warn and never hold (owner, 2026-12-16).
   const streakWarning = planLossStreakWarning(gate);
   if (streakWarning) result.held.push(`plan: ${streakWarning}`);
+  // So does a day's loss (owner, 2026-12-16).
+  const lossWarning = dayLossWarning(gate);
+  if (lossWarning) result.held.push(`plan: ${lossWarning}`);
   if (hold) {
     result.held.push(`plan: ${hold}`);
     return result;

@@ -82,8 +82,8 @@ export function RiskResetChecklist() {
           <ShieldAlert className="h-4 w-4 text-bear" /> Reset checklist
         </CardTitle>
         <CardDescription>
-          {status.reason ?? "Your account is in a cooldown."} New entries resume once this is complete and any
-          hold still running has ended. Closing or protecting a position is never held.
+          {status.reason ?? "Your account is in a cooldown."} New entries carry a warning until this is complete
+          and any cooldown still running has ended. Nothing is blocked: orders still go through.
         </CardDescription>
       </CardHeader>
       <CardContent>

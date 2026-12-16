@@ -1433,11 +1433,12 @@ async function placeLiveOrder(
   isProtective: boolean,
   existing: { side: "long" | "short"; qty: number } | null,
 ): Promise<PlacedOrder> {
-  let shortWarning: string | null = null;
+  // Every warning met on the way rides on the accepted order, in order.
+  const warnings: string[] = [];
   const placed = await placeLiveChecked(supabase, userId, input, isProtective, existing, (w) => {
-    shortWarning = w;
+    if (w) warnings.push(w);
   });
-  return withWarning(placed, shortWarning);
+  return withWarning(placed, warnings.length > 0 ? warnings.join(" ") : null);
 }
 
 async function placeLiveChecked(
@@ -1452,18 +1453,12 @@ async function placeLiveChecked(
     return { status: 400, body: { error: "Live options trading isn't supported yet — options are paper-only.", code: "live_options_unsupported" } };
   }
 
-  // Live-only trade-loss cascade restriction (lib/risk/live-trade-loss.ts):
-  // a 50% allocated-funds loss on any live position restricts new live
-  // entries until GSPS School re-completion, same "exits always available"
-  // exception the kill switch already follows above.
+  // Live-only trade-loss cascade record (lib/risk/live-trade-loss.ts): a
+  // recorded 50% loss event warns on a new live entry and never refuses it
+  // (owner, 2026-12-16: "the live trades should only give a warning. Never
+  // restrict."). Exits were never held by it.
   if (!isProtective && (await isLiveTradingRestricted(supabase, userId))) {
-    return {
-      status: 403,
-      body: {
-        error: "Live trading is restricted after a 50% loss event. Complete GSPS School re-verification to resume.",
-        code: "live_trading_restricted",
-      },
-    };
+    warn("Warning: this account has a recorded 50% loss on a live trade. Consider reviewing before adding risk.");
   }
 
   const connection = await readLiveAlpacaConnection(supabase, userId);
@@ -1531,16 +1526,10 @@ async function placeLiveChecked(
       // A stop, close or reduction goes through whatever failed; an entry
       // is held on an unread risk state and fails on anything else.
       if (!isProtective && !(err instanceof CircuitStateUnreadableError)) throw err;
+      // The breaker only warns now (owner, 2026-12-16), so an unread state
+      // holds nothing either; the entry carries a note that it wasn't read.
       console.error(`risk: live circuit breaker not evaluated — ${err instanceof Error ? err.message : String(err)}`);
-      if (!isProtective) {
-        return {
-          status: 503,
-          body: {
-            error: "The account's risk state couldn't be read, so no new entry was placed. Stops and closes still go through.",
-            code: "risk_state_unreadable",
-          },
-        };
-      }
+      if (!isProtective) warn("Warning: the account's loss and drawdown state couldn't be read, so this entry went through unchecked against it.");
     }
     if (gate) {
       // `gateResolvedAction` (lib/risk/cooldown.ts) applies the disclosed
@@ -1553,12 +1542,13 @@ async function placeLiveChecked(
       // close," but `lib/risk/cooldown.ts` had no caller anywhere in the
       // codebase, so nothing actually enforced that at this, the one live call
       // site it applies to.
+      //
+      // Since 2026-12-16 the percentage breaker warns and never refuses
+      // (owner: "the live trades should only give a warning. Never
+      // restrict."): its reason rides on the accepted entry.
       const cooldownGate = gateResolvedAction(isProtective ? "position_reduce" : "new_entry", gate.decision);
-      if (!cooldownGate.allowed) {
-        return {
-          status: 409,
-          body: { error: cooldownGate.reason, code: "risk_cooldown", riskState: gate.decision.state },
-        };
+      if (!cooldownGate.allowed && !isProtective) {
+        warn(`Warning: ${cooldownGate.reason ?? `the account is in its ${gate.decision.state} loss state`}. Consider stopping to review before adding risk.`);
       }
     }
   }

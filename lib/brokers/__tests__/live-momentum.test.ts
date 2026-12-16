@@ -22,6 +22,7 @@ vi.mock("@/lib/data/alpaca", () => data);
 import { chooseLiveContract, liveOptionBudget } from "@/lib/brokers/live-options";
 import {
   momentumEntryHold,
+  dayLossWarning,
   momentumExit,
   momentumPass,
   moverCandidates,
@@ -129,7 +130,11 @@ describe("momentum rules", () => {
     // A half day closing at 1 PM: no entry at 12:09.
     expect(momentumEntryHold({ ...gate, minutes: 12 * 60 + 9, toClose: 51 })).toMatch(/entry window/);
     expect(momentumEntryHold({ ...gate, equity: 14 })).toMatch(/floor/);
-    expect(momentumEntryHold({ ...gate, equity: 26 })).toMatch(/down 10%/);
+    // Down on the day warns and never holds (owner, 2026-12-16).
+    expect(momentumEntryHold({ ...gate, equity: 26 })).toBeNull();
+    expect(dayLossWarning({ ...gate, equity: 26 })).toMatch(/Warning: account down 10%.*Nothing is held/);
+    expect(dayLossWarning({ ...gate, lastEquity: 0 })).toMatch(/Warning/);
+    expect(dayLossWarning(gate)).toBeNull();
     expect(momentumEntryHold({ ...gate, openContracts: 3 })).toMatch(/3 contracts already open/);
     expect(momentumEntryHold({ ...gate, boughtToday: 3 })).toMatch(/3 bought today/);
     expect(momentumEntryHold({ ...gate, halted: true })).toMatch(/halted/);
