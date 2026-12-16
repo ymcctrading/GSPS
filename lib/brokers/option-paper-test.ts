@@ -3,7 +3,7 @@
  * (the one-week iron condor test), which was frozen but never traded.
  *
  * The rules are the owner's private pre-registration
- * (options-ic-test/EXP-OPT-v2.frozen-6626a091.md in project files). Its hash
+ * (options-ic-test/EXP-OPT-v2.frozen-229fc772.md in project files). Its hash
  * goes into `V2.preregSha256` only on the owner's word (FREEZE.md); the
  * runner does nothing while it is unset. A change to the rules is a new variant.
  *
@@ -106,9 +106,9 @@ export const V2 = {
   tag: "EXP-OPT v2",
   /**
    * The frozen pre-registration's sha256 (FREEZE.md): v2 frozen 2026-12-16 with A1-A6 and the owner's
-   * A3.4-R1 (EXP-OPT-v2.frozen-6626a091.md). Null: not frozen, so the runner does nothing.
+   * A3.4-R1, and A7 (arm S follows A3.4-R1; EXP-OPT-v2.frozen-229fc772.md). Null: not frozen, so the runner does nothing.
    */
-  preregSha256: "6626a091f796c9f6d0c13625656492bde3b7817a309f8b2af44c13c1312ac9bf" as string | null,
+  preregSha256: "229fc772aa93d5619e42eb820a2a05198ff2b9950d31199136fada5119d2f22a" as string | null,
   /**
    * A3.3 and A5 (owner's card, 2026-12-16 "This is correct": 26 weeks of entries for every arm): entries
    * for 182 calendar days from the first session the runner logs (read from its own first row); positions
@@ -1664,7 +1664,7 @@ export async function runOptionPaperV2(supabase: SupabaseClient, creds: AlpacaCr
     return { dates, block };
   };
   /**
-   * A3.4 in contracts, as the owner's A3.4-R1 (C, C-F) and A6 (S) have it: a contract is blocked as "overlap"
+   * A3.4 in contracts, as the owner's A3.4-R1 has it for C, C-F and (A7) S: a contract is blocked as "overlap"
    * only when (a) it is held outside this test (the broker's quantity outside the range this test can hold:
    * the app's own options plan), or (b) this test holds it on the other side, in any arm. Arms on the same
    * side never block each other; the shared contracts and the other arms' positions are returned so the
