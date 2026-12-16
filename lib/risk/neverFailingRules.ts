@@ -48,7 +48,7 @@ export const NEVER_FAILING_RULES: NeverFailingRule[] = [
   { n: 14, rule: "Never get out of the market because you have lost patience, or in because you are anxious from waiting.", status: "person" },
   { n: 15, rule: "Avoid taking small profits and big losses.", status: "enforced", where: "lib/gann/exitRules.ts", note: "No fixed target; the stop trails on structure." },
   { n: 16, rule: "Never cancel a stop after placing it.", status: "enforced", where: "lib/trade/place-order.ts", note: "Protective orders are never blocked by any gate." },
-  { n: 17, rule: "Avoid getting in and out too often.", status: "enforced", where: "lib/risk/lossSeries.ts", note: "Three losses in a row pause new entries." },
+  { n: 17, rule: "Avoid getting in and out too often.", status: "enforced", where: "lib/risk/lossSeries.ts", note: "Three losses in a row bring a stop-and-review warning; nothing is blocked (owner, 2026-12-16)." },
   { n: 18, rule: "Be just as willing to sell short as to buy.", status: "enforced", where: "lib/gann/entryTrigger.ts", note: "Every entry rule has its short mirror." },
   { n: 19, rule: "Never buy because a price is low or sell short because it is high.", status: "enforced", where: "lib/gann/entryTrigger.ts", note: "Entries need a crossing of an old level, not a price level alone." },
   { n: 20, rule: "Pyramid only after resistance levels are crossed.", status: "enforced", where: "lib/gann/pyramid.ts" },

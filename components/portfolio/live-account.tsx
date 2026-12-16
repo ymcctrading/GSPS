@@ -296,7 +296,9 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
       const body = await res.json().catch(() => ({}));
       if (!res.ok) onDone({ tone: "bad", text: typeof body.error === "string" ? body.error : `The order failed (${res.status}).` });
       else {
-        onDone({ tone: "ok", text: `Live buy sent: ${q} ${symbol.trim().toUpperCase()}.` });
+        // A losing streak warns and never blocks (owner, 2026-12-16): show any warning.
+        const warning = typeof body.warning === "string" && body.warning ? ` ${body.warning}` : "";
+        onDone({ tone: "ok", text: `Live buy sent: ${q} ${symbol.trim().toUpperCase()}.${warning}` });
         setSymbol(""); setQty(""); setLimit(""); setStop(""); setTarget("");
       }
     } catch (e) {

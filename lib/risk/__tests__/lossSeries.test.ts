@@ -53,7 +53,9 @@ describe("readLossSeries (series-of-losses pause)", () => {
     expect(r.resumesOn).toBe("2026-10-30");
     expect(r.losses.map((l) => l.symbol)).toEqual(["MSFT", "IWM", "AMD"]);
     expect(r.note).toContain("MSFT Oct 28, -$3.94; IWM Oct 28, -$2.84; AMD Oct 9, -$77.16");
-    expect(r.note).toContain("resume Fri, Oct 30");
+    expect(r.note).toMatch(/^Warning: 3 losing trades in a row/);
+    expect(r.note).toContain("this warning shows through Thu, Oct 29");
+    expect(r.note).toContain("Nothing is blocked: orders still go through.");
     expect(readLossSeries(trades, new Date("2026-10-30T13:00:00Z")).paused).toBe(false);
   });
 

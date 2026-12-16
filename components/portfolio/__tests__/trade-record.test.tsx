@@ -50,8 +50,8 @@ describe("TradeRecord", () => {
     expect(await screen.findByText("Your record (3)")).toBeTruthy();
     fireEvent.click(screen.getByText("Your record (3)"));
 
-    expect(await screen.findByText(/3 losses in a row; paused from Nov 5, entries resumed Nov 9\./)).toBeTruthy();
-    expect(screen.getByText(/started a pause on new entries/)).toBeTruthy();
+    expect(await screen.findByText(/3 losses in a row; review window from Nov 5, cleared Nov 9\./)).toBeTruthy();
+    expect(screen.getByText(/opened a review window/)).toBeTruthy();
     expect(screen.getAllByText(/Stop/).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getAllByText("Add a note")[0]);

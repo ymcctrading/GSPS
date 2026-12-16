@@ -12,6 +12,11 @@ const evaluateLiveCircuitBreaker = vi.fn();
 const recordOrderExecution = vi.fn();
 const killSwitchRefusal = vi.fn(() => null);
 const quotePrice = vi.fn();
+const series = vi.hoisted(() => ({ reading: { paused: false, note: null as string | null, consecutiveLosses: 0 } }));
+vi.mock("@/lib/risk/lossSeries", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/risk/lossSeries")>("@/lib/risk/lossSeries");
+  return { ...actual, readUserLossSeries: async () => series.reading };
+});
 
 vi.mock("@/lib/brokers/simulator", () => ({
   assetClassOf: vi.fn(),
@@ -33,9 +38,13 @@ vi.mock("@/lib/brokers/alpaca", () => ({
   getPositions: (...args: unknown[]) => getPositions(...args),
   getOpenOrdersNested: (...args: unknown[]) => getOpenOrdersNested(...args),
 }));
-vi.mock("@/lib/risk/service", () => ({
-  evaluateLiveCircuitBreaker: (...args: unknown[]) => evaluateLiveCircuitBreaker(...args),
-}));
+vi.mock("@/lib/risk/service", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/risk/service")>("@/lib/risk/service");
+  return {
+    CircuitStateUnreadableError: actual.CircuitStateUnreadableError,
+    evaluateLiveCircuitBreaker: (...args: unknown[]) => evaluateLiveCircuitBreaker(...args),
+  };
+});
 vi.mock("@/lib/risk/live-trade-loss", () => ({
   isLiveTradingRestricted: vi.fn(() => Promise.resolve(false)),
 }));
@@ -153,6 +162,22 @@ describe("placeSimulatedOrder — live branch", () => {
     // The risk ceilings read the server's quote, never the ticket's price (F-01).
     quotePrice.mockReset().mockResolvedValue(100);
     limits.bypass = false;
+    series.reading = { paused: false, note: null, consecutiveLosses: 0 };
+  });
+
+  it("places a live entry during a losing streak and only warns (owner, 2026-12-16: \"Never restrict.\")", async () => {
+    readLiveAlpacaConnection.mockResolvedValue(connection);
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
+    evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
+    placeOrder.mockResolvedValue({ id: "alpaca-streak", status: "accepted" });
+    series.reading = { paused: true, note: "Warning: 5 losing trades in a row.", consecutiveLosses: 5 };
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", {
+      ...baseInput, entryMode: "advised", limitPrice: 100, referencePrice: 100,
+    });
+    expect(placeOrder).toHaveBeenCalled();
+    expect(result.status).toBe(200);
+    expect(result.body.code).toBeUndefined();
+    expect(String(result.body.warning)).toContain("Warning: 5 losing trades in a row.");
   });
 
   it("refuses a live options order — no live options infrastructure", async () => {
@@ -185,16 +210,49 @@ describe("placeSimulatedOrder — live branch", () => {
     expect((result.body as { code: string }).code).toBe("live_equity_unreadable");
   });
 
-  it("blocks the order when the risk gate disallows new entries", async () => {
+  it("places the order with a warning after a recorded 50% loss event (owner, 2026-12-16)", async () => {
+    const { isLiveTradingRestricted } = await import("@/lib/risk/live-trade-loss");
+    vi.mocked(isLiveTradingRestricted).mockResolvedValueOnce(true);
     readLiveAlpacaConnection.mockResolvedValue(connection);
-    getAccount.mockResolvedValue({ equity: "450", cash: "450" });
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
+    evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
+    placeOrder.mockResolvedValue({ id: "alpaca-restricted", status: "accepted" });
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", {
+      ...baseInput, entryMode: "advised", limitPrice: 100, referencePrice: 100,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.code).toBeUndefined();
+    expect(String(result.body.warning)).toMatch(/recorded 50% loss/);
+  });
+
+  it("places the order with a warning when the risk state can't be read (owner, 2026-12-16)", async () => {
+    const { CircuitStateUnreadableError } = await import("@/lib/risk/service");
+    readLiveAlpacaConnection.mockResolvedValue(connection);
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
+    evaluateLiveCircuitBreaker.mockRejectedValue(new CircuitStateUnreadableError("timeout"));
+    placeOrder.mockResolvedValue({ id: "alpaca-unread", status: "accepted" });
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", {
+      ...baseInput, entryMode: "advised", limitPrice: 100, referencePrice: 100,
+    });
+    expect(result.status).toBe(200);
+    expect(placeOrder).toHaveBeenCalled();
+    expect(String(result.body.warning)).toMatch(/couldn't be read/);
+  });
+
+  it("places the order with a warning when the risk gate is in a loss state (owner, 2026-12-16: \"Never restrict.\")", async () => {
+    readLiveAlpacaConnection.mockResolvedValue(connection);
+    getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({
       decision: { newEntriesAllowed: false, state: "hard_cooldown", reason: "48h loss reached 5%." },
     });
-    const result = await placeSimulatedOrder(stubSupabase(), "u1", baseInput);
-    expect(result.status).toBe(409);
-    expect((result.body as { code: string }).code).toBe("risk_cooldown");
-    expect(placeOrder).not.toHaveBeenCalled();
+    placeOrder.mockResolvedValue({ id: "alpaca-cooldown", status: "accepted" });
+    const result = await placeSimulatedOrder(stubSupabase(), "u1", {
+      ...baseInput, entryMode: "advised", limitPrice: 100, referencePrice: 100,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.code).toBeUndefined();
+    expect(placeOrder).toHaveBeenCalled();
+    expect(String(result.body.warning)).toContain("Warning: 48h loss reached 5%.");
   });
 
   it("refuses a new live position with no stop, before any order is sent (A-STOP-01, Q1)", async () => {

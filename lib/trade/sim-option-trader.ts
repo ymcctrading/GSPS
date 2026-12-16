@@ -16,7 +16,7 @@
  *   strike 3 points out of the money and never further, open interest of 100
  *   or more, a small spread. The same-day lane keeps today's expiration.
  * - **Entry gates.** `planEntryHold` (Monday to Thursday, not in the last 15
- *   minutes, two open at most, halted, loss streak, floor) and the away and
+ *   minutes, two open at most, halted, floor; a loss streak only warns) and the away and
  *   rest windows the manager already holds.
  * - **Exit watch.** Each pass: sold at +100% (+50% while the budget is small),
  *   at half its cost, back at its cost once it has been up 50%, when the

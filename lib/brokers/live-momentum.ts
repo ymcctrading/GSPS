@@ -91,7 +91,7 @@ export const MOMENTUM = {
   strikeBand: 0.5,
 } as const;
 
-/** The owner's floor and day-loss hold, as the live mirror keeps them. */
+/** The owner's floor (a hold) and day-loss level (a warning only since 2026-12-16), as the live mirror keeps them. */
 export const MOMENTUM_EQUITY_FLOOR = LIVE_ACCOUNT_RESERVE;
 export const MOMENTUM_DAY_LOSS_HOLD = 0.1;
 const PDT_EQUITY = 25_000;
@@ -206,6 +206,18 @@ export interface MomentumGateInput {
 }
 
 /**
+ * The down-on-the-day warning, or null. It never holds an entry (owner,
+ * 2026-12-16: "the live trades should only give a warning. Never restrict.").
+ * An unread prior equity reads as down, as the hold read it.
+ */
+export function dayLossWarning(g: { equity: number; lastEquity: number }): string | null {
+  if (!(g.lastEquity > 0) || (g.equity - g.lastEquity) / g.lastEquity <= -MOMENTUM_DAY_LOSS_HOLD) {
+    return `Warning: account down ${MOMENTUM_DAY_LOSS_HOLD * 100}% or more today (or its prior equity unread). Nothing is held.`;
+  }
+  return null;
+}
+
+/**
  * Why no entry is made this run, or null when one may be. With the day
  * trades used, a contract may still be bought and held to the next session
  * (selling it then is no day trade), except on Friday: the owner wants out
@@ -218,7 +230,7 @@ export function momentumEntryHold(g: MomentumGateInput): string | null {
     return "Outside the entry window (10:00 to 15:00 New York, and not within 80 minutes of the close).";
   }
   if (!(g.equity >= MOMENTUM_EQUITY_FLOOR)) return `Account under the $${MOMENTUM_EQUITY_FLOOR} floor.`;
-  if (!(g.lastEquity > 0) || (g.equity - g.lastEquity) / g.lastEquity <= -MOMENTUM_DAY_LOSS_HOLD) return `Account down ${MOMENTUM_DAY_LOSS_HOLD * 100}% or more today.`;
+  // Down on the day warns and never holds (owner, 2026-12-16): `dayLossWarning`.
   if (g.openContracts >= MOMENTUM.maxOpen) return `${MOMENTUM.maxOpen} contracts already open.`;
   if (g.boughtToday >= MOMENTUM.maxEntriesADay) return `${MOMENTUM.maxEntriesADay} bought today already.`;
   if (!(g.dayTradesFree >= 1) && g.weekday === 5) {
@@ -413,6 +425,8 @@ export async function momentumPass(
     minutes, toClose, weekday: nyWeekday(now), marketOpen, halted: tradingDisabled(), equity, lastEquity, dayTrades,
     openContracts: stillHeld.length, boughtToday: boughtTodaySyms.size, dayTradesFree: free,
   });
+  const lossWarning = dayLossWarning({ equity, lastEquity });
+  if (lossWarning) result.held.push(`momentum: ${lossWarning}`);
   if (hold) {
     result.held.push(`momentum: ${hold}`);
     return result;

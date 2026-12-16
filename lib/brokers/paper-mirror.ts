@@ -105,7 +105,7 @@ export const MIRROR_START = "2026-11-12T15:45:00Z";
  * accounts only, to 10"), not Gann's five for members (ref: SRC-004 p.46).
  */
 export const MAX_OPEN_LINES = OWNER_TEST_MAX_OPEN_STOCKS;
-/** Engineering choice: no new opens once the paper account is down this much on the day. */
+/** Engineering choice: a warning once the paper account is down this much on the day (never a hold since 2026-12-16). */
 export const DAILY_LOSS_HOLD_PCT = 0.03;
 /** Engineering choice: an open later than this after the simulator's fill is not chased. */
 export const MAX_OPEN_LAG_MS = 60 * 60 * 1000;
@@ -742,8 +742,8 @@ export const OPTION_PLAN_AUTHORIZED = { by: "owner", on: "2026-11-13" } as const
  * - Whole shares, or a coin's own lot, so every line carries a broker stop.
  * - No adds (no capital for them). No count limit on lines
  *   (`LIVE_MAX_OPEN_LINES`); a warning at every fifth open line.
- * - No opens once the account is down `LIVE_DAY_LOSS_HOLD_PCT` on the day,
- *   or below `LIVE_EQUITY_FLOOR`.
+ * - No opens below `LIVE_EQUITY_FLOOR`. Down `LIVE_DAY_LOSS_HOLD_PCT` on the
+ *   day is a warning only (owner, 2026-12-16).
  * Every open the account can't take is logged with its reason, as a record
  * of what a small account meets.
  */
@@ -1183,10 +1183,13 @@ async function mirrorPass(
       disabled: false,
       tradingHalted: tradingDisabled(),
       marketOpen,
-      dayLossHold: dayLossHold(equity, lastEquity),
-      holdNote: `Paper account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today.`,
+      // A day's loss warns and never holds paper opens (owner, 2026-12-16:
+      // "Paper trading should never be “locked out” or prevented from
+      // practice trades").
+      dayLossHold: false,
       now: Date.now(),
     };
+    if (dayLossHold(equity, lastEquity)) result.held.push(`Warning: paper account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today (or its equity unread). Nothing is held.`);
   } else {
     // Every line opened today may need a same-day sell, which is a day
     // trade: opens stop while the day trades left would not cover each of
@@ -1200,8 +1203,10 @@ async function mirrorPass(
       disabled: false,
       tradingHalted: tradingDisabled(),
       marketOpen,
-      dayLossHold: belowFloor || downOnDay,
-      holdNote: belowFloor ? `Live account below the $${LIVE_EQUITY_FLOOR} floor.` : `Live account down ${LIVE_DAY_LOSS_HOLD_PCT * 100}% or more today.`,
+      // The equity floor still holds; a day's loss only warns (owner,
+      // 2026-12-16: "the live trades should only give a warning. Never restrict.").
+      dayLossHold: belowFloor,
+      holdNote: `Live account below the $${LIVE_EQUITY_FLOOR} floor.`,
       pdtOpenHold: pdtHold,
       pdtNote: `Day trades used (${Number.isFinite(dayTrades) ? dayTrades : "unknown"} of ${PDT_MAX_DAY_TRADES} in five sessions, ${openToday} line(s) opened today): no new opens under $25,000.`,
       maxOpenLines: LIVE_MAX_OPEN_LINES,
@@ -1209,6 +1214,7 @@ async function mirrorPass(
       allowAdds: false,
       now: Date.now(),
     };
+    if (downOnDay) result.held.push(`Warning: live account down ${LIVE_DAY_LOSS_HOLD_PCT * 100}% or more today (or its equity unread). Nothing is held.`);
     const scaleOf = await readLiveScales(supabase, mirror.map((m) => m.positionId));
     // What trading has made: equity less the cash put in, so a deposit never
     // moves a step. Unreadable transfers leave the first step.

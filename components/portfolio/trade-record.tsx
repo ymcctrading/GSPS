@@ -115,8 +115,8 @@ export function TradeRecord() {
             <CardTitle>Your record ({count})</CardTitle>
           </div>
           <CardDescription>
-            Your closed trades in order: your winning and losing runs, where the pause after three losses in
-            a row fell, and your own note on any trade. Read it back to find your good and bad stretches.
+            Your closed trades in order: your winning and losing runs, where the review window after three
+            losses in a row fell, and your own note on any trade. Read it back to find your good and bad stretches.
             It is your record only, not a measure of GSPS&apos;s signals.
           </CardDescription>
         </button>
@@ -185,12 +185,12 @@ function RecordSummary({ record }: { record: TradeRecordReading }) {
       </div>
       {record.pauses.length > 0 && (
         <div className="flex flex-col gap-1">
-          <span className="text-xs font-medium uppercase tracking-wide text-muted">Pauses after a losing run</span>
+          <span className="text-xs font-medium uppercase tracking-wide text-muted">Review windows after a losing run</span>
           {record.pauses.slice(0, 6).map((p) => (
             <p key={p.tradeId} className="flex items-center gap-1.5 text-sm">
               <PauseCircle className="size-4 shrink-0 text-muted" aria-hidden />
-              {p.losses} losses in a row; paused from {dayLabel(p.startedOn)},{" "}
-              {p.resumesOn > today ? "entries resume" : "entries resumed"} {dayLabel(p.resumesOn)}.
+              {p.losses} losses in a row; review window from {dayLabel(p.startedOn)},{" "}
+              {p.resumesOn > today ? "clears" : "cleared"} {dayLabel(p.resumesOn)}.
             </p>
           ))}
         </div>
@@ -251,7 +251,7 @@ function TradeLine({ trade, onSaved }: { trade: RecordRow; onSaved: (id: string,
         </span>
       </div>
       {trade.startedPause && (
-        <p className="mt-1 text-xs text-bear">This loss made three in a row and started a pause on new entries.</p>
+        <p className="mt-1 text-xs text-bear">This loss made three in a row and opened a review window.</p>
       )}
       {!editing && trade.note && <p className="mt-2 whitespace-pre-wrap text-sm">{trade.note}</p>}
       {editing ? (

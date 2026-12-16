@@ -21,6 +21,8 @@ import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getTradePlan } from "@/lib/lifecycle/store";
 import type { TradePlan } from "@/lib/lifecycle/types";
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
+import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
+import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
 import { capRefusal, capShares, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
 
 export type ExecutionMode = "paper" | "live";
@@ -247,6 +249,26 @@ export async function authorizeAutomatedOrder(
       reasons: eligibility.blockReasons,
     });
     return { authorized: false, reason: eligibility.blockReasons.join(" ") };
+  }
+
+  // A reversal chain ends on a series of losses, as the replay ends it
+  // (`walkReversals`, `LOSS_SERIES_LENGTH` in `lib/backtest/replay.ts`). Until
+  // 2026-12-16 placement's series pause ended it; placement now only warns
+  // (owner: "Paper trading should never be “locked out” or prevented from
+  // practice trades. And the live trades should only give a warning. Never
+  // restrict."), so the chain's own end is kept here, on the automated
+  // reversal alone. A trader's entries and the manager's fresh entries are
+  // never held by a series. An unreadable series lets the reversal through,
+  // as placement's read did.
+  if (isPivotSignal(plan.signalId)) {
+    const series = await readUserLossSeries(supabase, userId).catch(() => null);
+    if (series?.paused) {
+      const reason = `Reversal chain ended: ${series.consecutiveLosses} losing trades in a row (a chain ends at ${LOSS_SERIES_LENGTH}).`;
+      if (options.retry !== true) {
+        await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason });
+      }
+      return { authorized: false, reason };
+    }
   }
 
   // The member's per-trade dollar cap, read now rather than frozen at

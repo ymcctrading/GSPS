@@ -60,19 +60,19 @@ export function cooldownStatusLabel(state: string): string {
     case "normal":
       return "No active cooldown";
     case "entry_pause":
-      return "Entry pause — new entries briefly held";
+      return "Entry pause — new entries carry a warning";
     case "warning":
       return "Warning — approaching a cooldown threshold";
     case "soft_cooldown":
-      return "Soft cooldown — new entries paused";
+      return "Soft cooldown — new entries carry a warning";
     case "hard_cooldown":
-      return "Hard cooldown — new entries blocked";
+      return "Hard cooldown — new entries carry a warning";
     case "critical_lock":
-      return "Critical lock — account under review";
+      return "Critical drawdown — new entries carry a warning";
     case "emergency_lock":
-      return "Emergency lock — new entries blocked pending reset";
+      return "Emergency drawdown — new entries carry a warning";
     case "severe_override":
-      return "Severe override — manual reset required";
+      return "Severe drawdown — new entries carry a warning";
     default:
       return "No active cooldown";
   }

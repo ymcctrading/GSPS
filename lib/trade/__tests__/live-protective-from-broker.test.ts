@@ -26,6 +26,7 @@ vi.mock("@/lib/brokers/alpaca", () => ({
   getAccount: (...args: unknown[]) => getAccount(...args),
   placeOrder: (...args: unknown[]) => placeOrder(...args),
   getPositions: (...args: unknown[]) => getPositions(...args),
+  getOpenOrdersNested: async () => [],
 }));
 vi.mock("@/lib/risk/service", async () => {
   const actual = await vi.importActual<typeof import("@/lib/risk/service")>("@/lib/risk/service");
@@ -137,7 +138,7 @@ describe("a live order is judged against the live account's own position", () =>
 
 // Review finding R-003: an unread risk state holds new entries and never
 // blocks a stop or close.
-describe("the live circuit breaker fails closed for entries only", () => {
+describe("the live circuit breaker never blocks (owner, 2026-12-16)", () => {
   beforeEach(() => {
     readLiveAlpacaConnection.mockReset().mockResolvedValue(connection);
     getAccount.mockReset().mockResolvedValue({ equity: "10000" });
@@ -145,14 +146,17 @@ describe("the live circuit breaker fails closed for entries only", () => {
     killSwitchRefusal.mockReset().mockReturnValue(null);
     getOpenPosition.mockReset().mockResolvedValue(null);
   });
-  it("refuses a new entry when the stored circuit state can't be read", async () => {
+  it("lets a new entry through with a warning when the stored circuit state can't be read (owner, 2026-12-16)", async () => {
     const { CircuitStateUnreadableError } = await import("@/lib/risk/service");
     evaluateLiveCircuitBreaker.mockReset().mockRejectedValue(new CircuitStateUnreadableError("timeout"));
     getPositions.mockReset().mockResolvedValue([]);
-    const r = await placeSimulatedOrder(stubSupabase(), "u1", baseInput);
-    expect(r.status).toBe(503);
-    expect((r.body as { code: string }).code).toBe("risk_state_unreadable");
-    expect(placeOrder).not.toHaveBeenCalled();
+    // This harness stops at the entitlement read further on; reaching the
+    // position read means the breaker did not stop the entry. The accepted
+    // order and its warning are proven in place-order-live.test.ts.
+    const r = await placeSimulatedOrder(stubSupabase(), "u1", { ...baseInput, entryMode: "advised", limitPrice: 100, referencePrice: 100 } as typeof baseInput)
+      .catch(() => ({ status: 0, body: {} as Record<string, unknown> }));
+    expect((r.body as { code?: string }).code).not.toBe("risk_state_unreadable");
+    expect(getPositions).toHaveBeenCalled();
   });
   it("lets a close through when the stored circuit state can't be read", async () => {
     const { CircuitStateUnreadableError } = await import("@/lib/risk/service");

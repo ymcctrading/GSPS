@@ -139,10 +139,10 @@ function QuickTicket({
         setFeedback({ ok: false, text: data.error ?? `HTTP ${res.status}` });
         return;
       }
-      setFeedback({ ok: true, text: `Paper order placed — ${data.order?.status ?? "accepted"}.` });
+      setFeedback({ ok: true, text: `Paper order placed — ${data.order?.status ?? "accepted"}.${typeof data.warning === "string" && data.warning ? ` ${data.warning}` : ""}` });
       onFilled();
-      // Let the confirmation land before the modal closes.
-      setTimeout(onClose, 900);
+      // Let the confirmation land before the modal closes (longer when it carries a warning).
+      setTimeout(onClose, typeof data.warning === "string" && data.warning ? 6000 : 900);
     } catch (err) {
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {

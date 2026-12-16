@@ -10,6 +10,7 @@ const sim = vi.hoisted(() => ({
   open: [] as { symbol: string; asset_class: string; qty: number; avg_entry_price: number; stop_loss: number | null }[],
   working: [] as { id: string; symbol: string; side: "buy" | "sell"; qty: number; price: number; stop: number | null }[],
   openRiskSeen: NaN,
+  series: { paused: false, note: null as string | null, consecutiveLosses: 0 },
 }));
 vi.mock("@/lib/brokers/simulator", async () => {
   const actual = await vi.importActual<typeof import("@/lib/brokers/simulator")>("@/lib/brokers/simulator");
@@ -27,7 +28,7 @@ vi.mock("@/lib/trade/kill-switch", async () => {
 });
 vi.mock("@/lib/risk/lossSeries", async () => {
   const actual = await vi.importActual<typeof import("@/lib/risk/lossSeries")>("@/lib/risk/lossSeries");
-  return { ...actual, readUserLossSeries: async () => ({ paused: false }) };
+  return { ...actual, readUserLossSeries: async () => sim.series };
 });
 // Isolate Gann's rules from the % ceilings.
 vi.mock("@/lib/risk/position-limits", async () => {
@@ -46,7 +47,7 @@ vi.mock("@/lib/entitlements/policy", async () => {
   return { ...actual, getUserEntitlementPolicy: async () => ({ maxCorrelatedRiskGroups: "unlimited" }) };
 });
 
-import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
+import { lossSeriesWarning, placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 
 const base = {
   symbol: "AAPL",
@@ -69,6 +70,7 @@ describe("the capital rules on a paper order", () => {
     sim.cash = 10_000;
     sim.open = [];
     sim.working = [];
+    sim.series = { paused: false, note: null, consecutiveLosses: 0 };
   });
 
   it("refuses a sixth stock and lets a held one add (A-RISK-08, never-failing rule 8)", async () => {
@@ -118,5 +120,24 @@ describe("the capital rules on a paper order", () => {
   it("leaves an option order to the option rules", async () => {
     sim.open = [held("MSFT"), held("NVDA"), held("XOM"), held("JPM"), held("KO")];
     expect((await place({ assetClass: "option" } as Partial<OrderInput>)).body.code).not.toBe("max_open_symbols");
+  });
+
+  it("never refuses an entry for a losing streak: paper is never locked out (owner, 2026-12-16)", async () => {
+    // Chuck's case: five losses in a row. The entry goes on to the capital
+    // checks instead of stopping at a streak refusal.
+    sim.series = { paused: true, note: "Warning: 5 losing trades in a row.", consecutiveLosses: 5 };
+    // About 49.77 of capital a share at 100 on 10,000: 250 shares is too many.
+    const r = await place({ qty: 250 });
+    expect(r.body.code).not.toBe("loss_series_pause");
+    expect(r.body.code).toBe("capital_per_share");
+    sim.open = [held("MSFT"), held("NVDA"), held("XOM"), held("JPM"), held("KO")];
+    expect((await place({})).body.code).toBe("max_open_symbols");
+  });
+
+  it("turns an open streak into a warning, and nothing when there is none", async () => {
+    sim.series = { paused: true, note: "Warning: 5 losing trades in a row.", consecutiveLosses: 5 };
+    expect(await lossSeriesWarning({} as SupabaseClient, "u1")).toBe("Warning: 5 losing trades in a row.");
+    sim.series = { paused: false, note: null, consecutiveLosses: 2 };
+    expect(await lossSeriesWarning({} as SupabaseClient, "u1")).toBeNull();
   });
 });

@@ -217,31 +217,20 @@ export interface PlacedOrder {
 }
 
 /**
- * Gann's series-of-losses rule (parity E1, `lib/risk/lossSeries.ts`): after
- * three losing trades in a row, new entries pause for the rest of that day
- * and the next. Both paths call it; protective orders never reach it. A read
- * failure is logged and lets the order through: this is a behavioural pause,
- * and the capital ceilings that fail closed are checked separately.
+ * The series-of-losses rule (parity E1, `lib/risk/lossSeries.ts`): after
+ * three losing trades in a row, the rest of that day and the next are a time
+ * to stop and review. Since 2026-12-16 (owner: "Paper trading should never be
+ * “locked out” or prevented from practice trades. And the live trades
+ * should only give a warning. Never restrict.") it never refuses an order,
+ * paper or live: an accepted entry carries the series' note as a warning.
+ * A read failure is logged and adds nothing.
  */
-async function lossSeriesRefusal(
-  supabase: SupabaseClient,
-  userId: string,
-): Promise<{ status: number; body: Record<string, unknown> } | null> {
+export async function lossSeriesWarning(supabase: SupabaseClient, userId: string): Promise<string | null> {
   const series = await readUserLossSeries(supabase, userId).catch((err) => {
     console.error(`place-order: loss series unreadable for ${userId} — ${String(err)}`);
     return null;
   });
-  if (!series?.paused) return null;
-  return {
-    status: 409,
-    body: {
-      error: series.note,
-      code: "loss_series_pause",
-      consecutiveLosses: series.consecutiveLosses,
-      resumesOn: series.resumesOn,
-      losses: series.losses,
-    },
-  };
+  return series?.paused ? series.note : null;
 }
 
 /**
@@ -644,14 +633,20 @@ export async function placeSimulatedOrder(
   // One new entry at a time per account (F-05, lib/trade/order-lock.ts): the
   // capital checks below read the book and the write follows, so a second
   // entry waits until the first is written. A protective order never waits.
-  const notes: PlacementNotes = { shortWarning: null };
+  const notes: PlacementNotes = { shortWarning: null, intradayStreakWarning: null };
   if (isProtective) return placeChecked(supabase, userId, input, isProtective, existingPosition, notes);
+  // A series of losses warns on an accepted entry and never refuses one,
+  // paper or live (owner, 2026-12-16; `lossSeriesWarning`).
+  const seriesWarning = await lossSeriesWarning(supabase, userId);
   return withWarning(
     withWarning(
-      await withOrderLock(supabase, userId, () => placeChecked(supabase, userId, input, isProtective, existingPosition, notes)),
-      notes.shortWarning,
+      withWarning(
+        await withOrderLock(supabase, userId, () => placeChecked(supabase, userId, input, isProtective, existingPosition, notes)),
+        notes.shortWarning,
+      ),
+      studyWarning,
     ),
-    studyWarning,
+    [seriesWarning, notes.intradayStreakWarning].filter(Boolean).join(" ") || null,
   );
 }
 
@@ -678,6 +673,8 @@ async function optionTierRefusal(supabase: SupabaseClient, userId: string, input
 /** What placement learns on the way that the response carries back. */
 interface PlacementNotes {
   shortWarning: string | null;
+  /** The Pro intraday module's consecutive-loss warning (never a block, owner 2026-12-16). */
+  intradayStreakWarning: string | null;
 }
 
 /** How long the broker's lending record is waited on before deferring to the broker. */
@@ -769,8 +766,8 @@ async function placeChecked(
   }
 
   // Pro intraday module entry gates (lib/promotion/pro-intraday.ts's
-  // `canEnterNewIntradayPosition`): concurrent-position (no count a day, Q8),
-  // consecutive-loss, and daily-loss-lock. That function has existed since
+  // `canEnterNewIntradayPosition`): concurrent-position (no count a day, Q8)
+  // and daily-loss-lock; consecutive losses only warn (owner, 2026-12-16). That function has existed since
   // the Novice-to-Pro tier promotion work with no caller — nothing tagged an
   // order as intraday-sourced. `intradaySourced` (the ticket's intraday plan,
   // or own levels managed within the session) is that missing signal.
@@ -797,6 +794,7 @@ async function placeChecked(
           body: { error: decision.reason, code: "pro_intraday_gate" },
         };
       }
+      notes.intradayStreakWarning = decision.warning ?? null;
     }
   }
 
@@ -828,10 +826,6 @@ async function placeChecked(
   // The group cap is the tier's (`maxCorrelatedRiskGroups`): one for Novice,
   // none above it. Applied to every tier until 2026-10-16, it held a Wall
   // Street account to one open symbol at a time.
-  if (!isProtective) {
-    const paused = await lossSeriesRefusal(supabase, userId);
-    if (paused) return paused;
-  }
 
   if (!isProtective) {
     const [account, openPositions, entitlements, run] = await Promise.all([
@@ -1439,11 +1433,12 @@ async function placeLiveOrder(
   isProtective: boolean,
   existing: { side: "long" | "short"; qty: number } | null,
 ): Promise<PlacedOrder> {
-  let shortWarning: string | null = null;
+  // Every warning met on the way rides on the accepted order, in order.
+  const warnings: string[] = [];
   const placed = await placeLiveChecked(supabase, userId, input, isProtective, existing, (w) => {
-    shortWarning = w;
+    if (w) warnings.push(w);
   });
-  return withWarning(placed, shortWarning);
+  return withWarning(placed, warnings.length > 0 ? warnings.join(" ") : null);
 }
 
 async function placeLiveChecked(
@@ -1458,18 +1453,12 @@ async function placeLiveChecked(
     return { status: 400, body: { error: "Live options trading isn't supported yet — options are paper-only.", code: "live_options_unsupported" } };
   }
 
-  // Live-only trade-loss cascade restriction (lib/risk/live-trade-loss.ts):
-  // a 50% allocated-funds loss on any live position restricts new live
-  // entries until GSPS School re-completion, same "exits always available"
-  // exception the kill switch already follows above.
+  // Live-only trade-loss cascade record (lib/risk/live-trade-loss.ts): a
+  // recorded 50% loss event warns on a new live entry and never refuses it
+  // (owner, 2026-12-16: "the live trades should only give a warning. Never
+  // restrict."). Exits were never held by it.
   if (!isProtective && (await isLiveTradingRestricted(supabase, userId))) {
-    return {
-      status: 403,
-      body: {
-        error: "Live trading is restricted after a 50% loss event. Complete GSPS School re-verification to resume.",
-        code: "live_trading_restricted",
-      },
-    };
+    warn("Warning: this account has a recorded 50% loss on a live trade. Consider reviewing before adding risk.");
   }
 
   const connection = await readLiveAlpacaConnection(supabase, userId);
@@ -1537,16 +1526,10 @@ async function placeLiveChecked(
       // A stop, close or reduction goes through whatever failed; an entry
       // is held on an unread risk state and fails on anything else.
       if (!isProtective && !(err instanceof CircuitStateUnreadableError)) throw err;
+      // The breaker only warns now (owner, 2026-12-16), so an unread state
+      // holds nothing either; the entry carries a note that it wasn't read.
       console.error(`risk: live circuit breaker not evaluated — ${err instanceof Error ? err.message : String(err)}`);
-      if (!isProtective) {
-        return {
-          status: 503,
-          body: {
-            error: "The account's risk state couldn't be read, so no new entry was placed. Stops and closes still go through.",
-            code: "risk_state_unreadable",
-          },
-        };
-      }
+      if (!isProtective) warn("Warning: the account's loss and drawdown state couldn't be read, so this entry went through unchecked against it.");
     }
     if (gate) {
       // `gateResolvedAction` (lib/risk/cooldown.ts) applies the disclosed
@@ -1559,18 +1542,15 @@ async function placeLiveChecked(
       // close," but `lib/risk/cooldown.ts` had no caller anywhere in the
       // codebase, so nothing actually enforced that at this, the one live call
       // site it applies to.
+      //
+      // Since 2026-12-16 the percentage breaker warns and never refuses
+      // (owner: "the live trades should only give a warning. Never
+      // restrict."): its reason rides on the accepted entry.
       const cooldownGate = gateResolvedAction(isProtective ? "position_reduce" : "new_entry", gate.decision);
-      if (!cooldownGate.allowed) {
-        return {
-          status: 409,
-          body: { error: cooldownGate.reason, code: "risk_cooldown", riskState: gate.decision.state },
-        };
+      if (!cooldownGate.allowed && !isProtective) {
+        warn(`Warning: ${cooldownGate.reason ?? `the account is in its ${gate.decision.state} loss state`}. Consider stopping to review before adding risk.`);
       }
     }
-  }
-  if (!isProtective) {
-    const paused = await lossSeriesRefusal(supabase, userId);
-    if (paused) return paused;
   }
 
   // Allocation/correlation ceilings (lib/risk/position-limits.ts) — the same

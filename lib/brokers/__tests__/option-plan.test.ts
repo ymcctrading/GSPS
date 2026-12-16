@@ -30,6 +30,7 @@ import {
   nextWeekday,
   optionPlanPass,
   planEntryHold,
+  planLossStreakWarning,
   planExit,
   optionsLevelOf,
   planSpreadLimit,
@@ -180,13 +181,13 @@ describe("the plan's brakes", () => {
     expect(planEntryHold({ ...g, toClose: 10 })).toMatch(/close/);
   });
 
-  it("two open at most, one under $20, none under $18 or down 10% on the day", () => {
+  it("two open at most, one under $20, none under $18; down 10% on the day only warns (owner, 2026-12-16)", () => {
     expect(planEntryHold({ ...g, openContracts: 1 })).toBeNull();
     expect(planEntryHold({ ...g, openContracts: 2 })).toMatch(/2 trades already open/);
     expect(planEntryHold({ ...g, equity: 19, lastEquity: 19, openContracts: 1 })).toMatch(/1 trade already open \(under \$20\)/);
     expect(planEntryHold({ ...g, equity: 17.99, lastEquity: 17.99 })).toMatch(/\$18 floor/);
     expect(planEntryHold({ ...g, equity: 18, lastEquity: 18 })).toBeNull();
-    expect(planEntryHold({ ...g, equity: 26 })).toMatch(/down 10%/);
+    expect(planEntryHold({ ...g, equity: 26 })).toBeNull();
   });
 
   it("keeps a day trade in reserve", () => {
@@ -194,10 +195,13 @@ describe("the plan's brakes", () => {
     expect(planEntryHold({ ...g, dayTradesFree: 0 })).toMatch(/reserve/);
   });
 
-  it("sits out the day of a second loss in a row and the trading day after", () => {
+  it("warns on the day of a second loss in a row and the trading day after, and never holds (owner, 2026-12-16)", () => {
     expect(nextWeekday("2026-11-13")).toBe("2026-11-16");
-    expect(planEntryHold({ ...g, lossStreakDate: "2026-11-13" })).toMatch(/2 losses in a row/);
-    expect(planEntryHold({ ...g, today: "2026-11-17", weekday: 2, lossStreakDate: "2026-11-13" })).toBeNull();
+    expect(planEntryHold({ ...g, lossStreakDate: "2026-11-13" })).toBeNull();
+    expect(planLossStreakWarning({ ...g, lossStreakDate: "2026-11-13" })).toMatch(/Warning: 2 losses in a row.*Nothing is held/);
+    expect(planLossStreakWarning({ ...g, today: "2026-11-16", lossStreakDate: "2026-11-13" })).toMatch(/2 losses in a row/);
+    expect(planLossStreakWarning({ ...g, today: "2026-11-17", lossStreakDate: "2026-11-13" })).toBeNull();
+    expect(planLossStreakWarning({ ...g, lossStreakDate: null })).toBeNull();
   });
 
   it("counts losses from the plan's own filled orders, newest first", () => {
