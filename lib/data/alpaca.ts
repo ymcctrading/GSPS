@@ -747,6 +747,25 @@ export async function fetchOptionSnapshots(
   return out;
 }
 
+/**
+ * Announced cash-dividend ex-dates (YYYY-MM-DD) for one symbol inside [start, end], from Alpaca's
+ * corporate actions. Only dividends already declared are listed, so an empty list means none
+ * announced, not none to come.
+ */
+export async function fetchCashDividendExDates(symbol: string, start: string, end: string): Promise<string[]> {
+  const out = new Set<string>();
+  let pageToken: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const params: Record<string, string> = { symbols: symbol.toUpperCase(), types: "cash_dividend", start, end, limit: "1000" };
+    if (pageToken) params.page_token = pageToken;
+    const data = await get(`/v1/corporate-actions`, params);
+    for (const d of (data?.corporate_actions?.cash_dividends ?? []) as { ex_date?: string }[]) if (d.ex_date) out.add(String(d.ex_date).slice(0, 10));
+    pageToken = data?.next_page_token ?? undefined;
+    if (!pageToken) break;
+  }
+  return [...out].sort();
+}
+
 /** Most-active US equities by volume — the coarse universe for the daily market scan. */
 export async function fetchMostActives(top = 100): Promise<string[]> {
   const data = await get(`/v1beta1/screener/stocks/most-actives`, {
