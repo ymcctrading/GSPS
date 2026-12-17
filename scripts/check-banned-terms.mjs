@@ -162,6 +162,10 @@ const CONFIDENTIAL_TERMS = [
   { pattern: /\bTomes\b/, term: "Tomes" },
   { pattern: /\bMikula\b/i, term: "Mikula" },
   { pattern: /\bBucholtz\b/i, term: "Bucholtz" },
+  // Added 2026-12-17 with the futures entry research: a trading course read as
+  // a source of entry confirmations (private key in the project files).
+  { pattern: /Level Up Trading Academy|Beginning Basics (&|and) Nuggets/i, term: "course name" },
+  { pattern: /Shanelle Da.?Monae|DeAndrea Renee/i, term: "course instructor" },
   { pattern: /Observation of Cycles|Study of Cycles/i, term: "cycles literature" },
   { pattern: /Master (Stock Market )?Course|Tunnel Thru|Stock Selector|Truth of the Stock Tape|45 Years in Wall Street|How to Make Profits/i, term: "source book title" },
   { pattern: /\bSquare[ -]of[ -](144|52|90|12|4|20)\b/i, term: "Square of N", instead: "a neutral level or timing label" },
