@@ -120,7 +120,7 @@ describe("net, target and stop arithmetic (section 6)", () => {
     expect(netAt(0.15, targetPrice(0.15, 6))).toBeGreaterThanOrEqual(6);
     expect(targetPrice(0.15, 12)).toBe(0.28);
   });
-  it("exit order: backstop, invalidation, premium stop, hard, stall", () => {
+  it("exit order: invalidation, backstop, premium stop, hard, stall", () => {
     const base = { entry: 0.19, bid: 0.18, stopNet: -6, spyInvalid: false, nowMin: 700, hardMin: 930, stallDue: false };
     expect(exitTrigger(base)).toBeNull();
     expect(exitTrigger({ ...base, bid: 0.13 })).toBe("stop-premium");
