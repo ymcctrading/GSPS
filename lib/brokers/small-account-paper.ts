@@ -32,11 +32,13 @@
  * through America/New_York.
  */
 
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   cancelOrder,
   getOrder,
   getOrderByClientId,
+  getOrders,
   getPositions,
   listOptionContracts,
   placeOrder,
@@ -90,9 +92,16 @@ export const SA1 = {
   exitResendMin: 1,
   /** Engineering choice: next listed expiry is looked for within this many calendar days. */
   expiryLookaheadDays: 5,
+  /** Section 4: an add's own maximum loss. A long option can lose its whole premium, so the add's all-in cost must be at most this. */
+  addMaxLoss: 10,
+  /** Engineering choice: an option quote older than this is stale and is not used for a stop or an entry. */
+  quoteMaxAgeMs: 5 * 60_000,
+  /** Engineering choice: state rows are read this many calendar days back (positions close the same day; older ones come from closed rows). */
+  stateWindowDays: 10,
 } as const;
 
-export const XSA_ACTIONS = ["xsa_inputs", "xsa_block", "xsa_state", "xsa_order", "xsa_closed", "xsa_error"] as const;
+/** Section 7's actions, plus `xsa_state` (each position's full state after every change; implementation, not a rule). */
+export const XSA_ACTIONS = ["xsa_inputs", "xsa_block", "xsa_candidate", "xsa_entry", "xsa_filled", "xsa_bracket", "xsa_exit", "xsa_closed", "xsa_ledger", "xsa_error", "xsa_state"] as const;
 
 type Sign = -1 | 0 | 1;
 const sign = (x: number): Sign => (x > 0 ? 1 : x < 0 ? -1 : 0);
@@ -216,7 +225,7 @@ export function chooseContract(quotes: readonly Quote[], oi: ReadonlyMap<string,
   for (const expiry of expiries) {
     // Nearest the money first, walking out of the money (affordable strikes lie that way).
     const chain = quotes.filter((q) => q.type === type && q.expiry === expiry && (dir === 1 ? q.strike >= spot - 1 : q.strike <= spot + 1))
-      .sort((a, b) => (dir === 1 ? a.strike - b.strike : b.strike - a.strike));
+      .sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot) || (dir === 1 ? a.strike - b.strike : b.strike - a.strike));
     for (const q of chain) {
       const cost = r2(allIn(q.ask) + feeSide());
       const c: Candidate = { symbol: q.symbol, strike: q.strike, expiry, bid: q.bid, ask: q.ask, spread: r4((q.ask - q.bid) / q.ask), volume: q.volume, openInterest: oi.get(q.symbol) ?? null, cost, ok: false };
@@ -234,6 +243,24 @@ export function chooseContract(quotes: readonly Quote[], oi: ReadonlyMap<string,
   return { pick: null, candidates };
 }
 
+/** Section 1.6: the all-in cost of the cheapest contract that passes every check but the budget; null when none does. */
+export function cheapestEligible(quotes: readonly Quote[], oi: ReadonlyMap<string, number>, skip: ReadonlySet<string>): number | null {
+  let best: number | null = null;
+  for (const q of quotes) {
+    const o = oi.get(q.symbol);
+    if (!(q.bid > 0) || !((q.ask - q.bid) / q.ask < SA1.spreadA) || !(q.volume >= SA1.legMinVolume) || !(o != null && o >= SA1.legMinOpenInterest) || skip.has(q.symbol)) continue;
+    const cost = r2(allIn(q.ask) + feeSide());
+    if (best == null || cost < best) best = cost;
+  }
+  return best;
+}
+
+/** A deterministic UUID for a logical id (`position_id` is a uuid column); overlapping passes collide on purpose. */
+export function uuidOf(logical: string): string {
+  const h = createHash("sha1").update(`EXP-OPT SA1/${logical}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16)}${h.slice(18, 20)}-${h.slice(20, 32)}`;
+}
+
 // ---------------------------------------------------------------- exits (section 6)
 
 /** The hard exit minute: 3:30 PM, or 30 minutes before an early close. */
@@ -247,11 +274,12 @@ export function invalidated(dir: 1 | -1, atEntry: Pick<Inputs, "orHigh" | "orLow
   return lastClose > atEntry.orHigh || (atEntry.i3 === -1 && atEntry.gap === -1 && lastClose > atEntry.priorClose);
 }
 
-/** Which exit fires for one open contract, first in the pre-registered order; null when none. */
+/** Which exit fires for one open contract, first in the pre-registered order (invalidation, backstop, premium stop, hard, stall); null when none. */
 export function exitTrigger(args: { entry: number; bid: number | null; stopNet: number; spyInvalid: boolean; nowMin: number; hardMin: number; stallDue: boolean }): string | null {
   const net = args.bid == null ? null : netAt(args.entry, args.bid);
-  if (net != null && net <= SA1.backstopNet) return "backstop";
+  // Section 6: SPY invalidation is the primary stop, checked first.
   if (args.spyInvalid) return "stop-invalidation";
+  if (net != null && net <= SA1.backstopNet) return "backstop";
   if (net != null && net <= args.stopNet) return args.stopNet >= 0 ? "stop-breakeven" : "stop-premium";
   if (args.nowMin >= args.hardMin) return "hard";
   if (args.stallDue) return "stall";
@@ -268,6 +296,7 @@ const parse = <T>(note: string | null): T | null => {
   const i = note.indexOf("{");
   try { return i < 0 ? null : (JSON.parse(note.slice(i)) as T); } catch { return null; }
 };
+interface ClosedNote { id: string; contract: number; buyDay: string; entry: number; sellDay: string; exit: number }
 
 const TERMINAL = ["filled", "canceled", "expired", "rejected", "done_for_day", "replaced"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -277,6 +306,30 @@ export function saCreds(shared: AlpacaCreds | null): { creds: AlpacaCreds | null
   const key = process.env.ALPACA_SA1_PAPER_API_KEY, secret = process.env.ALPACA_SA1_PAPER_API_SECRET;
   if (key && secret) return { creds: { key, secret, mode: "paper" }, own: true };
   return { creds: shared, own: false };
+}
+
+/** Option snapshots whose latest quote is no older than the limit (a stale quote fires no stop and buys nothing). */
+export function freshSnapshots(raw: Record<string, unknown>, now: number): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const t = Date.parse(String((v as { latestQuote?: { t?: string } })?.latestQuote?.t ?? ""));
+    if (Number.isFinite(t) && now - t <= SA1.quoteMaxAgeMs) out[k] = v;
+  }
+  return out;
+}
+
+/** Ledger input: recent positions' full state, plus closed contracts of older positions from their closed rows. */
+export function ledgerPositions(recent: readonly Position[], closed: readonly ClosedNote[]): Position[] {
+  const ids = new Set(recent.map((p) => p.id));
+  const seen = new Set<string>();
+  const older: Position[] = [];
+  for (const c of closed) {
+    const k = `${c.id}#${c.contract}`;
+    if (ids.has(c.id) || seen.has(k)) continue;
+    seen.add(k);
+    older.push({ id: c.id, contracts: [{ buy: { day: c.buyDay, price: c.entry, qty: 1 }, sell: { day: c.sellDay, price: c.exit, qty: 1 } }] } as unknown as Position);
+  }
+  return [...recent, ...older];
 }
 
 export async function runSmallAccountPaper(supabase: SupabaseClient, creds: AlpacaCreds, ownAccount: boolean, now: number, deadline = Number.POSITIVE_INFINITY): Promise<SAResult> {
@@ -290,40 +343,42 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
   if (nowMin < SA1.openMin || nowMin >= nyMinutes(sessionCloseAt(day).getTime())) return { ...out, notes: ["outside the session: skipped"] };
 
   const pm = () => supabase.from("paper_mirror_events");
-  const log = async (positionId: string, action: (typeof XSA_ACTIONS)[number], body: unknown, extra: Record<string, unknown> = {}) => {
+  /** One row; `position_id` is the uuid of the logical id, which the note carries as `id`. */
+  const log = async (logical: string, action: (typeof XSA_ACTIONS)[number], body: Record<string, unknown>) => {
     const { error } = await pm().insert({
-      mode: "paper", position_id: positionId, symbol: SA1.underlying, side: "long", action, qty: 1, sim_price: null, stop_price: null,
-      broker_order_id: null, status: "logged", note: `${SA1.tag} ${JSON.stringify(body)}`, ...extra,
+      mode: "paper", position_id: uuidOf(logical), symbol: SA1.underlying, side: "long", action, qty: 1, sim_price: null, stop_price: null,
+      broker_order_id: null, status: "logged", note: `${SA1.tag} ${JSON.stringify({ id: logical, ...body })}`,
     });
     if (error) throw new Error(`paper_mirror_events: ${error.message}`);
   };
-
-  // State: the newest xsa_state row of each position (all days: the ledger needs every fill).
-  // Inputs rows are read for today only (one a minute); state rows for every day (a few a trade).
-  const rows: Row[] = [];
-  const dayStartIso = new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString();
-  for (const [action, since] of [["xsa_state", null], ["xsa_inputs", dayStartIso]] as const) {
+  const readRows = async (action: string, sinceIso: string | null, logical?: string): Promise<Row[]> => {
+    const rows: Row[] = [];
     for (let from = 0; ; from += 1000) {
       let q = pm().select("id, created_at, position_id, action, note").eq("mode", "paper").eq("action", action);
-      if (since) q = q.gte("created_at", since);
+      if (logical) q = q.eq("position_id", uuidOf(logical));
+      if (sinceIso) q = q.gte("created_at", sinceIso);
       const { data, error } = await q.order("id", { ascending: true }).range(from, from + 999);
-      if (error) { out.errors.push(`read: ${error.message}`); return out; }
+      if (error) throw new Error(`read ${action}: ${error.message}`);
       rows.push(...((data ?? []) as Row[]));
       if (!data || data.length < 1000) break;
     }
-  }
-  rows.sort((a, b) => a.id - b.id);
+    return rows;
+  };
+
+  // State: recent xsa_state rows (newest per position wins) and every closed contract (small rows).
+  let stateRows: Row[], closedRows: Row[];
+  try {
+    [stateRows, closedRows] = await Promise.all([readRows("xsa_state", new Date(now - SA1.stateWindowDays * DAY_MS).toISOString()), readRows("xsa_closed", null)]);
+  } catch (err) { out.errors.push(err instanceof Error ? err.message : String(err)); return out; }
   const latest = new Map<string, Position>();
-  for (const r of rows) if (r.action === "xsa_state") { const p = parse<Position>(r.note); if (p) latest.set(r.position_id, p); }
-  const positions = [...latest.values()];
-  const todays = positions.filter((p) => p.day === day);
-  const save = async (p: Position) => { latest.set(p.id, p); await log(p.id, "xsa_state", p); };
+  for (const r of stateRows) { const p = parse<Position>(r.note); if (p?.id) latest.set(p.id, p); }
+  const closedNotes = closedRows.map((r) => parse<ClosedNote>(r.note)).filter((c): c is ClosedNote => c != null && typeof c.buyDay === "string");
+  const save = async (p: Position) => { latest.set(p.id, p); await log(p.id, "xsa_state", p as unknown as Record<string, unknown>); };
 
   // Bars: SPY's usable 1-minute bars today and closed daily bars.
   const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).contractualDelayMs;
-  const openAt = Date.parse(`${day}T00:00:00Z`) - DAY_MS;
   const [raw1, rawDay] = await Promise.all([
-    fetchBars(SA1.underlying, "1Min", new Date(openAt), new Date(now), "us_equity"),
+    fetchBars(SA1.underlying, "1Min", new Date(`${day}T12:00:00Z`), new Date(now), "us_equity"),
     fetchBars(SA1.underlying, "1Day", new Date(now - 45 * DAY_MS), new Date(now), "us_equity"),
   ]);
   const session = raw1.filter((b) => nyDate(Date.parse(b.t)) === day && nyMinutes(Date.parse(b.t)) >= SA1.openMin);
@@ -331,212 +386,242 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
   const daily = rawDay.filter((b) => nyDate(Date.parse(b.t)) < day);
   const lastClose = bars1.length ? bars1[bars1.length - 1].c : null;
 
-  // Marks for every open contract (and the chain later, when entering).
-  const openPos = todays.filter((p) => !p.closed);
+  // Marks for every open contract, from fresh quotes only.
+  const openPos = [...latest.values()].filter((p) => !p.closed);
   const heldSymbols = [...new Set(openPos.map((p) => p.symbol))];
-  const marks = heldSymbols.length ? toQuotes(await fetchOptionSnapshots({ symbols: heldSymbols }), day) : [];
+  const marks = heldSymbols.length ? toQuotes(freshSnapshots(await fetchOptionSnapshots({ symbols: heldSymbols }), now), day) : [];
   const bidOf = (s: string) => { const q = marks.find((m) => m.symbol === s); return q ? q.bid : null; };
+  const fillDay = (o: AlpacaOrder) => (o.filled_at ? nyDate(Date.parse(o.filled_at)) : day);
 
-  // ---- manage open positions
+  // ---- manage every open position, any day (a prior day's position is past its hard exit)
   for (const p of openPos) {
     if (Date.now() > deadline) { out.notes.push("deadline: stopped managing"); break; }
+    try {
+      await manage(p);
+    } catch (err) {
+      const reason = `${p.id}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
+      out.errors.push(reason);
+      await log(p.id, "xsa_error", { reason }).catch(() => null);
+    }
+  }
+
+  // ---- inputs, every pass from 10:00 to the hard exit
+  if (nowMin < SA1.entryFromMin || nowMin >= hardMin) return out;
+  const inputs = computeInputs(daily, bars1);
+  const g = "reason" in inputs ? null : gradeOf(inputs);
+  const dayId = `sa1-${day}`;
+  await log(dayId, "xsa_inputs", { at: new Date(now).toISOString(), inputs, grade: g });
+  if ("reason" in inputs) { out.notes.push(inputs.reason); return out; }
+  if (!g) return out;
+  try {
+    await enter(inputs, g);
+  } catch (err) {
+    const reason = `entry: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
+    out.errors.push(reason);
+    await log(dayId, "xsa_error", { reason }).catch(() => null);
+  }
+  return out;
+
+  async function manage(p: Position) {
+    const prior = p.day < day;
+    const after: (() => Promise<void>)[] = [];
     let changed = false;
     // Entry order.
     if (!p.entryDone) {
-      const o = p.entryOrderId ? await getOrder(creds, p.entryOrderId) : await getOrderByClientId(creds, p.entryCid);
-      if (o) {
-        p.entryOrderId = o.id;
-        const filled = Number(o.filled_qty ?? 0);
-        const aged = now - p.entrySentAt >= SA1.entryCancelMin * 60_000 || nowMin >= hardMin;
-        if (o.status === "filled" || (TERMINAL.includes(o.status) && filled > 0) || (aged && !TERMINAL.includes(o.status))) {
-          if (o.status !== "filled" && !TERMINAL.includes(o.status)) {
-            await cancelOrder(creds, o.id).catch(() => null);
-            const after = await waitTerminal(creds, o.id);
-            if (!after) { out.notes.push(`${p.id}: entry cancel not confirmed yet`); continue; }
-            Object.assign(o, after);
-          }
-          const q = Number(o.filled_qty ?? 0);
-          const price = Number(o.filled_avg_price ?? 0);
-          p.entryDone = true;
-          if (q > 0 && price > 0) {
-            p.firstFillAt = p.firstFillAt ?? Date.parse(o.filled_at ?? new Date(now).toISOString());
-            p.contracts = p.contracts.slice(0, q).map((c) => ({ ...c, buy: { day, price, qty: 1 } }));
-            // Resting targets at the broker, one per contract.
-            for (const c of p.contracts) {
-              const tp = targetPrice(price, c.target);
-              const t = await sendOnce(creds, `${p.id}-t${c.n}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: tp });
-              c.targetOrderId = t.id;
-              out.placed++;
-            }
-            await log(p.id, "xsa_order", { kind: "filled", qty: q, price, slippage: r2(price - p.entryLimit), targets: p.contracts.map((c) => targetPrice(price, c.target)) });
-          } else {
-            p.closed = true;
-            await log(p.id, "xsa_block", { reason: `entry not filled (${o.status})` });
-          }
-          changed = true;
-        }
+      let o = p.entryOrderId ? await getOrder(creds, p.entryOrderId) : await getOrderByClientId(creds, p.entryCid);
+      const aged = prior || nowMin >= hardMin || now - p.entrySentAt >= SA1.entryCancelMin * 60_000;
+      if (!o) {
+        if (aged) { p.entryDone = true; p.closed = true; await save(p); await log(p.id, "xsa_block", { reason: "entry order not found at the broker" }); }
+        return;
       }
-      if (changed) await save(p);
-      continue;
+      if (p.entryOrderId !== o.id) { p.entryOrderId = o.id; changed = true; }
+      if (!TERMINAL.includes(o.status)) {
+        if (!aged) { if (changed) await save(p); return; }
+        await cancelOrder(creds, o.id).catch(() => null);
+        const done = await waitTerminal(creds, o.id);
+        if (!done) { if (changed) await save(p); out.notes.push(`${p.id}: entry cancel not confirmed yet`); return; }
+        o = done;
+      }
+      const q = Math.min(Number(o.filled_qty ?? 0), p.contracts.length);
+      const price = Number(o.filled_avg_price ?? 0);
+      p.entryDone = true;
+      if (!(q > 0 && price > 0)) {
+        p.closed = true;
+        await save(p);
+        await log(p.id, "xsa_block", { reason: `entry not filled (${o.status})` });
+        return;
+      }
+      p.firstFillAt = p.firstFillAt ?? Date.parse(o.filled_at ?? o.updated_at ?? new Date(now).toISOString());
+      p.contracts = p.contracts.slice(0, q).map((c) => ({ ...c, buy: { day: fillDay(o), price, qty: 1 } }));
+      await save(p);
+      await log(p.id, "xsa_filled", { qty: q, price, limit: p.entryLimit, slippage: r2(price - p.entryLimit), at: o.filled_at ?? null });
+      await log(p.id, "xsa_ledger", { at: "open", ledger: ledger(ledgerPositions([...latest.values()], closedNotes), day) });
+      // Resting targets at the broker, one per contract.
+      for (const c of p.contracts) {
+        const t = await sendOnce(creds, `${p.id}-t${c.n}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: targetPrice(price, c.target) });
+        c.targetOrderId = t.id;
+        out.placed++;
+      }
+      await save(p);
+      await log(p.id, "xsa_bracket", { kind: "targets", targets: p.contracts.map((c) => ({ contract: c.n, limit: targetPrice(price, c.target), stopNet: c.stopNet, backstopNet: SA1.backstopNet })) });
+      return;
     }
     // Open contracts.
     const bid = bidOf(p.symbol);
     const stallDue = p.firstFillAt != null && now - p.firstFillAt >= SA1.stallMin * 60_000;
-    const spyInvalid = lastClose != null && invalidated(p.dir, p.inputs, lastClose);
+    const spyInvalid = !prior && lastClose != null && invalidated(p.dir, p.inputs, lastClose);
+    const closeAt = (c: Contract, o: AlpacaOrder, reason?: string) => {
+      c.sell = { day: fillDay(o), price: Number(o.filled_avg_price), qty: 1 };
+      if (reason) c.exitReason = reason;
+      changed = true;
+      after.push(() => closedLog(p, c));
+      if (c.exitReason === "target" && p.grade === "A" && c.n === 1) {
+        // Grade A: contract 1's target moves contract 2's stop to break-even net of fees (a runner-held stop).
+        const c2 = p.contracts.find((x) => x.n === 2 && x.buy && !x.sell);
+        if (c2 && c2.stopNet < 0) { c2.stopNet = 0; after.push(() => log(p.id, "xsa_bracket", { kind: "stop-moved", contract: 2, stopNet: 0, note: "runner-held stop; no broker order to replace" })); }
+      }
+    };
     for (const c of p.contracts) {
       if (!c.buy || c.sell) continue;
-      // A target that filled closes the contract.
       if (c.targetOrderId && !c.exitOrderId) {
         const t = await getOrder(creds, c.targetOrderId);
-        if (t.status === "filled") {
-          c.sell = { day, price: Number(t.filled_avg_price), qty: 1 };
-          c.exitReason = "target";
-          changed = true;
-          await closedLog(p, c);
-          // Grade A: contract 1's target moves contract 2's stop to break-even net of fees.
-          if (p.grade === "A" && c.n === 1) {
-            const c2 = p.contracts.find((x) => x.n === 2 && !x.sell);
-            if (c2) { c2.stopNet = 0; await log(p.id, "xsa_order", { kind: "stop-moved", contract: 2, stopNet: 0, note: "runner-held stop; no broker order to replace" }); }
-          }
-          continue;
-        }
+        if (t.status === "filled") { closeAt(c, t, "target"); continue; }
       }
-      // A close already working: filled, or re-sent at the new bid.
       if (c.exitOrderId) {
         const e = await getOrder(creds, c.exitOrderId);
-        if (e.status === "filled") {
-          c.sell = { day, price: Number(e.filled_avg_price), qty: 1 };
-          changed = true;
-          await closedLog(p, c);
-        } else if (c.exitSentAt != null && now - c.exitSentAt >= SA1.exitResendMin * 60_000) {
+        if (e.status === "filled") { closeAt(c, e); continue; }
+        if (c.exitSentAt != null && now - c.exitSentAt >= SA1.exitResendMin * 60_000) {
           if (!TERMINAL.includes(e.status)) await cancelOrder(creds, e.id).catch(() => null);
-          const after = await waitTerminal(creds, e.id);
-          if (after?.status === "filled") { c.sell = { day, price: Number(after.filled_avg_price), qty: 1 }; await closedLog(p, c); }
-          else if (after) {
+          const done = await waitTerminal(creds, e.id);
+          if (done?.status === "filled") closeAt(c, done);
+          else if (done) {
             c.exitSends++;
             const px = Math.max(0.01, bid ?? 0.01);
             const n = await sendOnce(creds, `${p.id}-x${c.n}-${c.exitSends}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
-            c.exitOrderId = n.id; c.exitSentAt = now; out.placed++;
+            c.exitOrderId = n.id; c.exitSentAt = now; out.placed++; changed = true;
+            after.push(() => log(p.id, "xsa_exit", { kind: "re-sent", contract: c.n, reason: c.exitReason, bid, limit: px, sends: c.exitSends }));
           }
-          changed = true;
         }
         continue;
       }
-      const reason = exitTrigger({ entry: c.buy.price, bid, stopNet: c.stopNet, spyInvalid, nowMin, hardMin, stallDue });
+      const reason = prior ? "hard" : exitTrigger({ entry: c.buy.price, bid, stopNet: c.stopNet, spyInvalid, nowMin, hardMin, stallDue });
       if (!reason) continue;
       // Cancel the resting target, wait for the confirmation, then close; a target that filled in between is reconciled.
       if (c.targetOrderId) {
         await cancelOrder(creds, c.targetOrderId).catch(() => null);
-        const after = await waitTerminal(creds, c.targetOrderId);
-        if (!after) { out.notes.push(`${p.id}#${c.n}: target cancel not confirmed; retry next pass`); continue; }
-        if (after.status === "filled") {
-          c.sell = { day, price: Number(after.filled_avg_price), qty: 1 }; c.exitReason = "target"; changed = true;
-          await closedLog(p, c);
-          continue;
-        }
+        const done = await waitTerminal(creds, c.targetOrderId);
+        if (!done) { out.notes.push(`${p.id}#${c.n}: target cancel not confirmed; retry next pass`); continue; }
+        if (done.status === "filled") { closeAt(c, done, "target"); continue; }
       }
       c.exitReason = reason; c.triggerBid = bid;
       const px = Math.max(0.01, bid ?? 0.01);
       const e = await sendOnce(creds, `${p.id}-x${c.n}-0`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
       c.exitOrderId = e.id; c.exitSentAt = now; out.placed++; changed = true;
-      await log(p.id, "xsa_order", { kind: "exit-sent", contract: c.n, reason, bid, spyLast: lastClose, limit: px });
+      after.push(() => log(p.id, "xsa_exit", { contract: c.n, reason, bid, bidStale: bid == null, spyLast: lastClose, limit: px }));
     }
     if (p.contracts.every((c) => !c.buy || c.sell)) { p.closed = true; changed = true; }
+    // State first, then the rows that describe it (a failed log never loses a fill).
     if (changed) await save(p);
+    for (const f of after) await f();
   }
 
-  // ---- inputs, every pass from the opening range's end to the hard exit
-  if (nowMin < SA1.entryFromMin || nowMin >= hardMin) return out;
-  const inputs = computeInputs(daily, bars1);
-  const g = "reason" in inputs ? null : gradeOf(inputs);
-  await log(`sa1-${day}`, "xsa_inputs", { at: new Date(now).toISOString(), inputs, grade: g });
-  if ("reason" in inputs) { out.notes.push(inputs.reason); return out; }
-  if (!g) return out;
+  async function enter(inputs: Inputs, g: { grade: Grade; dir: 1 | -1 }) {
+    const nowPositions = [...latest.values()].filter((p) => p.day === day);
+    const slotsUsed = nowPositions.reduce((s, p) => s + p.contracts.filter((c) => c.buy || !p.entryDone).length, 0);
+    const pending = nowPositions.filter((p) => !p.entryDone).reduce((s, p) => s + (allIn(p.entryLimit) + feeSide()) * p.contracts.length, 0);
+    const led = ledger(ledgerPositions([...latest.values()], closedNotes), day, pending);
+    const block = (reason: string, extra: Record<string, unknown> = {}) => log(dayId, "xsa_block", { reason, grade: g, ledger: led, ...extra });
 
-  const nowPositions = [...latest.values()].filter((p) => p.day === day);
-  const slotsUsed = nowPositions.reduce((s, p) => s + p.contracts.filter((c) => c.buy || !p.entryDone).length, 0);
-  const pending = nowPositions.filter((p) => !p.entryDone).reduce((s, p) => s + (allIn(p.entryLimit) + feeSide()) * p.contracts.length, 0);
-  const led = ledger([...latest.values()], day, pending);
-  const block = (reason: string, extra: Record<string, unknown> = {}) => log(`sa1-${day}`, "xsa_block", { reason, grade: g, ledger: led, ...extra });
+    const inWindow = nowMin <= SA1.entryUntilMin;
+    const openToday = nowPositions.filter((p) => !p.closed);
+    let addTo: Position | null = null;
+    if (!inWindow) {
+      // Adds after 11:30: one open Grade B winner (mark above its entry), same direction, a free slot.
+      if (openToday.length !== 1 || slotsUsed !== 1) return;
+      const base = openToday[0];
+      const c = base.contracts[0];
+      const bid = bidOf(base.symbol);
+      if (base.grade !== "B" || !c?.buy || c.sell || base.dir !== g.dir || bid == null || !(bid > c.buy.price)) return;
+      addTo = base;
+    }
+    if (slotsUsed >= SA1.maxTradesPerDay) return;
+    if (g.grade === "A" && slotsUsed > 0 && !addTo) { await block("Grade A needs both of the day's slots; one is used"); return; }
+    if (g.grade === "B" && !addTo && slotsUsed > 0) {
+      const last = [...nowPositions].sort((a, b) => b.entrySentAt - a.entrySentAt)[0];
+      const since = (await readRows("xsa_inputs", new Date(last.entrySentAt + 1).toISOString(), dayId))
+        .map((r) => parse<{ grade: { grade: Grade; dir: 1 | -1 } | null }>(r.note)?.grade ?? null);
+      if (!freshGradeB(g.dir, last.dir, since)) return;
+    }
 
-  const inWindow = nowMin <= SA1.entryUntilMin;
-  const openToday = nowPositions.filter((p) => !p.closed);
-  let isAdd = false, addTo: Position | null = null;
-  if (!inWindow) {
-    // Adds after 11:30: one open Grade B winner, same direction, a free slot.
-    if (openToday.length !== 1 || slotsUsed !== 1) return out;
-    const base = openToday[0];
-    const c = base.contracts[0];
-    const bid = bidOf(base.symbol);
-    if (base.grade !== "B" || !c?.buy || c.sell || base.dir !== g.dir || bid == null || !(bid > c.buy.price)) return out;
-    isAdd = true; addTo = base;
-  }
-  if (slotsUsed >= SA1.maxTradesPerDay) return out;
-  if (g.grade === "A" && slotsUsed > 0 && !isAdd) { await block("Grade A needs both of the day's slots; one is used"); return out; }
-  if (g.grade === "B" && !isAdd && slotsUsed > 0) {
-    const last = [...nowPositions].sort((a, b) => b.entrySentAt - a.entrySentAt)[0];
-    const since = rows.filter((r) => r.action === "xsa_inputs" && r.position_id === `sa1-${day}` && Date.parse(r.created_at) > last.entrySentAt)
-      .map((r) => parse<{ grade: { grade: Grade; dir: 1 | -1 } | null }>(r.note)?.grade ?? null);
-    if (!freshGradeB(g.dir, last.dir, since)) return out;
-  }
+    // Equity floor and settled cash.
+    const markValue = [...latest.values()].filter((p) => !p.closed)
+      .reduce((s, p) => s + p.contracts.filter((c) => c.buy && !c.sell).length * (bidOf(p.symbol) ?? 0) * 100, 0);
+    const equity = r2(led.cash + markValue);
+    if (equity <= SA1.equityFloor) { await block("EQUITY_FLOOR", { equity }); return; }
+    const qty = g.grade === "A" && !addTo ? 2 : 1;
+    const perContract = Math.min(led.settledAtOpen * SA1.slotFrac, led.available / qty, addTo ? SA1.addMaxLoss : Number.POSITIVE_INFINITY);
 
-  // Equity floor and settled cash.
-  const markValue = openToday.reduce((s, p) => s + p.contracts.filter((c) => c.buy && !c.sell).length * (bidOf(p.symbol) ?? 0) * 100, 0);
-  const equity = r2(led.cash + markValue);
-  if (equity <= SA1.equityFloor) { await block("EQUITY_FLOOR", { equity }); return out; }
-  const qty = g.grade === "A" && !isAdd ? 2 : 1;
-  const perContract = Math.min(led.settledAtOpen * SA1.slotFrac, led.available / qty);
-
-  // Contract: today's expiry first, then the next listed one.
-  const spot = lastClose ?? inputs.last;
-  const quotes = toQuotes(await fetchOptionSnapshots({ underlying: SA1.underlying, filters: { expiration_date_gte: day, expiration_date_lte: addDays(day, SA1.expiryLookaheadDays), type: g.dir === 1 ? "call" : "put" } }), day);
-  const expiries = [...new Set(quotes.map((q) => q.expiry))].sort().slice(0, 2);
-  if (expiries[0] !== day) out.notes.push(`no same-day expiry listed (${expiries[0] ?? "none"})`);
-  const contracts = await listOptionContracts(creds, { underlying: SA1.underlying, type: g.dir === 1 ? "call" : "put", expirationBefore: expiries[expiries.length - 1] ?? day, price: spot, pct: 0.05 }).catch(() => []);
-  const oi = new Map(contracts.map((c) => [String(c.symbol).toUpperCase(), Number(c.open_interest)] as const).filter(([, v]) => Number.isFinite(v)));
-  const skip = new Set<string>();
-  if (!ownAccount) {
-    const ours = new Set(todays.map((p) => p.symbol));
-    for (const pos of await getPositions(creds)) if (!ours.has(String(pos.symbol).toUpperCase())) skip.add(String(pos.symbol).toUpperCase());
-  }
-  let pick: Candidate | null;
-  let candidates: Candidate[];
-  if (isAdd && addTo) {
-    const q = quotes.find((x) => x.symbol === addTo.symbol);
-    const cost = q ? r2(allIn(q.ask) + feeSide()) : Infinity;
-    pick = q && cost <= perContract ? { symbol: q.symbol, strike: q.strike, expiry: q.expiry, bid: q.bid, ask: q.ask, spread: r4((q.ask - q.bid) / q.ask), volume: q.volume, openInterest: oi.get(q.symbol) ?? null, cost, ok: true } : null;
-    candidates = pick ? [pick] : [];
-  } else ({ pick, candidates } = chooseContract(quotes, oi, g.dir, spot, perContract, expiries, skip));
-  if (!pick) {
-    const cheapest = Math.min(...quotes.filter((q) => q.ask > 0).map((q) => allIn(q.ask) + feeSide()));
-    await block(Number.isFinite(cheapest) && cheapest > led.available ? "NO SETTLED CASH" : "no contract passes the checks at this budget", { perContract: r2(perContract), candidates: candidates.slice(0, 12) });
-    return out;
-  }
-  const n = nowPositions.length + 1;
-  const id = `sa1-${day}-p${n}`;
-  const pos: Position = {
-    id, day, grade: isAdd ? "B" : g.grade, dir: g.dir, symbol: pick.symbol, expiry: pick.expiry, strike: pick.strike,
-    entryOrderId: null, entryCid: `${id}-e`, entryLimit: pick.ask, entrySentAt: now, entryDone: false, firstFillAt: isAdd && addTo ? addTo.firstFillAt : null,
-    inputs, isAdd, addTo: addTo?.id ?? null, closed: false,
-    contracts: Array.from({ length: qty }, (_, i) => ({ n: i + 1, symbol: pick.symbol, target: g.grade === "A" && !isAdd && i === 1 ? SA1.targetNetA2 : SA1.targetNet, stopNet: SA1.stopNet, buy: null, sell: null, targetOrderId: null, exitOrderId: null, exitSentAt: null, exitSends: 0, exitReason: null, triggerBid: null })),
-  };
-  await save(pos);
-  await log(id, "xsa_order", { kind: "entry-sent", grade: g.grade, isAdd, qty, pick, ledger: led, equity, perContract: r2(perContract) });
-  try {
-    const o = await sendOnce(creds, pos.entryCid, { symbol: pick.symbol, side: "buy", qty, limitPrice: pick.ask });
-    pos.entryOrderId = o.id; out.placed++;
+    // Contract: today's expiry first, then the next listed one; strikes within 5% of SPY.
+    const spot = lastClose ?? inputs.last;
+    const type = g.dir === 1 ? "call" : "put";
+    const raw = await fetchOptionSnapshots({ underlying: SA1.underlying, filters: { expiration_date_gte: day, expiration_date_lte: addDays(day, SA1.expiryLookaheadDays), type, strike_price_gte: (spot * 0.95).toFixed(2), strike_price_lte: (spot * 1.05).toFixed(2) } });
+    const quotes = toQuotes(freshSnapshots(raw, now), day);
+    const expiries = [...new Set(quotes.map((q) => q.expiry))].sort().slice(0, 2);
+    if (!expiries.length) { await block("no fresh option quotes"); return; }
+    const contracts = await listOptionContracts(creds, { underlying: SA1.underlying, type, expirationBefore: expiries[expiries.length - 1], price: spot, pct: 0.05 });
+    const oi = new Map(contracts.map((c) => [String(c.symbol).toUpperCase(), Number(c.open_interest)] as const).filter(([, v]) => Number.isFinite(v)));
+    const skip = new Set<string>();
+    if (!ownAccount) {
+      // Shared paper account (section 10): skip any contract held or ordered that this test did not open.
+      const ours = new Set([...latest.values()].map((p) => p.symbol));
+      const theirs = [...(await getPositions(creds)).map((x) => String(x.symbol)), ...((await getOrders(creds, "open")) as AlpacaOrder[]).map((x) => String(x.symbol))];
+      for (const s of theirs) if (!ours.has(s.toUpperCase())) skip.add(s.toUpperCase());
+    }
+    let pick: Candidate | null;
+    let candidates: Candidate[];
+    if (addTo) {
+      const base = addTo;
+      const q = quotes.find((x) => x.symbol === base.symbol);
+      const cost = q ? r2(allIn(q.ask) + feeSide()) : Number.POSITIVE_INFINITY;
+      const c: Candidate | null = q ? { symbol: q.symbol, strike: q.strike, expiry: q.expiry, bid: q.bid, ask: q.ask, spread: r4((q.ask - q.bid) / q.ask), volume: q.volume, openInterest: oi.get(q.symbol) ?? null, cost, ok: cost <= perContract } : null;
+      if (c && !c.ok) c.reason = `add all-in $${cost} over $${r2(perContract)} (slot, settled cash, or the add's $${SA1.addMaxLoss} maximum loss)`;
+      pick = c?.ok ? c : null;
+      candidates = c ? [c] : [];
+    } else ({ pick, candidates } = chooseContract(quotes, oi, g.dir, spot, perContract, expiries, skip));
+    const compact = candidates.map((c) => [c.symbol, c.bid, c.ask, c.volume, c.openInterest, c.cost, c.reason ?? "ok"]);
+    await log(dayId, "xsa_candidate", { grade: g, add: addTo?.id ?? null, perContract: r2(perContract), sharedAccount: !ownAccount, candidates: compact });
+    if (!pick) {
+      const cheapest = cheapestEligible(quotes, oi, skip);
+      const reason = cheapest == null ? "no contract passes the checks" : cheapest > led.available ? "NO SETTLED CASH" : "no contract passes the checks at this budget";
+      await block(reason, { perContract: r2(perContract), cheapestEligible: cheapest });
+      return;
+    }
+    const id = `${dayId}-p${nowPositions.length + 1}`;
+    const pos: Position = {
+      id, day, grade: addTo ? "B" : g.grade, dir: g.dir, symbol: pick.symbol, expiry: pick.expiry, strike: pick.strike,
+      entryOrderId: null, entryCid: `${id}-e`, entryLimit: pick.ask, entrySentAt: now, entryDone: false, firstFillAt: addTo ? addTo.firstFillAt : null,
+      inputs, isAdd: addTo != null, addTo: addTo?.id ?? null, closed: false,
+      contracts: Array.from({ length: qty }, (_, i) => ({ n: i + 1, symbol: pick.symbol, target: g.grade === "A" && !addTo && i === 1 ? SA1.targetNetA2 : SA1.targetNet, stopNet: SA1.stopNet, buy: null, sell: null, targetOrderId: null, exitOrderId: null, exitSentAt: null, exitSends: 0, exitReason: null, triggerBid: null })),
+    };
     await save(pos);
-  } catch (err) {
-    pos.closed = true; pos.entryDone = true;
+    await log(id, "xsa_ledger", { at: "entry", ledger: led, equity, perContract: r2(perContract) });
+    await log(id, "xsa_entry", { grade: g.grade, add: pos.isAdd, qty, symbol: pick.symbol, limit: pick.ask, cost: pick.cost, sharedAccount: !ownAccount });
+    try {
+      const o = await sendOnce(creds, pos.entryCid, { symbol: pick.symbol, side: "buy", qty, limitPrice: pick.ask });
+      pos.entryOrderId = o.id; out.placed++;
+    } catch (err) {
+      // The broker may have taken it (a timeout, or an overlapping pass's duplicate id): track whatever it holds.
+      const held = await getOrderByClientId(creds, pos.entryCid).catch(() => null);
+      if (held) pos.entryOrderId = held.id;
+      await log(id, "xsa_error", { reason: `entry send: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300), tracked: held?.id ?? null });
+    }
     await save(pos);
-    await log(id, "xsa_error", { reason: `broker refused: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) });
   }
-  return out;
 
   async function closedLog(p: Position, c: Contract) {
     if (!c.buy || !c.sell) return;
     await log(p.id, "xsa_closed", {
-      contract: c.n, grade: p.grade, dir: p.dir, symbol: p.symbol, reason: c.exitReason, entry: c.buy.price, exit: c.sell.price,
+      contract: c.n, grade: p.grade, dir: p.dir, symbol: p.symbol, reason: c.exitReason, buyDay: c.buy.day, entry: c.buy.price, sellDay: c.sell.day, exit: c.sell.price,
       net: netAt(c.buy.price, c.sell.price), slippage: c.triggerBid == null ? null : r2(c.sell.price - c.triggerBid), settles: settlementDate(c.sell.day), label: "PAPER-FILL / MODELED",
     });
   }

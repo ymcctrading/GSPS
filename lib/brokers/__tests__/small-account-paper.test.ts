@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  SA1, chooseContract, computeInputs, exitTrigger, freshGradeB, gradeOf, hardExitMin, invalidated, ledger, netAt, targetPrice, type Position,
+  SA1, cheapestEligible, uuidOf, chooseContract, computeInputs, exitTrigger, freshGradeB, gradeOf, hardExitMin, invalidated, ledger, netAt, targetPrice, type Position,
 } from "@/lib/brokers/small-account-paper";
 import type { Quote } from "@/lib/brokers/option-paper-test";
 import type { Bar } from "@/lib/types";
@@ -165,5 +165,18 @@ describe("chooseContract (section 5)", () => {
       "bid 0", "spread 33.3% not under 20%", "volume 10 under 50", "open interest unknown under 100", "held outside this test (shared paper account)", "ok",
     ]);
     expect(pick?.expiry).toBe("2026-12-18");
+  });
+});
+
+describe("uuidOf and cheapestEligible", () => {
+  it("gives a stable uuid per logical id", () => {
+    expect(uuidOf("sa1-2026-12-17-p1")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(uuidOf("sa1-2026-12-17-p1")).toBe(uuidOf("sa1-2026-12-17-p1"));
+    expect(uuidOf("sa1-2026-12-17-p1")).not.toBe(uuidOf("sa1-2026-12-17-p2"));
+  });
+  it("is the cheapest contract that passes every check but the budget", () => {
+    const mk = (symbol: string, bid: number, ask: number, volume = 1000): Quote => ({ symbol, strike: 1, expiry: "2026-12-17", type: "call", bid, ask, delta: null, iv: null, volume });
+    const qs = [mk("A", 0, 0.01), mk("B", 0.3, 0.31), mk("C", 0.2, 0.21, 5)];
+    expect(cheapestEligible(qs, new Map(qs.map((q) => [q.symbol, 500])), new Set())).toBe(31.12);
   });
 });

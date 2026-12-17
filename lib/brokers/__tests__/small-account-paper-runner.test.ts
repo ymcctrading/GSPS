@@ -27,6 +27,7 @@ vi.mock("@/lib/brokers/alpaca", () => ({
     if (broker.onCancel) broker.onCancel(id); else { const o = broker.orders.get(id)!; if (o.status !== "filled") o.status = "canceled"; }
   }),
   getPositions: vi.fn(async () => broker.positions),
+  getOrders: vi.fn(async () => [...broker.orders.values()].filter((o) => !["filled", "canceled"].includes(String(o.status)))),
   listOptionContracts: vi.fn(async () => Object.keys(market.quotes).map((symbol) => ({ symbol, open_interest: "500" }))),
 }));
 vi.mock("@/lib/data/alpaca", () => ({
@@ -34,27 +35,36 @@ vi.mock("@/lib/data/alpaca", () => ({
   fetchOptionSnapshots: vi.fn(async (q: { symbols?: string[] }) => (q.symbols ? market.marks : market.quotes)),
 }));
 
-import { runSmallAccountPaper, type Position } from "@/lib/brokers/small-account-paper";
+import { runSmallAccountPaper as run, type Position } from "@/lib/brokers/small-account-paper";
+
+const runSmallAccountPaper = (...a: Parameters<typeof run>) => { quoteAt = a[3]; return run(...a); };
 
 const creds = { key: "k", secret: "s", mode: "paper" as const };
 const at = (etMin: number) => Date.parse("2026-12-17T05:00:00Z") + etMin * 60_000;
 const iso = (etMin: number) => new Date(at(etMin)).toISOString();
 const bar = (t: string, o: number, h: number, l: number, c: number): Bar => ({ t, o, h, l, c, v: 1000 }) as Bar;
 const SYM = "SPY261217C00721000";
-const snap = (bid: number, ask: number) => ({ latestQuote: { bp: bid, ap: ask }, dailyBar: { v: 5000, t: "2026-12-17T14:30:00Z" } });
+let quoteAt = 0;
+/** A quote stamped at the pass clock set by `pass()`. */
+const snap = (bid: number, ask: number) => ({ latestQuote: { bp: bid, ap: ask, get t() { return new Date(quoteAt).toISOString(); } }, dailyBar: { v: 5000, t: "2026-12-17T14:30:00Z" } });
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 function fakeDb() {
   const rows: { id: number; created_at: string; position_id: string; action: string; note: string }[] = [];
   let clock = 0;
   const from = () => ({
-    insert: async (r: { position_id: string; action: string; note: string }) => { rows.push({ id: rows.length + 1, created_at: new Date(at(600) + clock++).toISOString(), ...r }); return { error: null }; },
+    insert: async (r: { position_id: string; action: string; note: string }) => {
+      if (!UUID.test(r.position_id)) return { error: { message: `invalid input syntax for type uuid: "${r.position_id}"` } };
+      rows.push({ id: rows.length + 1, created_at: new Date(quoteAt + clock++).toISOString(), ...r });
+      return { error: null };
+    },
     select: () => {
-      const f: { action?: string; since?: string } = {};
+      const f: { action?: string; since?: string; pid?: string } = {};
       const q = {
-        eq: (k: string, v: string) => { if (k === "action") f.action = v; return q; },
+        eq: (k: string, v: string) => { if (k === "action") f.action = v; if (k === "position_id") f.pid = v; return q; },
         gte: (_k: string, v: string) => { f.since = v; return q; },
         order: () => q,
-        range: async (a: number, b: number) => ({ data: rows.filter((r) => r.action === f.action && (!f.since || r.created_at >= f.since)).slice(a, b + 1), error: null }),
+        range: async (a: number, b: number) => ({ data: rows.filter((r) => r.action === f.action && (!f.since || r.created_at >= f.since) && (!f.pid || r.position_id === f.pid)).slice(a, b + 1), error: null }),
       };
       return q;
     },
@@ -134,6 +144,59 @@ describe("runSmallAccountPaper (paper flow, mocked broker)", () => {
     expect(broker.placed).toHaveLength(0);
     const blocks = db.rows.filter((r) => r.action === "xsa_block").map((r) => JSON.parse(r.note.replace(/^[^{]*/, "")).reason);
     expect(blocks).toEqual(["NO SETTLED CASH", "no contract passes the checks at this budget"]);
+  });
+
+  it("a broker error on the entry send still tracks an order the broker took", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    const { placeOrder } = await import("@/lib/brokers/alpaca");
+    vi.mocked(placeOrder).mockImplementationOnce(async (_c, o) => {
+      const order = { id: "late", client_order_id: o.clientOrderId, symbol: o.symbol, side: o.side, qty: String(o.qty), status: "new", filled_qty: "0", filled_avg_price: null, type: "limit" };
+      broker.orders.set("late", order); broker.byCid.set(o.clientOrderId!, "late");
+      throw new Error("timeout");
+    });
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    const state = JSON.parse(db.rows.filter((r) => r.action === "xsa_state").at(-1)!.note.replace(/^[^{]*/, "")) as Position;
+    expect(state.entryOrderId).toBe("late");
+    expect(state.entryDone).toBe(false);
+    expect(db.rows.some((r) => r.action === "xsa_error")).toBe(true);
+  });
+
+  it("a rejected entry is finalised and frees the day's slots", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "rejected" });
+    await runSmallAccountPaper(db.client, creds, true, at(627));
+    const states = db.rows.filter((r) => r.action === "xsa_state").map((r) => JSON.parse(r.note.replace(/^[^{]*/, "")) as Position);
+    expect(states.filter((x) => x.id.endsWith("-p1")).at(-1)!.closed).toBe(true);
+    // The slots are free again: the same pass enters a new Grade A position.
+    expect(states.at(-1)!.id).toMatch(/-p2$/);
+    expect(broker.placed.at(-1)).toMatchObject({ side: "buy", qty: "2" });
+    expect(db.rows.filter((r) => r.action === "xsa_block").map((r) => r.note)).toEqual([expect.stringMatching(/entry not filled \(rejected\)/)]);
+  });
+
+  it("a position left open from a prior day is closed at once (hard)", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628));
+    // Next session, 9:45 AM ET (2026-12-18).
+    await runSmallAccountPaper(db.client, creds, true, at(24 * 60 + 585));
+    const exits = db.rows.filter((r) => r.action === "xsa_exit").map((r) => JSON.parse(r.note.replace(/^[^{]*/, "")).reason);
+    expect(exits).toEqual(["hard", "hard"]);
+  });
+
+  it("a stale quote fires no premium stop", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628));
+    market.marks = { [SYM]: { latestQuote: { bp: 0.01, ap: 0.02, t: iso(600) }, dailyBar: { v: 5000, t: "2026-12-17T14:30:00Z" } } };
+    await runSmallAccountPaper(db.client, creds, true, at(640));
+    expect(db.rows.filter((r) => r.action === "xsa_exit")).toHaveLength(0);
   });
 
   it("refuses a live account", async () => {
