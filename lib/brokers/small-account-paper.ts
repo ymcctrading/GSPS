@@ -304,7 +304,8 @@ const parse = <T>(note: string | null): T | null => {
 };
 interface ClosedNote { id: string; contract: number; buyDay: string; entry: number; sellDay: string; exit: number }
 
-const TERMINAL = ["filled", "canceled", "expired", "rejected", "done_for_day", "replaced", "stopped", "suspended"];
+/** Final statuses only: "stopped", "suspended" and "done_for_day" can still fill, so they are treated as working. */
+const TERMINAL = ["filled", "canceled", "expired", "rejected", "replaced"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The SA1 paper account's keys, if the owner set them (section 10); otherwise the shared paper keys. */
@@ -501,8 +502,8 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       if (await adopt(p, c)) changed = true;
       if (expired) {
         // Past its expiry: a close or target that filled stands (broker errors throw, so the next pass retries).
-        const e = c.exitOrderId ? await getOrder(creds, c.exitOrderId) : null;
-        const t = c.targetOrderId ? await getOrder(creds, c.targetOrderId) : null;
+        const e = c.exitOrderId ? await orderOrGone(creds, c.exitOrderId) : null;
+        const t = c.targetOrderId ? await orderOrGone(creds, c.targetOrderId) : null;
         if (e?.status === "filled") { closeAt(c, e); continue; }
         if (t?.status === "filled") { closeAt(c, t, "target"); continue; }
         // Expired unsold: booked at its intrinsic value from SPY's close on the expiry day; no order. In the money, the broker may exercise it.
@@ -674,7 +675,8 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     let changed = false;
     // Exits: walk the client ids from the saved count up; the last that exists is the working one.
     let found: AlpacaOrder | null = null;
-    for (let k = c.exitSends; k < c.exitSends + 5; k++) {
+    const start = c.exitSends;
+    for (let k = start; k < start + 5; k++) {
       const o = await getOrderByClientId(creds, `${p.id}-x${c.n}-${k}`);
       if (!o) break;
       found = o;
@@ -716,6 +718,14 @@ async function sendOnce(creds: AlpacaCreds, cid: string, o: { symbol: string; si
   const existing = await getOrderByClientId(creds, cid);
   if (existing) return existing;
   return (await placeOrder(creds, { symbol: o.symbol, side: o.side, qty: o.qty, type: "limit", limitPrice: r2(o.limitPrice), clientOrderId: cid })) as AlpacaOrder;
+}
+
+/** An order, or null when the broker no longer has it (404); any other error throws so the next pass retries. */
+async function orderOrGone(creds: AlpacaCreds, id: string): Promise<AlpacaOrder | null> {
+  try { return await getOrder(creds, id); } catch (err) {
+    if (err instanceof Error && /\(404\)/.test(err.message)) return null;
+    throw err;
+  }
 }
 
 /** Polls an order until it is terminal (about 3 s), or null. */

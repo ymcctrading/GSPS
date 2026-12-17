@@ -267,8 +267,9 @@ describe("runSmallAccountPaper (paper flow, mocked broker)", () => {
     market.marks = { [SYM]: snap(0.08, 0.09) };
     await runSmallAccountPaper(db.client, creds, true, at(629));
     // Drop the last state rows, as if the saves after the exit sends had failed.
-    const lastGood = db.rows.findIndex((r) => r.action === "xsa_exit");
-    for (let i = db.rows.length - 1; i >= lastGood; i--) if (db.rows[i].action === "xsa_state") db.rows.splice(i, 1);
+    const firstWithExit = db.rows.findIndex((r) => r.action === "xsa_state" && (JSON.parse(r.note.replace(/^[^{]*/, "")) as Position).contracts.some((c) => c.exitOrderId != null));
+    expect(firstWithExit).toBeGreaterThan(0);
+    for (let i = db.rows.length - 1; i >= firstWithExit; i--) if (db.rows[i].action === "xsa_state") db.rows.splice(i, 1);
     const before = broker.placed.length;
     market.marks = { [SYM]: snap(0.15, 0.16) };
     await runSmallAccountPaper(db.client, creds, true, at(629.5));
