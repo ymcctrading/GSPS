@@ -94,6 +94,8 @@ export const SA1 = {
   expiryLookaheadDays: 5,
   /** Section 4: an add's own maximum loss. A long option can lose its whole premium, so the add's all-in cost must be at most this. */
   addMaxLoss: 10,
+  /** Engineering choice: a target the broker keeps refusing is re-placed at most this many times; the runner-held stops still apply. */
+  maxTargetSends: 3,
   /** Engineering choice: an option quote older than this is stale and is not used for a stop or an entry. */
   quoteMaxAgeMs: 5 * 60_000,
   /** Engineering choice: state rows are read this many calendar days back (positions close the same day; older ones come from closed rows). */
@@ -411,8 +413,6 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       const reason = `${p.id}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300);
       out.errors.push(reason);
       await log(p.id, "xsa_error", { reason }).catch(() => null);
-      // A position still open on a later day is re-saved once that day, so it never leaves the state read window.
-      if (p.day < day && p.refreshedDay !== day) { p.refreshedDay = day; await save(p).catch(() => null); }
     }
   }
 
@@ -477,6 +477,8 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       await log(p.id, "xsa_bracket", { kind: "targets", targets: p.contracts.map((c) => ({ contract: c.n, limit: targetPrice(price, c.target), stopNet: c.stopNet, backstopNet: SA1.backstopNet })) });
       return;
     }
+    // A position still open on a later day is re-saved once that day, so it never leaves the state read window.
+    if (prior && p.refreshedDay !== day) { p.refreshedDay = day; await save(p); }
     // Open contracts.
     const bid = bidOf(p.symbol);
     const stallDue = p.firstFillAt != null && now - p.firstFillAt >= SA1.stallMin * 60_000;
@@ -495,16 +497,23 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     const expired = p.expiry < day;
     for (const c of p.contracts) {
       if (!c.buy || c.sell) continue;
+      // Adopt any order the broker holds under this contract's client ids that the saved state lost (a failed send or save).
+      if (await adopt(p, c)) changed = true;
       if (expired) {
-        // Past its expiry: a close that filled stands; otherwise the contract expired unsold, booked at $0 on its expiry date. No order.
-        const e = c.exitOrderId ? await getOrder(creds, c.exitOrderId).catch(() => null) : null;
-        const t = !e && c.targetOrderId ? await getOrder(creds, c.targetOrderId).catch(() => null) : null;
+        // Past its expiry: a close or target that filled stands (broker errors throw, so the next pass retries).
+        const e = c.exitOrderId ? await getOrder(creds, c.exitOrderId) : null;
+        const t = c.targetOrderId ? await getOrder(creds, c.targetOrderId) : null;
         if (e?.status === "filled") { closeAt(c, e); continue; }
         if (t?.status === "filled") { closeAt(c, t, "target"); continue; }
-        c.sell = { day: p.expiry, price: 0, qty: 1 };
+        // Expired unsold: booked at its intrinsic value from SPY's close on the expiry day; no order. In the money, the broker may exercise it.
+        const close = daily.find((b) => nyDate(Date.parse(b.t)) === p.expiry)?.c;
+        if (close == null) { out.notes.push(`${p.id}#${c.n}: expired, waiting for the expiry day's close`); continue; }
+        const intrinsic = r2(Math.max(0, p.dir === 1 ? close - p.strike : p.strike - close));
+        c.sell = { day: p.expiry, price: intrinsic, qty: 1 };
         c.exitReason = c.exitReason ? `${c.exitReason}; expired unsold` : "expired";
         changed = true;
         after.push(() => closedLog(p, c));
+        if (intrinsic > 0) after.push(() => log(p.id, "xsa_error", { reason: `contract ${c.n} expired in the money (SPY ${close}): check the paper account for an exercise`, intrinsic }));
         continue;
       }
       let targetDead = false;
@@ -525,6 +534,7 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
             const px = Math.max(0.01, bid ?? 0.01);
             const n = await sendOnce(creds, `${p.id}-x${c.n}-${c.exitSends}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
             c.exitOrderId = n.id; c.exitSentAt = now; out.placed++; changed = true;
+            await save(p);
             after.push(() => log(p.id, "xsa_exit", { kind: "re-sent", contract: c.n, reason: c.exitReason, bid, limit: px, sends: c.exitSends }));
           }
         }
@@ -533,11 +543,12 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       const reason = prior ? "hard" : exitTrigger({ entry: c.buy.price, bid, stopNet: c.stopNet, spyInvalid, nowMin, hardMin, stallDue });
       if (!reason) {
         // No exit due: make sure a target rests. A missing one (a failed send) adopts the first client id; a cancelled one is re-placed under a new id.
-        if (!c.targetOrderId || targetDead) {
+        if ((!c.targetOrderId || targetDead) && (c.targetSends ?? 0) < SA1.maxTargetSends) {
           if (targetDead) c.targetSends = (c.targetSends ?? 0) + 1;
           const k = c.targetSends ?? 0;
-          const t = await sendOnce(creds, k ? `${p.id}-t${c.n}-${k}` : `${p.id}-t${c.n}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: targetPrice(c.buy.price, c.target) });
+          const t = await sendOnce(creds, targetCid(p, c), { symbol: p.symbol, side: "sell", qty: 1, limitPrice: targetPrice(c.buy.price, c.target) });
           c.targetOrderId = t.id; out.placed++; changed = true;
+          await save(p);
           after.push(() => log(p.id, "xsa_bracket", { kind: "target-restored", contract: c.n, limit: targetPrice(c.buy!.price, c.target), sends: k }));
         }
         continue;
@@ -551,8 +562,9 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       }
       c.exitReason = reason; c.triggerBid = bid;
       const px = Math.max(0.01, bid ?? 0.01);
-      const e = await sendOnce(creds, `${p.id}-x${c.n}-0`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
+      const e = await sendOnce(creds, `${p.id}-x${c.n}-${c.exitSends}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
       c.exitOrderId = e.id; c.exitSentAt = now; out.placed++; changed = true;
+      await save(p);
       after.push(() => log(p.id, "xsa_exit", { contract: c.n, reason, bid, bidStale: bid == null, spyLast: lastClose, limit: px }));
     }
     if (p.contracts.every((c) => !c.buy || c.sell)) { p.closed = true; changed = true; }
@@ -654,6 +666,38 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     await save(pos);
   }
 
+  /**
+   * Adopts orders the broker holds under this contract's client ids that the saved state does not know: the newest
+   * target (`-t{n}`, `-t{n}-{k}`) and the newest exit (`-x{n}-{k}`). True when anything was adopted.
+   */
+  async function adopt(p: Position, c: Contract): Promise<boolean> {
+    let changed = false;
+    // Exits: walk the client ids from the saved count up; the last that exists is the working one.
+    let found: AlpacaOrder | null = null;
+    for (let k = c.exitSends; k < c.exitSends + 5; k++) {
+      const o = await getOrderByClientId(creds, `${p.id}-x${c.n}-${k}`);
+      if (!o) break;
+      found = o;
+      if (k > c.exitSends) { c.exitSends = k; changed = true; }
+    }
+    if (found && c.exitOrderId !== found.id) {
+      c.exitOrderId = found.id;
+      c.exitSentAt = Date.parse(found.submitted_at ?? found.created_at ?? new Date(now).toISOString());
+      c.exitReason = c.exitReason ?? "recovered exit";
+      changed = true;
+    }
+    // Targets: the same walk.
+    let t: AlpacaOrder | null = null;
+    for (let k = c.targetSends ?? 0; k <= SA1.maxTargetSends; k++) {
+      const o = await getOrderByClientId(creds, k ? `${p.id}-t${c.n}-${k}` : `${p.id}-t${c.n}`);
+      if (!o) break;
+      t = o;
+      if (k > (c.targetSends ?? 0)) { c.targetSends = k; changed = true; }
+    }
+    if (t && c.targetOrderId !== t.id) { c.targetOrderId = t.id; changed = true; }
+    return changed;
+  }
+
   async function closedLog(p: Position, c: Contract) {
     if (!c.buy || !c.sell || closedKeys.has(`${p.id}#${c.n}`)) return;
     closedKeys.add(`${p.id}#${c.n}`);
@@ -663,6 +707,9 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     });
   }
 }
+
+/** The client id of a contract's current target: `-t{n}`, then `-t{n}-{k}` after each re-place. */
+const targetCid = (p: Position, c: Contract) => ((c.targetSends ?? 0) ? `${p.id}-t${c.n}-${c.targetSends}` : `${p.id}-t${c.n}`);
 
 /** Sends a day limit once per client order id (a re-run finds the first). */
 async function sendOnce(creds: AlpacaCreds, cid: string, o: { symbol: string; side: "buy" | "sell"; qty: number; limitPrice: number }): Promise<AlpacaOrder> {

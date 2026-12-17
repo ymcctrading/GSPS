@@ -229,10 +229,67 @@ describe("runSmallAccountPaper (paper flow, mocked broker)", () => {
     Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
     await runSmallAccountPaper(db.client, creds, true, at(628));
     const before = broker.placed.length;
+    // The expiry day's close, 715, is under the 721 strike: no intrinsic value.
+    market.daily.push(bar("2026-12-17T05:00:00Z", 715, 716, 714, 715));
     await runSmallAccountPaper(db.client, creds, true, at(24 * 60 + 585));
     expect(broker.placed.length).toBe(before);
     const closed = db.rows.filter((r) => r.action === "xsa_closed").map((r) => JSON.parse(r.note.replace(/^[^{]*/, "")));
     expect(closed.map((c) => [c.reason, c.exit, c.sellDay])).toEqual([["expired", 0, "2026-12-17"], ["expired", 0, "2026-12-17"]]);
+  });
+
+  it("a target the broker took but the state lost is adopted and cancelled before a stop's close", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    const { placeOrder } = await import("@/lib/brokers/alpaca");
+    const real = vi.mocked(placeOrder).getMockImplementation()!;
+    let calls = 0;
+    // The second target reaches the broker, but the answer is lost.
+    vi.mocked(placeOrder).mockImplementation(async (c, o) => { const r = await real(c, o); if (++calls === 2) throw new Error("timeout"); return r; });
+    await runSmallAccountPaper(db.client, creds, true, at(628));
+    vi.mocked(placeOrder).mockImplementation(real);
+    const lostTarget = broker.placed.at(-1)!;
+    // Premium stop due on both contracts.
+    market.marks = { [SYM]: snap(0.08, 0.09) };
+    await runSmallAccountPaper(db.client, creds, true, at(629));
+    expect(broker.cancelled).toContain(lostTarget.id);
+    const sells = broker.placed.filter((o) => o.side === "sell");
+    expect(sells.filter((o) => String(o.client_order_id).includes("-x"))).toHaveLength(2);
+  });
+
+  it("an exit whose id the state lost is adopted, not answered with a restored target", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628));
+    market.marks = { [SYM]: snap(0.08, 0.09) };
+    await runSmallAccountPaper(db.client, creds, true, at(629));
+    // Drop the last state rows, as if the saves after the exit sends had failed.
+    const lastGood = db.rows.findIndex((r) => r.action === "xsa_exit");
+    for (let i = db.rows.length - 1; i >= lastGood; i--) if (db.rows[i].action === "xsa_state") db.rows.splice(i, 1);
+    const before = broker.placed.length;
+    market.marks = { [SYM]: snap(0.15, 0.16) };
+    await runSmallAccountPaper(db.client, creds, true, at(629.5));
+    expect(broker.placed.length).toBe(before);
+  });
+
+  it("a broker error during the expiry check books nothing; the next pass retries", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628));
+    // Both targets filled after the last pass that day.
+    for (const o of broker.placed.slice(1)) Object.assign(o, { status: "filled", filled_qty: "1", filled_avg_price: String(o.limit_price), filled_at: iso(700) });
+    const { getOrder } = await import("@/lib/brokers/alpaca");
+    vi.mocked(getOrder).mockRejectedValueOnce(new Error("503"));
+    await runSmallAccountPaper(db.client, creds, true, at(24 * 60 + 585));
+    expect(db.rows.filter((r) => r.action === "xsa_closed").map((r) => JSON.parse(r.note.replace(/^[^{]*/, "")).reason)).not.toContain("expired");
+    await runSmallAccountPaper(db.client, creds, true, at(24 * 60 + 586));
+    const closed = db.rows.filter((r) => r.action === "xsa_closed").map((r) => JSON.parse(r.note.replace(/^[^{]*/, "")));
+    expect(closed.map((c) => [c.reason, c.exit, c.sellDay])).toEqual([["target", 0.22, "2026-12-17"], ["target", 0.28, "2026-12-17"]]);
   });
 
   it("refuses a live account", async () => {
