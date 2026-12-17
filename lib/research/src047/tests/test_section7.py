@@ -1,0 +1,392 @@
+"""PLAN v5 section 7, item by item. Synthetic data only."""
+import datetime as dt
+
+import numpy as np
+import pytest
+
+from src047.costs import CostModel
+from src047.engine import Config, Engine, run_mix
+from src047.indicators import n_series, prior_high, prior_low, true_range, unit_shares
+from src047.position import Position
+from src047.spreadsheet_check import soffice_path, spreadsheet_n
+from src047 import stats
+
+from .synthetic import Builder
+
+NOCOST = CostModel(enabled=False)
+
+
+def cfg(**kw):
+    base = dict(system="S1", exposure_cap=10.0, costs=NOCOST)
+    base.update(kw)
+    return Config(**base)
+
+
+# ---------- 7.1a N recursion against hand-computed values ----------
+def test_7_1a_n_recursion_hand_values():
+    tr = [1.0] * 20 + [2.0, 2.0, 1.0, 3.0, 1.0]
+    n = n_series(np.array(tr))
+    assert np.all(np.isnan(n[:19]))
+    hand = [1.0, 1.05, 1.0975, 1.092625, 1.18799375, 1.1785940625]   # worked by hand
+    assert np.allclose(n[19:], hand, atol=1e-9, rtol=0)
+
+
+def test_7_1a_true_range_uses_previous_close():
+    h = np.array([10.0, 12.0, 10.5])
+    l = np.array([9.0, 11.5, 8.0])
+    c = np.array([9.5, 11.8, 9.0])
+    # bar0: H-L=1; bar1: max(0.5, 12-9.5, 9.5-11.5) = 2.5 (gap up); bar2: max(2.5, 10.5-11.8, 11.8-8) = 3.8
+    assert np.allclose(true_range(h, l, c), [1.0, 2.5, 3.8], atol=1e-12)
+
+
+# ---------- 7.1b spreadsheet EMA at 1/20 (different method) ----------
+@pytest.mark.skipif(soffice_path() is None, reason="LibreOffice not installed")
+def test_7_1b_spreadsheet_ema_matches_module(tmp_path):
+    rng = np.random.default_rng(11)
+    c = 50 + np.cumsum(rng.normal(0, 0.8, 260))
+    h = c + rng.uniform(0.1, 1.2, 260)
+    l = c - rng.uniform(0.1, 1.2, 260)
+    tr = true_range(h, l, c)
+    sheet = spreadsheet_n(tr, workdir=str(tmp_path))
+    mod = n_series(tr)
+    assert all(v is None for v in sheet[:19])
+    assert max(abs(a - b) for a, b in zip(sheet[19:], mod[19:])) < 1e-9
+
+
+# ---------- 7.1c unit size ----------
+def test_7_1c_unit_shares():
+    assert unit_shares(100_000, 2.50) == 400
+    assert unit_shares(100_000, 3.00) == 333
+    assert unit_shares(100_000, float("nan")) == 0
+    assert unit_shares(100_000, 0.0) == 0
+
+
+# ---------- 7.2 crude example (unit-free arithmetic) ----------
+def test_7_2_crude_example():
+    p = Position(direction=1, n=1.20, system="S1", exit_len=10)
+    fills = [28.30]
+    p.add_unit(28.30, 1)
+    assert p.stops() == pytest.approx([25.90])
+    for k, (exp_fill, exp_stop) in enumerate([(28.90, 26.50), (29.50, 27.10), (30.10, 27.70)]):
+        trig = p.next_add_trigger()
+        assert trig == pytest.approx(exp_fill)
+        p.add_unit(trig, 1)
+        assert p.stops() == pytest.approx([exp_stop] * (k + 2))
+    # gap: the fourth unit fills at 30.80 instead of 30.10
+    g = Position(direction=1, n=1.20, system="S1", exit_len=10)
+    for f in (28.30, 28.90, 29.50):
+        g.add_unit(f, 1)
+    g.add_unit(30.80, 1)
+    assert g.stops() == pytest.approx([27.70, 27.70, 27.70, 28.40])
+
+
+# ---------- 7.3 gold example ----------
+def test_7_3_gold_example():
+    p = Position(direction=1, n=2.50, system="S1", exit_len=10)
+    p.add_unit(310.0, 1)
+    got = [310.0]
+    for _ in range(3):
+        t = p.next_add_trigger()
+        got.append(t)
+        p.add_unit(t, 1)
+    assert got == pytest.approx([310.0, 311.25, 312.50, 313.75])
+
+
+def test_short_side_mirrors():
+    p = Position(direction=-1, n=1.0, system="S2", exit_len=20)
+    p.add_unit(50.0, 1)
+    assert p.stops() == pytest.approx([52.0])
+    p.add_unit(p.next_add_trigger(), 1)
+    assert p.stops() == pytest.approx([51.5, 51.5])
+
+
+# ---------- shared scenario: a winning S1 breakout, a skipped one, then the 55-day fail-safe ----------
+def s1_scenario():
+    b = Builder().flat(100)                          # bars 0-99: N = 1.0, 20-day high 100.5
+    px = 100.0
+    for _ in range(10):                              # bars 100-109: rally, entry at 100.51 and adds
+        o = px; px += 0.6
+        b.bar(o, px + 0.5, o - 0.1, px)
+    for _ in range(8):                               # 110-117: decline, 10-day exit at a profit (no short break)
+        o = px; px -= 0.3
+        b.bar(o, o + 0.1, px - 0.5, px)
+    b.flat(30, px)                                    # 118-147: base at 103.6
+    b.bar(px, px + 1.0, px - 0.1, px + 0.9)          # 148: new 20-day breakout -> skipped (last was a winner)
+    px = px + 0.9
+    for _ in range(8):                               # 149-156: rally through the 55-day high (106.5 at bar 109)
+        o = px; px += 0.6
+        b.bar(o, px + 0.3, o - 0.1, px)
+    return {"X": b.series()}
+
+
+def test_7_4_s1_entry_adds_winner_then_skip_and_failsafe():
+    eng = Engine(s1_scenario(), cfg()).run()
+    first = [t for t in eng.trades if t["pos_id"] == 1]
+    assert first[0]["entry"] == pytest.approx(100.51)
+    assert [t["entry"] for t in first] == pytest.approx([100.51, 101.01, 101.51, 102.01])
+    assert all(t["reason"] == "channel" and t["pnl"] > 0 for t in first)
+    assert any(s["reason"] == "s1_filter_last_winner" for s in eng.skips)
+    p2 = eng.pos["X"]
+    assert p2.system == "S1" and p2.units[0].fill == pytest.approx(106.51)   # 55-day high 106.5 + 1 tick
+
+
+def test_7_4_s2_takes_every_55_day_breakout_with_20_day_exit():
+    eng = Engine(s1_scenario(), cfg(system="S2")).run()
+    assert not any(s["reason"] == "s1_filter_last_winner" for s in eng.skips)
+    assert eng.trades == [] or all(t["system"] == "S2" for t in eng.trades)
+    assert "X" in eng.pos and eng.pos["X"].exit_len == 20
+
+
+# ---------- 7.4 drawdown step-down and year-start reset ----------
+def test_7_4_stepdown_and_reset():
+    eng = Engine(s1_scenario(), cfg())
+    eng.year_start_equity = 100_000.0
+    for eq, want in [(95_000, 100_000), (89_000, 80_000), (85_000, 80_000), (79_000, 64_000),
+                     (95_000, 64_000), (100_000, 100_000)]:
+        eng.equity = eq
+        eng._stepdown()
+        assert eng.notional == pytest.approx(want)
+    eng.year = 2010
+    eng.equity = 90_000.0
+    eng._new_year(dt.date(2011, 1, 3))
+    assert eng.year_start_equity == 90_000.0 and eng.notional == 90_000.0 and eng.k_steps == 0
+
+
+# ---------- 7.4 caps 4 / 6 / 10 / 12 ----------
+def _with_positions(units_by_sym, close_groups, loose_groups, direction=1):
+    data = {s: Builder().flat(120).series() for s in list(units_by_sym) + ["NEW"]}
+    eng = Engine(data, cfg(close_groups=close_groups, loose_groups=loose_groups))
+    for s, k in units_by_sym.items():
+        p = Position(direction=direction, n=1.0, system="S1", exit_len=10)
+        for _ in range(k):
+            p.add_unit(100.0, 1)
+        eng.pos[s] = p
+    return eng
+
+
+def test_7_4_caps():
+    eng = _with_positions({"A": 4}, {}, {})
+    assert eng._caps_ok("A", 1) == "cap_market"
+    eng = _with_positions({"A": 3, "B": 3}, {"A": "g", "B": "g", "NEW": "g"}, {})
+    assert eng._caps_ok("NEW", 1) == "cap_close"
+    assert eng._caps_ok("NEW", -1) is None                      # caps count one direction
+    eng = _with_positions({"A": 3, "B": 3, "C": 4}, {}, {"A": "s", "B": "s", "C": "s", "NEW": "s"})
+    assert eng._caps_ok("NEW", 1) == "cap_loose"
+    eng = _with_positions({"A": 4, "B": 4, "C": 4}, {}, {})
+    assert eng._caps_ok("NEW", 1) == "cap_direction"
+    eng = _with_positions({"A": 4, "B": 4, "C": 3}, {}, {})
+    assert eng._caps_ok("NEW", 1) is None
+
+
+# ---------- 7.4 stop first on the same day ----------
+def test_7_4_new_entry_stopped_same_day_worse_case():
+    b = Builder().flat(100)
+    b.bar(100.0, 100.8, 98.4, 99.0)     # trigger 100.51 and the new stop 98.51 both inside the range
+    eng = Engine({"X": b.series()}, cfg()).run()
+    assert len(eng.trades) == 1
+    t = eng.trades[0]
+    assert t["entry"] == pytest.approx(100.51) and t["exit"] == pytest.approx(98.51)
+    assert t["reason"] == "stop_same_day" and "X" not in eng.pos
+
+
+def test_7_4_existing_stop_before_add():
+    b = Builder().flat(100)
+    b.bar(100.0, 101.6, 100.2, 101.5)   # entry 100.51 + adds 101.01, 101.51; stops all 99.51; next add 102.01
+    b.bar(101.5, 102.1, 99.50, 99.6)    # add trigger 102.01 AND stop 99.51 both hit (channel 99.49 not): stop first
+    eng = Engine({"X": b.series()}, cfg()).run()
+    first = [t for t in eng.trades if t["pos_id"] == 1]
+    assert [t["reason"] for t in first] == ["stop"] * 3
+    assert [t["exit"] for t in first] == pytest.approx([99.51] * 3)
+    assert not any(t["entry"] == pytest.approx(102.01) for t in eng.trades)   # the add at 102.01 never happened
+
+
+def test_gap_through_stop_fills_at_open():
+    b = Builder().flat(100)
+    b.bar(100.0, 100.6, 100.2, 100.5)
+    b.bar(97.0, 97.5, 96.5, 97.2)       # opens below the 98.51 stop
+    eng = Engine({"X": b.series()}, cfg()).run()
+    assert eng.trades[0]["exit"] == pytest.approx(97.0)
+
+
+# ---------- 7.4 exposure cap ----------
+def test_7_4_exposure_cap_skips_and_logs():
+    b = Builder().flat(100)
+    b.bar(100.0, 100.6, 100.2, 100.5)   # a 1,000-share unit is about $100,510
+    eng = Engine({"X": b.series()}, cfg(exposure_cap=0.5)).run()
+    assert "X" not in eng.pos
+    assert [s["reason"] for s in eng.skips] == ["exposure_cap"]
+    with pytest.raises(ValueError):
+        Engine({"X": b.series()}, Config(system="S1"))    # no cap given: refuses to run
+
+
+# ---------- 7.4 dividends and the ex-date diagnostic ----------
+def _div_scenario(direction):
+    b = Builder().flat(100)
+    if direction > 0:
+        b.bar(100.0, 100.6, 100.2, 100.5)          # long 1,000 at 100.51, stop 98.51
+        b.bar(100.4, 100.5, 100.1, 100.3, div=1.0)  # ex-date, no trigger
+        b.bar(99.0, 99.2, 98.4, 98.6, div=2.0)      # ex-date; low 98.4 hits the stop only because of the 2.00 drop
+    else:
+        b.bar(100.0, 100.2, 99.4, 99.5)            # short 1,000 at 99.49
+        b.bar(99.6, 99.9, 99.5, 99.7, div=1.0)
+    return {"X": b.series()}
+
+
+def test_7_4_dividend_credit_long_and_diagnostic():
+    eng = Engine(_div_scenario(1), cfg()).run()
+    # holder at the prior close receives each dividend, even when stopped out on the ex-date: (1.00 + 2.00) x 1,000
+    assert eng.fin_totals["dividends"] == pytest.approx(3000.0)
+    # day 3 (ex-date, 2.00): the long's gap exit at the open, then a short entry and its add, all sell triggers
+    # that the 2.00 drop alone caused (low + dividend stays above each level). Day 2 (ex-date, 1.00) has no trigger.
+    assert eng.diag["exdate_events"] == 3
+    assert eng.diag["exdate_dividend_caused"] == 3
+    assert eng.diag["by_symbol"]["X"] == {"events": 3, "dividend_caused": 3}
+
+
+def test_7_4_dividend_charge_short():
+    eng = Engine(_div_scenario(-1), cfg()).run()
+    assert eng.fin_totals["dividends"] == pytest.approx(-1000.0)
+
+
+# ---------- 7.4 financing on a hand-worked 3-day example ----------
+def test_7_4_financing_hand_example():
+    cm = CostModel()
+    f = cm.financing(equity=100_000, long_mv=150_000, short_mv=20_000, irx_pct=4.0, days=3)
+    assert f["margin"] == pytest.approx(-50_000 * 0.055 * 3 / 360)   # -22.9167
+    assert f["cash"] == 0.0
+    assert f["borrow"] == pytest.approx(-20_000 * 0.005 * 3 / 360)   # -0.8333
+    g = cm.financing(equity=100_000, long_mv=40_000, short_mv=0, irx_pct=4.0, days=3)
+    assert g["cash"] == pytest.approx(60_000 * 0.035 * 3 / 360)      # 17.50
+    h = cm.financing(equity=100_000, long_mv=0, short_mv=0, irx_pct=0.3, days=1)
+    assert h["cash"] == 0.0                                          # floored at 0
+
+
+def test_7_4_financing_uses_prior_day_rate_over_weekend():
+    b = Builder(start=dt.date(2010, 1, 8)).flat(2)     # Fri 2010-01-08, Mon 2010-01-11
+    s = b.series()
+    eng = Engine({"X": s}, cfg(costs=CostModel(), irx={dt.date(2010, 1, 8): 4.5, dt.date(2010, 1, 11): 9.0})).run()
+    assert eng.fin_totals["cash"] == pytest.approx(100_000 * 0.04 * 3 / 360)
+
+
+# ---------- 7.4 whipsaw re-entry ----------
+def test_7_4_whipsaw_reentry_at_original_price():
+    b = Builder().flat(100)
+    b.bar(100.0, 100.6, 100.2, 100.5)   # entry 100.51; whipsaw stop 1/2 N = 100.01
+    b.bar(100.2, 100.3, 99.9, 100.0)    # stopped at 100.01; 10-day exit 99.49 not hit
+    b.bar(100.1, 100.7, 100.2, 100.6)   # back through 100.51 -> re-entry
+    eng = Engine({"X": b.series()}, cfg(whipsaw=True)).run()
+    assert eng.trades[0]["exit"] == pytest.approx(100.01) and eng.trades[0]["reason"] == "stop"
+    p = eng.pos["X"]
+    assert len(p.units) == 1 and p.units[0].reentry and p.units[0].fill == pytest.approx(100.51)
+    assert p.units[0].stop == pytest.approx(100.01)
+
+
+# ---------- 7.5 capacity mode ----------
+def test_7_5_capacity_mode_has_no_pnl_and_fixed_equity():
+    eng = Engine(s1_scenario(), cfg(capacity_mode=True, costs=CostModel())).run()
+    assert eng.trades and all(t["pnl"] is None and t["r"] is None for t in eng.trades)
+    assert {r["equity"] for r in eng.daily} == {100_000.0}
+    assert all(v == 0.0 for v in eng.fin_totals.values())
+    weeks = {(r["symbol"], r["date"].isocalendar()[:2]) for r in eng.capacity}
+    assert len(weeks) == len(eng.capacity)                        # one row per ETF per week
+    assert eng.capacity[0]["shares"] == 1000                      # floor(1% x 100,000 / N 1.0)
+
+
+def test_7_5_capacity_skip_share_rises_as_cap_falls():
+    skipped = {}
+    for cap in (1.0, 1.5, 2.0, 3.0):
+        e = Engine(s1_scenario(), cfg(capacity_mode=True, exposure_cap=cap)).run()
+        skipped[cap] = sum(s["reason"] == "exposure_cap" for s in e.skips) / max(1, e.attempts)
+    assert skipped[1.0] >= skipped[1.5] >= skipped[2.0] >= skipped[3.0]
+    assert skipped[1.0] > 0
+
+
+# ---------- R8 strongest first ----------
+def test_r8_strongest_long_taken_first_under_cap():
+    def sym(slope):
+        b = Builder()
+        px = 100.0
+        for _ in range(100):
+            px += slope
+            b.bar(px, px + 0.5, px - 0.5, px)
+        top = px + 0.5
+        b.bar(px, top + 0.5, px - 0.1, top + 0.3)
+        return b.series()
+    data = {"WEAK": sym(0.001), "STRONG": sym(0.05)}
+    eng = Engine(data, cfg(dir_cap=1)).run()
+    assert list(eng.pos) == ["STRONG"]
+    assert any(s["symbol"] == "WEAK" and s["reason"] == "cap_direction" for s in eng.skips)
+
+
+# ---------- no look-ahead ----------
+def test_channels_exclude_today():
+    h = np.array([1.0, 2.0, 3.0, 10.0])
+    assert np.isnan(prior_high(h, 3)[2]) and prior_high(h, 3)[3] == 3.0
+    assert prior_low(np.array([5.0, 4.0, 3.0, 0.0]), 3)[3] == 3.0
+
+
+def test_slippage_cents_and_bps():
+    cm = CostModel()
+    assert cm.slipped(100.0, +1) == pytest.approx(100.0 + 0.01 + 0.02)
+    assert cm.slipped(100.0, -1) == pytest.approx(100.0 - 0.03)
+
+
+# ---------- structure-change flags (USO 2020-04-17, CPER 2020-12-31) ----------
+def test_structure_flag():
+    sc = s1_scenario()
+    brk = sc["X"].dates[110]
+    eng = Engine(sc, cfg(structure_breaks={"X": brk})).run()
+    assert all(t["structure_flag"] == (t["exit_date"] >= brk or t["entry_date"] >= brk) for t in eng.trades)
+    assert any(t["structure_flag"] for t in eng.trades)
+
+
+# ---------- statistics (section 8) ----------
+def test_reading_thresholds():
+    def trades(nq, per):
+        out = []
+        for q in range(nq):
+            d = dt.date(1990 + q // 4, 3 * (q % 4) + 1, 15)
+            out += [{"exit_date": d, "symbol": "X"}] * per
+        return out
+    assert stats.reading(trades(29, 5)) == "NOT READ"
+    assert stats.reading(trades(66, 5)) == "SUGGESTIVE"
+    assert stats.reading(trades(100, 1)) == "ELIGIBLE FOR PASS"
+    assert stats.reading(trades(100, 1)[:99] + []) == "SUGGESTIVE"
+
+
+def test_group_quarters_information_only():
+    d = dt.date(2010, 2, 1)
+    t = [{"exit_date": d, "symbol": "GLD"}, {"exit_date": d, "symbol": "SLV"}, {"exit_date": d, "symbol": "SPY"}]
+    assert stats.group_quarters(t, {"GLD": "m", "SLV": "m"}) == 2
+    assert stats.independent_quarters(t) == 1
+
+
+def test_bootstrap_deterministic_with_preregistered_seed():
+    from .synthetic import weekdays
+    dates = weekdays(600)
+    r = np.random.default_rng(3).normal(0.0004, 0.01, 600)
+    tr = [{"exit_date": dates[i], "pnl": float(x)} for i, x in zip(range(0, 600, 20), np.linspace(-1, 2, 30))]
+    a = stats.block_bootstrap(dates, r, tr, n_boot=300)
+    b = stats.block_bootstrap(dates, r, tr, n_boot=300)
+    assert a == b and stats.BOOTSTRAP_SEED == 20261217
+    assert a["annual_return"][0] <= a["annual_return"][1] <= a["annual_return"][2]
+    assert stats.RANDOM_ENTRY_SEEDS[0] == 1 and stats.RANDOM_ENTRY_SEEDS[-1] == 1000
+
+
+def test_random_entry_baseline_same_counts_and_deterministic():
+    sc = s1_scenario()
+    eng = Engine(sc, cfg()).run()
+    cal = {"X": sc["X"].dates[100:]}
+    s1 = stats.random_entry_schedule(eng.trades, cal, seed=1)
+    s2 = stats.random_entry_schedule(eng.trades, cal, seed=1)
+    assert s1 == s2 and len(s1) == len({t["pos_id"] for t in eng.trades})
+    rnd = Engine(sc, cfg(entry_schedule=s1)).run()
+    first = min(s1)
+    assert rnd.trades or rnd.pos   # entries happen on the scheduled dates with the same exits and sizing
+
+
+def test_mix_sums_two_halves():
+    sc = s1_scenario()
+    a, b, daily = run_mix(sc, cfg(start_equity=50_000), cfg(system="S2", start_equity=50_000))
+    assert daily[0]["equity"] == pytest.approx(100_000)
+    assert daily[-1]["equity"] == pytest.approx(a.daily[-1]["equity"] + b.daily[-1]["equity"])

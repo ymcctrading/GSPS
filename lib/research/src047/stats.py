@@ -1,0 +1,112 @@
+"""Statistics preregistered in PLAN v5 section 8. Seeds fixed here (bootstrap 20261217; random entries 1-1000)."""
+from __future__ import annotations
+
+import datetime as dt
+from collections import defaultdict
+
+import numpy as np
+
+BOOTSTRAP_SEED = 20261217
+RANDOM_ENTRY_SEEDS = tuple(range(1, 1001))
+
+
+def quarter(d: dt.date) -> tuple:
+    return (d.year, (d.month - 1) // 3 + 1)
+
+
+def independent_quarters(trades: list) -> int:
+    """Calendar quarters with at least one closed trade (the gating count)."""
+    return len({quarter(t["exit_date"]) for t in trades})
+
+
+def group_quarters(trades: list, close_groups: dict) -> int:
+    """INFORMATION ONLY (gates nothing): (correlated group, quarter) pairs with a closed trade."""
+    return len({(close_groups.get(t["symbol"], t["symbol"]), quarter(t["exit_date"])) for t in trades})
+
+
+def reading(trades: list) -> str:
+    """NOT READ under 30 quarters; suggestive 30-99; PASS-eligible needs 100+ quarters AND 100+ closed trades."""
+    q = independent_quarters(trades)
+    if q < 30:
+        return "NOT READ"
+    if q >= 100 and len(trades) >= 100:
+        return "ELIGIBLE FOR PASS"
+    return "SUGGESTIVE"
+
+
+def max_drawdown(equity: np.ndarray) -> float:
+    eq = np.asarray(equity, float)
+    peak = np.maximum.accumulate(eq)
+    return float(((eq - peak) / peak).min()) if len(eq) else 0.0
+
+
+def profit_factor(pnls) -> float:
+    pnls = np.asarray(list(pnls), float)
+    gain, loss = pnls[pnls > 0].sum(), -pnls[pnls < 0].sum()
+    return float(gain / loss) if loss > 0 else (np.inf if gain > 0 else np.nan)
+
+
+def _months(dates):
+    keys, out = [], defaultdict(list)
+    for i, d in enumerate(dates):
+        k = (d.year, d.month)
+        if k not in out:
+            keys.append(k)
+        out[k].append(i)
+    return keys, out
+
+
+def block_bootstrap(dates, daily_returns, trades=None, block_months: int = 3, n_boot: int = 10_000,
+                    seed: int = BOOTSTRAP_SEED):
+    """Moving-block bootstrap over calendar months: blocks of `block_months` consecutive months, start month drawn
+    at random (circular), until as many months as the sample. Returns and drawdown come from daily
+    mark-to-market returns; trades travel with the month they close in. Returns 2.5/50/97.5 percentiles."""
+    rng = np.random.default_rng(seed)
+    r = np.asarray(daily_returns, float)
+    keys, idx = _months(dates)
+    m = len(keys)
+    tmonth = defaultdict(list)
+    for t in trades or []:
+        tmonth[(t["exit_date"].year, t["exit_date"].month)].append(t["pnl"])
+    ann, mdd, pf = [], [], []
+    for _ in range(n_boot):
+        picked = []
+        while len(picked) < m:
+            st = int(rng.integers(m))
+            picked.extend(keys[(st + j) % m] for j in range(block_months))
+        picked = picked[:m]
+        rr = np.concatenate([r[idx[k]] for k in picked])
+        eq = np.cumprod(1.0 + rr)
+        yrs = len(rr) / 252.0
+        ann.append(eq[-1] ** (1.0 / yrs) - 1.0 if yrs > 0 else np.nan)
+        mdd.append(max_drawdown(np.concatenate([[1.0], eq])))
+        if trades is not None:
+            pf.append(profit_factor([p for k in picked for p in tmonth.get(k, [])]))
+    q = lambda a: tuple(float(x) for x in np.nanpercentile(np.asarray(a, float), [2.5, 50, 97.5]))
+    out = {"annual_return": q(ann), "max_drawdown": q(mdd)}
+    if trades is not None:
+        out["profit_factor"] = q([x for x in pf if np.isfinite(x)])
+    return out
+
+
+def random_entry_schedule(trades: list, calendars: dict, seed: int) -> dict:
+    """Same number of entries per ETF and year as the arm, random date (within that ETF's tradable days of that
+    year) and random side; exits, adds, stops, sizing and costs stay the engine's. Returns {(sym, date): +1/-1}."""
+    rng = np.random.default_rng(seed)
+    count = defaultdict(int)
+    seen = set()
+    for t in trades:
+        # count positions, not units
+        if t["pos_id"] in seen:
+            continue
+        seen.add(t["pos_id"])
+        count[(t["symbol"], t["pos_entry_date"].year)] += 1
+    sched = {}
+    for (sym, yr), k in sorted(count.items()):
+        days = [d for d in calendars[sym] if d.year == yr]
+        if not days:
+            continue
+        pick = rng.choice(len(days), size=min(k, len(days)), replace=False)
+        for j in sorted(pick):
+            sched[(sym, days[j])] = int(rng.choice([1, -1]))
+    return sched
