@@ -372,6 +372,19 @@ describe("SA2 (section 6A): premium stops on a modeled mark", () => {
     expect(mark.model).toBeCloseTo(0.147, 2);
   });
 
+  it("the volatility's SPY is the close usable at the fill, never a later bar (no look-ahead)", async () => {
+    const db = fakeDb();
+    bullishDay(610);
+    await runSmallAccountPaper(db.client, creds, true, at(626), VARIANT_SA2);
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    // Bars after the fill (usable only later) move SPY; the fill's spot stays 715.8.
+    spyTo(612, 625, 718);
+    await runSmallAccountPaper(db.client, creds, true, at(641), VARIANT_SA2);
+    const filled = note(db.rows.find((r) => r.action === "xsb_filled")!);
+    expect(filled.stopModel.spot).toBe(715.8);
+    expect(filled.stopModel.iv).toBeCloseTo(0.2104, 3);
+  });
+
   it("a quoted bid that falls while SPY holds fires no stop (the 2026-12-18 case)", async () => {
     const db = fakeDb();
     await filledA(db);
@@ -442,6 +455,7 @@ describe("SA2 (section 6A): premium stops on a modeled mark", () => {
     expect(broker.placed).toHaveLength(0);
     const cand = note(db.rows.find((r) => r.action === "xsb_candidate")!);
     expect(cand.candidates[0][6]).toBe("held outside this test (shared paper account)");
+    expect(cand.sharedAccount).toBe(true);
   });
 });
 

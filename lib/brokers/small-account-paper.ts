@@ -753,7 +753,7 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       candidates = c ? [c] : [];
     } else ({ pick, candidates } = chooseContract(quotes, oi, g.dir, spot, perContract, expiries, skip));
     const compact = candidates.map((c) => [c.symbol, c.bid, c.ask, c.volume, c.openInterest, c.cost, c.reason ?? "ok"]);
-    await log(dayId, "xsa_candidate", { grade: g, add: addTo?.id ?? null, perContract: r2(perContract), sharedAccount: !ownAccount, candidates: compact });
+    await log(dayId, "xsa_candidate", { grade: g, add: addTo?.id ?? null, perContract: r2(perContract), sharedAccount: !ownAccount || V.prefix !== "xsa", candidates: compact });
     if (!pick) {
       const cheapest = cheapestEligible(quotes, oi, skip);
       const reason = cheapest == null ? "no contract passes the checks" : cheapest > led.available ? "NO SETTLED CASH" : "no contract passes the checks at this budget";
