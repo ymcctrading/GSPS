@@ -39,11 +39,3 @@ def avg_gross_exposure(eng) -> float:
     return float(np.mean([r["gross"] / r["equity"] for r in eng.daily if r["equity"] > 0]))
 
 
-def scaled_buy_and_hold(dates, ew_returns, g, cash_yield_daily, margin_rate_daily) -> np.ndarray:
-    """Equal-weight buy-and-hold scaled to gross exposure g: g of equity in the basket, the rest earning the cash
-    yield (g < 1) or borrowed at the margin rate (g > 1). Daily rebalanced. Returns the equity path from 1.0."""
-    r = np.asarray(ew_returns, float)
-    c = np.asarray(cash_yield_daily, float)
-    m = np.asarray(margin_rate_daily, float)
-    fin = np.where(g <= 1.0, (1.0 - g) * c, -(g - 1.0) * m)
-    return np.concatenate([[1.0], np.cumprod(1.0 + g * r + fin)])

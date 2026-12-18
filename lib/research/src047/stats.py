@@ -1,4 +1,4 @@
-"""Statistics preregistered in PLAN v5 section 8. Seeds fixed here (bootstrap 20261217; random entries 1-1000)."""
+"""Statistics preregistered in PREREG v2 section 9. Seeds fixed here (bootstrap 20261217; random entries 1-10,000)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -7,7 +7,7 @@ from collections import defaultdict
 import numpy as np
 
 BOOTSTRAP_SEED = 20261217
-RANDOM_ENTRY_SEEDS = tuple(range(1, 1001))
+RANDOM_ENTRY_SEEDS = tuple(range(1, 10001))
 
 
 def quarter(d: dt.date) -> tuple:
@@ -15,7 +15,7 @@ def quarter(d: dt.date) -> tuple:
 
 
 def independent_quarters(trades: list) -> int:
-    """Calendar quarters with at least one closed trade (the gating count)."""
+    """Portfolio quarters: calendar quarters with at least one closed trade (dev condition (d))."""
     return len({quarter(t["exit_date"]) for t in trades})
 
 
@@ -24,14 +24,33 @@ def group_quarters(trades: list, close_groups: dict) -> int:
     return len({(close_groups.get(t["symbol"], t["symbol"]), quarter(t["exit_date"])) for t in trades})
 
 
-def reading(trades: list) -> str:
-    """NOT READ under 30 quarters; suggestive 30-99; PASS-eligible needs 100+ quarters AND 100+ closed trades."""
-    q = independent_quarters(trades)
-    if q < 30:
-        return "NOT READ"
-    if q >= 100 and len(trades) >= 100:
-        return "ELIGIBLE FOR PASS"
-    return "SUGGESTIVE"
+LABEL_POSITIVE = "suggestive-positive"
+LABEL_NONE = "no edge shown"
+THRESHOLD_POSITION = 9875          # 1-based position in 10,000 sorted random-entry values (0.05 / 4 arms)
+MIN_DEV_QUARTERS = 30
+
+
+def random_threshold(values) -> float:
+    """PREREG v2 9(a): sort the random-entry values ascending (NaN counts as -inf) and take the value at 1-based
+    position ceil(0.9875 x n); with n = 10,000 that is the 9,875th. The arm must exceed it strictly."""
+    v = np.asarray(values, float)
+    v = np.where(np.isnan(v), -np.inf, v)
+    v = np.sort(v)
+    pos = int(np.ceil(0.9875 * len(v) - 1e-9))
+    return float(v[pos - 1])
+
+
+def section9_label(arm_romdd, random_values, bh_romdd, total_excess, quarters, holdout=False) -> dict:
+    """PREREG v2 section 9. Every test is strict. total_excess = trading P&L + dividends - margin interest - borrow
+    (costs entered as signed negatives). Dev needs (a)-(d); the holdout is judged on (a)-(c) only."""
+    thr = random_threshold(random_values)
+    tests = {"a_above_random_9875": bool(arm_romdd > thr), "b_above_scaled_bh": bool(arm_romdd > bh_romdd),
+             "c_total_excess_positive": bool(total_excess > 0)}
+    if not holdout:
+        tests["d_dev_quarters_30"] = bool(quarters >= MIN_DEV_QUARTERS)
+    ok = all(tests.values())
+    return {"label": LABEL_POSITIVE if ok else LABEL_NONE, "tests": tests, "random_threshold": thr,
+            "holdout_note": "confirmation, not independent proof" if holdout else None}
 
 
 def max_drawdown(equity: np.ndarray) -> float:

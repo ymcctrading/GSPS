@@ -342,19 +342,6 @@ def test_structure_flag():
 
 
 # ---------- statistics (section 8) ----------
-def test_reading_thresholds():
-    def trades(nq, per):
-        out = []
-        for q in range(nq):
-            d = dt.date(1990 + q // 4, 3 * (q % 4) + 1, 15)
-            out += [{"exit_date": d, "symbol": "X"}] * per
-        return out
-    assert stats.reading(trades(29, 5)) == "NOT READ"
-    assert stats.reading(trades(66, 5)) == "SUGGESTIVE"
-    assert stats.reading(trades(100, 1)) == "ELIGIBLE FOR PASS"
-    assert stats.reading(trades(100, 1)[:99] + []) == "SUGGESTIVE"
-
-
 def test_group_quarters_information_only():
     d = dt.date(2010, 2, 1)
     t = [{"exit_date": d, "symbol": "GLD"}, {"exit_date": d, "symbol": "SLV"}, {"exit_date": d, "symbol": "SPY"}]
@@ -371,7 +358,7 @@ def test_bootstrap_deterministic_with_preregistered_seed():
     b = stats.block_bootstrap(dates, r, tr, n_boot=300)
     assert a == b and stats.BOOTSTRAP_SEED == 20261217
     assert a["annual_return"][0] <= a["annual_return"][1] <= a["annual_return"][2]
-    assert stats.RANDOM_ENTRY_SEEDS[0] == 1 and stats.RANDOM_ENTRY_SEEDS[-1] == 1000
+    assert stats.RANDOM_ENTRY_SEEDS[0] == 1 and stats.RANDOM_ENTRY_SEEDS[-1] == 10000 and len(stats.RANDOM_ENTRY_SEEDS) == 10000
 
 
 def test_random_entry_baseline_same_counts_and_deterministic():
@@ -523,16 +510,109 @@ def test_decompose_identity_and_cash_only_baseline():
     assert cash_only.fin_totals["cash"] > 0
 
 
-def test_return_over_maxdd_and_scaled_buy_and_hold():
-    from src047.report import return_over_maxdd, scaled_buy_and_hold
+def test_return_over_maxdd():
+    from src047.report import return_over_maxdd
     from .synthetic import weekdays
-    ds = weekdays(3)
+    ds = weekdays(1)
     ds = [ds[0], ds[0] + dt.timedelta(days=365), ds[0] + dt.timedelta(days=730)]
     assert return_over_maxdd(ds, [100, 80, 121]) == pytest.approx(0.1 / 0.2, rel=1e-3)   # 730 days = 1.9986 years
-    eq = scaled_buy_and_hold(ds[:2], [0.10], 0.5, [0.01], [0.02])
-    assert eq[-1] == pytest.approx(1 + 0.5 * 0.10 + 0.5 * 0.01)
-    eq2 = scaled_buy_and_hold(ds[:2], [0.10], 1.5, [0.01], [0.02])
-    assert eq2[-1] == pytest.approx(1 + 1.5 * 0.10 - 0.5 * 0.02)
+
+
+def _two_etf_data():
+    """A rises 1%/day, B flat; 100 warm-up bars then trading days across a month end (Jan 29 - Feb 3, 2010)."""
+    from src047.engine import Series
+    from .synthetic import weekdays
+    ds = weekdays(106, start=dt.date(2009, 9, 9))        # last 6 days: 2010-01-27 .. 2010-02-03
+    a = np.array([100.0] * 100 + [100.0 * 1.01 ** k for k in range(1, 7)])
+    b = np.array([50.0] * 106)
+    mk = lambda c: Series(dates=ds, open=c, high=c, low=c, close=c, div=np.zeros(106))
+    return {"A": mk(a), "B": mk(b)}, ds
+
+
+def test_monthly_scaled_bh_rebalances_at_month_end_close_applied_next_day():
+    from src047.run_study import monthly_scaled_buy_and_hold
+    data, ds = _two_etf_data()
+    cal = ds[100:]
+    n = len(cal) - 1
+    eq = monthly_scaled_buy_and_hold(data, cal, 1.0, [0.0] * n, [0.0] * n)
+    # day 0 reset: 0.5 / 0.5. Days 1..3 drift (A +1%/day); month-end close resets to equal weights; then drift again.
+    month_end = max(k for k in range(len(cal) - 1) if cal[k + 1].month != cal[k].month)
+    a_w = 0.5
+    path = [1.0]
+    for k in range(1, len(cal)):
+        a_w *= 1.01
+        tot = a_w + (0.5 if k <= month_end else b_w)
+        path.append(tot)
+        if k == month_end:
+            a_w = tot / 2; b_w = tot / 2
+    assert np.allclose(eq, path, rtol=0, atol=1e-12)
+
+
+def test_monthly_scaled_bh_cash_and_margin_legs():
+    from src047.run_study import monthly_scaled_buy_and_hold
+    data, ds = _two_etf_data()
+    data["A"].close[:] = 100.0
+    cal = ds[100:102]
+    up = monthly_scaled_buy_and_hold(data, cal, 0.5, [0.01], [0.02])
+    assert up[-1] == pytest.approx(0.5 + 0.5 * 1.01)               # half in cash earns the cash yield
+    lev = monthly_scaled_buy_and_hold(data, cal, 1.5, [0.01], [0.02])
+    assert lev[-1] == pytest.approx(1.5 - 0.5 * 1.02)              # borrowed half pays the margin rate
+
+
+# ---------- PREREG v2 section 9: threshold, four tests, labels ----------
+def test_threshold_is_9875th_of_10000_sorted():
+    from src047.stats import random_threshold
+    vals = np.arange(1, 10001, dtype=float)[::-1]          # unsorted on purpose
+    assert random_threshold(vals) == 9875.0
+    v2 = vals.copy(); v2[0] = np.nan                       # NaN counts as -inf: shifts the order by one
+    assert random_threshold(v2) == 9874.0 or random_threshold(v2) == 9875.0
+
+
+def test_section9_a_strict_and_ties():
+    from src047.stats import section9_label
+    vals = np.arange(1, 10001, dtype=float)
+    base = dict(bh_romdd=-1.0, total_excess=1.0, quarters=30)
+    assert section9_label(9875.0, vals, **base)["tests"]["a_above_random_9875"] is False   # tie fails
+    assert section9_label(9875.0001, vals, **base)["tests"]["a_above_random_9875"] is True
+    tied = np.full(10000, 2.0)
+    assert section9_label(2.0, tied, **base)["label"] == "no edge shown"
+
+
+def test_section9_b_c_d_boundaries():
+    from src047.stats import section9_label
+    vals = np.zeros(10000)
+    ok = section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=30)
+    assert ok["label"] == "suggestive-positive" and all(ok["tests"].values())
+    assert section9_label(1.0, vals, bh_romdd=1.0, total_excess=0.01, quarters=30)["tests"]["b_above_scaled_bh"] is False
+    assert section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.0, quarters=30)["tests"]["c_total_excess_positive"] is False
+    assert section9_label(1.0, vals, bh_romdd=0.5, total_excess=-5.0, quarters=30)["label"] == "no edge shown"
+    q29 = section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=29)
+    assert q29["tests"]["d_dev_quarters_30"] is False and q29["label"] == "no edge shown"
+
+
+def test_section9_holdout_skips_quarters():
+    from src047.stats import section9_label
+    vals = np.zeros(10000)
+    h = section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=5, holdout=True)
+    assert "d_dev_quarters_30" not in h["tests"] and h["label"] == "suggestive-positive"
+    assert h["holdout_note"] == "confirmation, not independent proof"
+    assert section9_label(0.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=99, holdout=True)["label"] == "no edge shown"
+
+
+def test_only_two_labels_and_no_forbidden_word_in_code():
+    import os, re
+    from src047 import stats as st
+    assert {st.LABEL_POSITIVE, st.LABEL_NONE} == {"suggestive-positive", "no edge shown"}
+    word = "PA" + "SS"
+    root = os.path.dirname(os.path.dirname(__file__))
+    hits = []
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            if f.endswith(".py"):
+                text = open(os.path.join(dirpath, f)).read()
+                if word in text:
+                    hits.append(f)
+    assert hits == []
 
 
 def test_avg_gross_exposure_recorded():
@@ -565,13 +645,14 @@ def test_run_window_smoke_on_synthetic(tmp_path):
     sc = s1_scenario()
     irx = {d: 3.0 for d in sc["X"].dates}
     out = tmp_path / "r.json"
-    res = run_study.run_window(sc, irx, sc["X"].dates[-1], sc["X"].dates[0], None, str(out), n_random=3)
+    res = run_study.run_window(sc, irx, sc["X"].dates[-1], sc["X"].dates[0], None, str(out), n_random=8)
     assert set(res["arms"]) == {"S1", "S2", "Mix", "Whipsaw (S1 base)"}
     a = res["arms"]["S1"]
     d = a["decomposition"]
     assert d["trading_pnl"] + d["dividends"] + d["cash_interest"] + d["margin_interest"] + d["borrow"] == \
         pytest.approx(d["end"] - d["start"])
-    assert a["random_entries_return_over_maxdd"]["n"] == 3 and "g" in a["buy_and_hold_scaled_to_gross"]
+    assert a["random_entries_return_over_maxdd"]["n"] == 8 and "g" in a["buy_and_hold_scaled_to_gross"]
+    assert a["section9"]["label"] in ("suggestive-positive", "no edge shown") and "d_dev_quarters_30" in a["section9"]["tests"]
     assert res["cash_only"]["end_equity"] > 100_000 and out.exists()
     assert any("market list" in n for n in res["notes"])
 
