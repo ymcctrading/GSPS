@@ -35,9 +35,14 @@ vi.mock("@/lib/data/alpaca", () => ({
   fetchOptionSnapshots: vi.fn(async (q: { symbols?: string[] }) => (q.symbols ? market.marks : market.quotes)),
 }));
 
-import { runSmallAccountPaper as run, type Position } from "@/lib/brokers/small-account-paper";
+import { runSmallAccountPaper as run, VARIANT_SA1, VARIANT_SA2, type Position, type Variant } from "@/lib/brokers/small-account-paper";
 
-const runSmallAccountPaper = (...a: Parameters<typeof run>) => { quoteAt = a[3]; return run(...a); };
+/** SA1's entry and quoted-bid stop path, kept for the tests below (production SA1 is manage-only since SA2). */
+const SA1_WITH_ENTRIES: Variant = { ...VARIANT_SA1, newEntries: true };
+const runSmallAccountPaper = (db: Parameters<typeof run>[0], c: Parameters<typeof run>[1], own: boolean, now: number, V: Variant = SA1_WITH_ENTRIES) => {
+  quoteAt = now;
+  return run(db, c, own, now, Number.POSITIVE_INFINITY, V);
+};
 
 const creds = { key: "k", secret: "s", mode: "paper" as const };
 const at = (etMin: number) => Date.parse("2026-12-17T05:00:00Z") + etMin * 60_000;
@@ -298,3 +303,145 @@ describe("runSmallAccountPaper (paper flow, mocked broker)", () => {
     expect(r.notes).toEqual(["not paper: refused"]);
   });
 });
+
+const note = (r: { note: string }) => JSON.parse(r.note.replace(/^[^{]*/, ""));
+/** SPY's 1-minute closes from 9:41 AM ET (`from`) through `to`, at `close` (in the range; no invalidation over 712). */
+const spyTo = (from: number, to: number, close: number) => { for (let m = from; m <= to; m++) market.bars1.push(bar(iso(m), close, close + 0.1, close - 0.1, close)); };
+
+describe("SA1 after SA2's first session (section 11): manage-only", () => {
+  beforeEach(() => {
+    broker.orders.clear(); broker.byCid.clear(); broker.placed = []; broker.cancelled = []; broker.onCancel = null; broker.positions = []; broker.n = 0;
+    market.quotes = { [SYM]: snap(0.14, 0.15) };
+    market.marks = { [SYM]: snap(0.14, 0.15) };
+  });
+
+  it("takes no entry and logs no inputs on a Grade A day", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    const r = await runSmallAccountPaper(db.client, creds, true, at(626), VARIANT_SA1);
+    expect(r.notes).toEqual(["manage-only: no open position"]);
+    expect(broker.placed).toHaveLength(0);
+    expect(db.rows).toHaveLength(0);
+  });
+
+  it("still manages a position it opened before the cutover", async () => {
+    bullishDay(610);
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626));
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628), VARIANT_SA1);
+    expect(broker.placed.filter((o) => o.side === "sell")).toHaveLength(2);
+    market.marks = { [SYM]: snap(0.08, 0.09) };
+    await runSmallAccountPaper(db.client, creds, true, at(629), VARIANT_SA1);
+    expect(db.rows.filter((r) => r.action === "xsa_exit").map((r) => note(r).reason)).toEqual(["stop-premium", "stop-premium"]);
+    expect(db.rows.some((r) => r.action === "xsa_inputs" && Date.parse(r.created_at) >= at(628))).toBe(false);
+    expect(db.rows.some((r) => r.action.startsWith("xsb_"))).toBe(false);
+  });
+});
+
+describe("SA2 (section 6A): premium stops on a modeled mark", () => {
+  beforeEach(() => {
+    broker.orders.clear(); broker.byCid.clear(); broker.placed = []; broker.cancelled = []; broker.onCancel = null; broker.positions = []; broker.n = 0;
+    market.quotes = { [SYM]: snap(0.14, 0.15) };
+    market.marks = { [SYM]: snap(0.14, 0.15) };
+  });
+
+  async function filledA(db: ReturnType<typeof fakeDb>, price = "0.15") {
+    bullishDay(610);
+    await runSmallAccountPaper(db.client, creds, true, at(626), VARIANT_SA2);
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: price, filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628), VARIANT_SA2);
+  }
+
+  it("logs xsb_ rows under its own ids, and solves the volatility from the fill at SPY's usable close", async () => {
+    const db = fakeDb();
+    await filledA(db);
+    expect(db.rows.every((r) => r.action.startsWith("xsb_"))).toBe(true);
+    expect(db.rows.every((r) => r.note.startsWith("EXP-OPT SA2 "))).toBe(true);
+    const filled = note(db.rows.find((r) => r.action === "xsb_filled")!);
+    expect(filled.id).toBe("sa2-2026-12-17-p1");
+    expect(filled.stopMode).toBe("model");
+    expect(filled.stopModel.spot).toBe(715.8);
+    expect(filled.stopModel.iv).toBeCloseTo(0.2104, 3);
+    expect(broker.placed.slice(1).map((t) => t.limit_price)).toEqual(["0.22", "0.28"]);
+    // A mark row beside the quote on the pass after the fill.
+    expect(db.rows.some((r) => r.action === "xsb_mark")).toBe(false);
+    await runSmallAccountPaper(db.client, creds, true, at(629), VARIANT_SA2);
+    const mark = note(db.rows.filter((r) => r.action === "xsb_mark").at(-1)!);
+    expect(mark).toMatchObject({ stopMode: "model", bid: 0.14, ask: 0.15, spy: 715.8 });
+    expect(mark.model).toBeCloseTo(0.147, 2);
+  });
+
+  it("a quoted bid that falls while SPY holds fires no stop (the 2026-12-18 case)", async () => {
+    const db = fakeDb();
+    await filledA(db);
+    market.marks = { [SYM]: snap(0.06, 0.12) };
+    spyTo(611, 625, 715.8);
+    await runSmallAccountPaper(db.client, creds, true, at(640), VARIANT_SA2);
+    expect(db.rows.filter((r) => r.action === "xsb_exit")).toHaveLength(0);
+  });
+
+  it("SPY's fall fires the -$6 stop on the model while the quote holds, and closes at min(bid, model) - $0.02", async () => {
+    const db = fakeDb();
+    await filledA(db);
+    market.marks = { [SYM]: snap(0.14, 0.15) };
+    spyTo(611, 625, 715.0);
+    await runSmallAccountPaper(db.client, creds, true, at(640), VARIANT_SA2);
+    const exits = db.rows.filter((r) => r.action === "xsb_exit").map(note);
+    expect(exits.map((e) => e.reason)).toEqual(["stop-premium", "stop-premium"]);
+    expect(exits[0].model).toBeLessThan(0.0912);
+    const limit = Math.round((Math.min(0.14, exits[0].model) - 0.02) * 100) / 100;
+    expect(exits[0].limit).toBe(limit);
+    expect(broker.placed.filter((o) => String(o.client_order_id).includes("-x")).map((o) => o.limit_price)).toEqual([String(limit), String(limit)]);
+    // Filled: slippage is measured from the model mark at the trigger.
+    for (const o of broker.placed.filter((x) => String(x.client_order_id).includes("-x"))) Object.assign(o, { status: "filled", filled_qty: "1", filled_avg_price: "0.05", filled_at: iso(641) });
+    await runSmallAccountPaper(db.client, creds, true, at(641), VARIANT_SA2);
+    const closed = db.rows.filter((r) => r.action === "xsb_closed").map(note);
+    expect(closed).toHaveLength(2);
+    expect(closed[0].triggerMark).toBe(exits[0].model);
+    expect(closed[0].slippage).toBe(Math.round((0.05 - exits[0].model) * 100) / 100);
+    expect(closed[0].slippage).toBeLessThan(0);
+    expect(closed[0].label).toBe("PAPER-FILL / MODELED");
+  });
+
+  it("an unfilled close is re-sent each minute at the new min(bid, model) - $0.02", async () => {
+    const db = fakeDb();
+    await filledA(db);
+    spyTo(611, 625, 715.0);
+    await runSmallAccountPaper(db.client, creds, true, at(640), VARIANT_SA2);
+    market.marks = { [SYM]: snap(0.05, 0.07) };
+    await runSmallAccountPaper(db.client, creds, true, at(641), VARIANT_SA2);
+    const resent = db.rows.filter((r) => r.action === "xsb_exit").map(note).filter((e) => e.kind === "re-sent");
+    expect(resent).toHaveLength(2);
+    expect(resent[0].limit).toBe(0.03);
+    expect(resent[0].bid).toBe(0.05);
+  });
+
+  it("falls back to the quoted bid when the volatility cannot be solved (fill under intrinsic), and logs it", async () => {
+    const db = fakeDb();
+    // A 721 call filled at $0.15 with SPY at 721.9 is under its $0.90 intrinsic value.
+    bullishDay(610);
+    for (const b of market.bars1) if (Date.parse(b.t) >= at(600)) Object.assign(b, { o: 721.9, h: 722, l: 721.8, c: 721.9 });
+    await runSmallAccountPaper(db.client, creds, true, at(626), VARIANT_SA2);
+    Object.assign(broker.orders.get("o1")!, { status: "filled", filled_qty: "2", filled_avg_price: "0.15", filled_at: iso(627) });
+    await runSmallAccountPaper(db.client, creds, true, at(628), VARIANT_SA2);
+    const filled = note(db.rows.find((r) => r.action === "xsb_filled")!);
+    expect(filled.stopMode).toBe("quote-fallback");
+    expect(filled.fallback).toMatch(/not solvable/);
+    market.marks = { [SYM]: snap(0.08, 0.09) };
+    await runSmallAccountPaper(db.client, creds, true, at(629), VARIANT_SA2);
+    const exits = db.rows.filter((r) => r.action === "xsb_exit").map(note);
+    expect(exits.map((e) => [e.reason, e.limit])).toEqual([["stop-premium", 0.08], ["stop-premium", 0.08]]);
+  });
+
+  it("skips a contract SA1 holds in the same account, even on its own keys", async () => {
+    bullishDay(610);
+    broker.positions = [{ symbol: SYM }];
+    const db = fakeDb();
+    await runSmallAccountPaper(db.client, creds, true, at(626), VARIANT_SA2);
+    expect(broker.placed).toHaveLength(0);
+    const cand = note(db.rows.find((r) => r.action === "xsb_candidate")!);
+    expect(cand.candidates[0][6]).toBe("held outside this test (shared paper account)");
+  });
+});
+
