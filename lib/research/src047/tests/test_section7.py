@@ -474,3 +474,35 @@ def test_load_dev_refuses_holdout_rows(tmp_path):
     (tmp_path / "dev" / "X.json").write_text(_j.dumps({"rows": rows}))
     with pytest.raises(AssertionError):
         load_dev(str(tmp_path), ["X"])
+
+
+# ---------- breakout episodes (capacity rerun) ----------
+def _episode_scenario():
+    b = Builder().flat(100)
+    for _ in range(3):                      # three days re-triggering the same long breakout
+        o = b.c[-1]
+        b.bar(o, o + 0.8, o - 0.1, o + 0.6)
+    b.bar(b.c[-1], b.c[-1] + 0.1, 95.0, 95.2)  # falls through the 10-day low: episode ends if unfilled
+    return {"X": b.series()}
+
+
+def test_episode_retriggers_are_one_episode_and_cap_unfilled():
+    eng = Engine(_episode_scenario(), cfg(exposure_cap=0.5)).run()   # every unit (~$100k) refused
+    s1 = [e for e in eng.episodes if e["book"] == "S1"]
+    assert len(s1) >= 1
+    first = s1[0]
+    assert first["how"] in ("exit_channel", "opposite_breakout") and first["refusals"] == ["exposure_cap"]
+    assert sum(1 for k in eng.skips if k["reason"] == "exposure_cap" and k["kind"] == "entry") >= 3
+    summ = eng.episode_summary()
+    assert summ["unfilled_by_cap"] == summ["episodes"] - summ["filled"] - summ["unfilled_other_refusal"] - \
+        sum(1 for e in eng.episodes if e["how"] != "filled" and not e["refusals"])
+
+
+def test_episode_filled_when_unit_fits():
+    eng = Engine(_episode_scenario(), cfg(exposure_cap=10.0)).run()
+    assert eng.episodes[0]["how"] == "filled" and eng.episodes[0]["refusals"] == []
+
+
+def test_smaller_risk_fraction_fits_under_cap():
+    eng = Engine(_episode_scenario(), cfg(exposure_cap=0.5, risk_frac=0.0025, capacity_mode=True)).run()
+    assert eng.episodes[0]["how"] == "filled"          # 250 shares x ~$100 fits under $50,000

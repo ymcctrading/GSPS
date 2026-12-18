@@ -119,6 +119,8 @@ class Engine:
         self.capacity: list = []
         self.attempts = 0
         self._pos_seq = 0
+        self.episodes: list = []          # breakout episodes (capacity rerun definition, RERUN-PLAN.md)
+        self._open_ep: dict = {}
         self.diag = {"exdate_events": 0, "exdate_dividend_caused": 0, "by_symbol": {}}
         self.fin_totals = {"margin": 0.0, "cash": 0.0, "borrow": 0.0, "dividends": 0.0}
         self.calendar = sorted({x for d in data.values() for x in d.dates
@@ -359,6 +361,7 @@ class Engine:
                     p = self.pos.get((b, s))
                     if p is not None:
                         self._exits(b, s, i, d, p)
+                    self._episode_channel_end(b, s, i, d)
             # 5. adds, re-entries, then new entries ranked by strength
             for b in self.cfg.books:
                 for s in todays:
@@ -378,9 +381,14 @@ class Engine:
                 shorts = sorted([c for c in cands if c["dir"] < 0], key=lambda c: c["str"])
                 for c in longs + shorts:
                     s, i = c["symbol"], c["i"]
+                    ep = self._episode_for(b, s, c["dir"], d)
+                    n_skips = len(self.skips)
                     p = self._try_order(b, s, i, d, c["dir"], c["level"], None, "entry")
                     if p is not None:
+                        self._episode_close(b, s, d, "filled")
                         self._adds(b, s, i, d, p)
+                    elif len(self.skips) > n_skips:
+                        ep["refusals"].add(self.skips[-1]["reason"])
             # 6. worse case: units filled today whose stop lies inside today's range
             for (b, s) in sorted(self._touched):
                 if (b, s) not in self.pos:
@@ -396,7 +404,55 @@ class Engine:
             self.daily.append({"date": d, "equity": self.equity, "notional": self.notional,
                                "positions": {k: p.direction * p.shares for k, p in self.pos.items()}})
             prev_d = d
+        for (b, s) in list(self._open_ep):
+            self._episode_close(b, s, self.calendar[-1] if self.calendar else None, "open_at_end")
         return self
+
+    # ---------- breakout episodes (capacity metric) ----------
+    def _episode_for(self, b, s, direction, d):
+        ep = self._open_ep.get((b, s))
+        if ep is not None and ep["dir"] != direction:
+            self._episode_close(b, s, d, "opposite_breakout")
+            ep = None
+        if ep is None:
+            ep = {"book": b, "symbol": s, "dir": direction, "start": d, "refusals": set()}
+            self._open_ep[(b, s)] = ep
+        return ep
+
+    def _episode_close(self, b, s, d, how):
+        ep = self._open_ep.pop((b, s), None)
+        if ep is None:
+            return
+        ep["end"], ep["how"] = d, how
+        ep["refusals"] = sorted(ep["refusals"])
+        self.episodes.append(ep)
+
+    def _episode_channel_end(self, b, s, i, d):
+        ep = self._open_ep.get((b, s))
+        if ep is None or (b, s) in self.pos:
+            return
+        ind, dd = self.ind[s], self.data[s]
+        n = 10 if b == "S1" else 20
+        if ep["dir"] > 0:
+            lvl = ind[f"l{n}"][i] - self.cfg.tick
+            if np.isfinite(lvl) and float(dd.low[i]) <= lvl:
+                self._episode_close(b, s, d, "exit_channel")
+        else:
+            lvl = ind[f"h{n}"][i] + self.cfg.tick
+            if np.isfinite(lvl) and float(dd.high[i]) >= lvl:
+                self._episode_close(b, s, d, "exit_channel")
+
+    def episode_summary(self) -> dict:
+        """Share of episodes left unfilled because of the exposure cap (RERUN-PLAN.md definition)."""
+        eps = self.episodes
+        n = len(eps)
+        unfilled = [e for e in eps if e["how"] != "filled"]
+        by_cap = [e for e in unfilled if "exposure_cap" in e["refusals"]]
+        other = [e for e in unfilled if e["refusals"] and "exposure_cap" not in e["refusals"]]
+        return {"episodes": n, "filled": n - len(unfilled), "unfilled_by_cap": len(by_cap),
+                "unfilled_other_refusal": len(other),
+                "open_at_end": sum(1 for e in eps if e["how"] == "open_at_end"),
+                "share_unfilled_by_cap": len(by_cap) / n if n else None}
 
     def _new_year(self, d):
         """R9: at each new year notional resets to that day's (prior close) equity."""
