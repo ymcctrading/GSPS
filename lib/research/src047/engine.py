@@ -401,7 +401,8 @@ class Engine:
                 self.equity = self.cash + lm - sm
                 if self.cfg.stepdown:
                     self._stepdown()
-            self.daily.append({"date": d, "equity": self.equity, "notional": self.notional,
+            lm_c, sm_c = self._mv(d)
+            self.daily.append({"date": d, "equity": self.equity, "notional": self.notional, "gross": lm_c + sm_c,
                                "positions": {k: p.direction * p.shares for k, p in self.pos.items()}})
             prev_d = d
         for (b, s) in list(self._open_ep):

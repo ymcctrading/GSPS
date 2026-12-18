@@ -506,3 +506,55 @@ def test_episode_filled_when_unit_fits():
 def test_smaller_risk_fraction_fits_under_cap():
     eng = Engine(_episode_scenario(), cfg(exposure_cap=0.5, risk_frac=0.0025, capacity_mode=True)).run()
     assert eng.episodes[0]["how"] == "filled"          # 250 shares x ~$100 fits under $50,000
+
+
+# ---------- PREREG v1 report pieces (synthetic only) ----------
+def test_decompose_identity_and_cash_only_baseline():
+    from src047.report import decompose
+    sc = s1_scenario()
+    irx = {d: 4.0 for d in sc["X"].dates}
+    eng = Engine(sc, cfg(costs=CostModel(), irx=irx)).run()
+    dcp = decompose(eng)
+    total = dcp["trading_pnl"] + dcp["dividends"] + dcp["cash_interest"] + dcp["margin_interest"] + dcp["borrow"]
+    assert total == pytest.approx(dcp["end"] - dcp["start"])
+    assert dcp["closed_long_pnl"] + dcp["closed_short_pnl"] + dcp["open_mark_pnl"] == pytest.approx(dcp["trading_pnl"])
+    cash_only = Engine(sc, cfg(costs=CostModel(), irx=irx, entry_schedule={})).run()
+    assert cash_only.trades == [] and decompose(cash_only)["trading_pnl"] == pytest.approx(0.0, abs=1e-6)
+    assert cash_only.fin_totals["cash"] > 0
+
+
+def test_return_over_maxdd_and_scaled_buy_and_hold():
+    from src047.report import return_over_maxdd, scaled_buy_and_hold
+    from .synthetic import weekdays
+    ds = weekdays(3)
+    ds = [ds[0], ds[0] + dt.timedelta(days=365), ds[0] + dt.timedelta(days=730)]
+    assert return_over_maxdd(ds, [100, 80, 121]) == pytest.approx(0.1 / 0.2, rel=1e-3)   # 730 days = 1.9986 years
+    eq = scaled_buy_and_hold(ds[:2], [0.10], 0.5, [0.01], [0.02])
+    assert eq[-1] == pytest.approx(1 + 0.5 * 0.10 + 0.5 * 0.01)
+    eq2 = scaled_buy_and_hold(ds[:2], [0.10], 1.5, [0.01], [0.02])
+    assert eq2[-1] == pytest.approx(1 + 1.5 * 0.10 - 0.5 * 0.02)
+
+
+def test_avg_gross_exposure_recorded():
+    from src047.report import avg_gross_exposure
+    eng = Engine(s1_scenario(), cfg()).run()
+    assert all("gross" in r for r in eng.daily) and avg_gross_exposure(eng) > 0
+
+
+def test_holdout_loader_needs_quoted_go_and_matching_hashes(tmp_path):
+    import hashlib as _h, json as _j
+    from src047.data import load_holdout
+    (tmp_path / "dev").mkdir(); (tmp_path / "holdout-LOCKED").mkdir()
+    row = lambda d: {"date": d, "open": 1, "high": 1, "low": 1, "close": 1, "div": 0}
+    (tmp_path / "dev" / "X.json").write_text(_j.dumps({"rows": [row("2020-06-30")]}))
+    hb = _j.dumps({"rows": [row("2020-07-01")]}).encode()
+    (tmp_path / "holdout-LOCKED" / "X.json").write_bytes(hb)
+    hf = tmp_path / "H.sha256"
+    hf.write_text(f"{_h.sha256(hb).hexdigest()}  holdout-LOCKED/X.json\n")
+    with pytest.raises(PermissionError):
+        load_holdout(str(tmp_path), ["X"], str(hf), approval="")
+    out = load_holdout(str(tmp_path), ["X"], str(hf), approval="Chuck: read the holdout")
+    assert [str(d) for d in out["X"].dates] == ["2020-06-30", "2020-07-01"]
+    hf.write_text("0" * 64 + "  holdout-LOCKED/X.json\n")
+    with pytest.raises(AssertionError):
+        load_holdout(str(tmp_path), ["X"], str(hf), approval="Chuck: read the holdout")

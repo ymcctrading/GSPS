@@ -145,3 +145,31 @@ def load_dev(out_dir, symbols) -> dict:
         data[sym] = Series(dates=dates, open=arr("open"), high=arr("high"), low=arr("low"), close=arr("close"),
                            div=arr("div"))
     return data
+
+
+def load_holdout(out_dir, symbols, hash_file, approval: str) -> dict:
+    """Holdout read (PREREG v1 section 8). Refuses unless `approval` quotes Chuck's written go, and every locked
+    file matches the committed hash list. Returns dev + holdout rows joined, so indicators warm up on dev bars."""
+    import hashlib as _h
+    if not approval or "read the holdout" not in approval.lower():
+        raise PermissionError("holdout read needs Chuck's written go, quoted (\"read the holdout\")")
+    want = {}
+    for line in open(hash_file):
+        if line.strip() and not line.startswith("#"):
+            h, path = line.split()
+            want[path] = h
+    for path, h in want.items():
+        got = _h.sha256(open(os.path.join(out_dir, path), "rb").read()).hexdigest()
+        if got != h:
+            raise AssertionError(f"{path}: hash {got} does not match the committed list")
+    dev = load_dev(out_dir, symbols)
+    out = {}
+    for sym in symbols:
+        with open(os.path.join(out_dir, "holdout-LOCKED", f"{sym.replace('^', '_')}.json")) as f:
+            rows = json.load(f)["rows"]
+        d = dev[sym]
+        hd = [dt.date.fromisoformat(r["date"]) for r in rows]
+        arr = lambda k, base: np.concatenate([base, np.array([r[k] for r in rows], float)])
+        out[sym] = Series(dates=list(d.dates) + hd, open=arr("open", d.open), high=arr("high", d.high),
+                          low=arr("low", d.low), close=arr("close", d.close), div=arr("div", d.div))
+    return out

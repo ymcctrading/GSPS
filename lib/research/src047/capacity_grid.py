@@ -71,3 +71,38 @@ def run(data_dir, out_dir, repo_dir):
 
 if __name__ == "__main__":
     run(*sys.argv[1:4])
+
+
+REASONS = {"cap_market": "4 per ETF", "cap_close": "6 closely correlated", "cap_loose": "10 loosely correlated",
+           "cap_direction": "12 per direction", "zero_shares": "zero shares"}
+
+
+def breakdown(data_dir, out_dir, repo_dir, risk=0.001, cap=2.0):
+    """Capacity only (not a look): unit-cap and zero-share refusals by reason at the chosen risk and cap."""
+    sha = subprocess.run(["git", "-C", repo_dir, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if subprocess.run(["git", "-C", repo_dir, "status", "--porcelain"], capture_output=True, text=True).stdout.strip():
+        raise AssertionError("working tree not clean: runs start from a clean commit")
+    res = {"started_et": _now(), "commit": sha, "risk": risk, "cap": cap, "arms": {}}
+    data = load_dev(data_dir, ETFS)
+    for arm, kw in ARMS.items():
+        cfg = Config(exposure_cap=cap, capacity_mode=True, risk_frac=risk, warmup=100,
+                     not_before=dt.date(2004, 1, 2), end=DEV_END, close_groups=CLOSE, loose_groups=LOOSE, **kw)
+        e = run_dev(data, cfg)
+        assert all(t["pnl"] is None for t in e.trades) and e.phantom == {}
+        unf = [x for x in e.episodes if x["how"] != "filled" and x["refusals"] and "exposure_cap" not in x["refusals"]]
+        orders = {k: 0 for k in REASONS}
+        orders["exposure_cap"] = 0
+        for k in e.skips:
+            if k["reason"] in orders:
+                orders[k["reason"]] += 1
+        res["arms"][arm] = {
+            "episodes": len(e.episodes), "unfilled_non_cap": len(unf),
+            "episodes_with_reason": {REASONS[k]: sum(1 for x in unf if k in x["refusals"]) for k in REASONS},
+            "episodes_sole_reason": {REASONS[k]: sum(1 for x in unf if x["refusals"] == [k]) for k in REASONS},
+            "refused_orders_by_reason": {REASONS.get(k, "exposure cap"): v for k, v in orders.items()},
+            "attempts": e.attempts}
+    res["finished_et"] = _now()
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "refusal-breakdown.json"), "w") as f:
+        json.dump(res, f, indent=1, sort_keys=True)
+    return res
