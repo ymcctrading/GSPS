@@ -8,9 +8,16 @@ Processing order each day (PLAN 3.3-3.4, worse case first):
   3. dividends on ex-date;  4. exits (unit stops, channel exit);  5. adds on open positions, then new entries
   (longs strongest first, shorts weakest first), whipsaw re-entries;  6. any unit filled today whose stop lies
   inside today's range is stopped out today;  7. mark to market, drawdown step-down.
-INTERPRETATIONS (source document unavailable, engineering choices): adds are processed before new entries;
-if one bar crosses both the long and short entry triggers, the trigger nearer the open is taken.
+INTERPRETATIONS (source document unavailable, engineering choices; accepted by Chuck 2026-12-17 6:58 PM ET):
+adds are processed before new entries; if one bar crosses both the long and short entry triggers, the trigger
+nearer the open is taken.
+Books: a single arm has one book ("S1" or "S2") sized on all of notional equity. The 50/50 mix (Chuck's ruling,
+2026-12-17 6:58 PM ET) has two books, "S1" and "S2", each sized on half of notional equity, each with its own unit
+caps; the exposure cap, cash, financing, borrow, dividends, equity and drawdown step-down are the combined account's.
+Dividends (same ruling): a position held at the prior close receives (long) or pays (short) even if closed on the
+ex-date; a position or unit opened on the ex-date neither receives nor pays.
 """
+
 from __future__ import annotations
 
 import datetime as dt
@@ -22,6 +29,9 @@ import numpy as np
 from .costs import CostModel
 from .indicators import n_series, prior_high, prior_low, strength, true_range, unit_shares
 from .position import Position
+
+DEV_END = dt.date(2020, 6, 30)        # PLAN section 5: development window ends here
+HOLDOUT_START = dt.date(2020, 7, 1)
 
 
 @dataclass
@@ -58,6 +68,16 @@ class Config:
     capacity_mode: bool = False                        # fixed equity, no P&L, no step-down
     stepdown: bool = True
     entry_schedule: Optional[dict] = None              # {(sym, date): +1/-1}: random-entry baseline
+    mix: bool = False                                  # 50/50 mix: books S1 and S2 in one account
+    s1_filter: bool = True                             # False only for the capacity bound "S1 skip-off"
+
+    @property
+    def books(self):
+        return ("S1", "S2") if self.mix else (self.system,)
+
+    @property
+    def book_share(self):
+        return 0.5 if self.mix else 1.0
 
 
 class Engine:
@@ -120,7 +140,7 @@ class Engine:
 
     def _mv(self, d):
         lm = sm = 0.0
-        for s, p in self.pos.items():
+        for (b, s), p in self.pos.items():
             px = self._last_close(s, d)
             v = p.shares * px
             if p.direction > 0:
@@ -138,30 +158,31 @@ class Engine:
 
     def _intraday_mv(self, s_new=None, add_shares=0, px=0.0):
         """Gross MV at prices known at the open (no look-ahead) plus a proposed order (exposure cap)."""
-        gross = sum(p.shares * self._px_now(s) for s, p in self.pos.items())
+        gross = sum(p.shares * self._px_now(s) for (b, s), p in self.pos.items())
         return gross + add_shares * px
 
-    def _units_dir(self, direction, group_map=None, group=None):
+    def _units_dir(self, book, direction, group_map=None, group=None):
+        """Units in one direction within one book (caps are per half in the mix)."""
         tot = 0
-        for s, p in self.pos.items():
-            if p.direction != direction:
+        for (b, s), p in self.pos.items():
+            if b != book or p.direction != direction:
                 continue
             if group_map is not None and group_map.get(s, s) != group:
                 continue
             tot += len(p.units)
         return tot
 
-    def _caps_ok(self, s, direction):
-        p = self.pos.get(s)
+    def _caps_ok(self, book, s, direction):
+        p = self.pos.get((book, s))
         if p is not None and len(p.units) >= self.cfg.max_units:
             return "cap_market"
         cg = self.cfg.close_groups.get(s, s)
-        if self._units_dir(direction, self.cfg.close_groups, cg) >= self.cfg.close_cap:
+        if self._units_dir(book, direction, self.cfg.close_groups, cg) >= self.cfg.close_cap:
             return "cap_close"
         lg = self.cfg.loose_groups.get(s, s)
-        if self._units_dir(direction, self.cfg.loose_groups, lg) >= self.cfg.loose_cap:
+        if self._units_dir(book, direction, self.cfg.loose_groups, lg) >= self.cfg.loose_cap:
             return "cap_loose"
-        if self._units_dir(direction) >= self.cfg.dir_cap:
+        if self._units_dir(book, direction) >= self.cfg.dir_cap:
             return "cap_direction"
         return None
 
@@ -172,14 +193,15 @@ class Engine:
             self.week_key[s] = wk
             self.week_n[s] = float(self.ind[s]["n"][i - 1]) if i >= 1 else np.nan
             if i >= self.cfg.warmup:
-                notional = self.cfg.start_equity if self.cfg.capacity_mode else self.notional
+                notional = (self.cfg.start_equity if self.cfg.capacity_mode else self.notional) * self.cfg.book_share
                 sh = unit_shares(notional, self.week_n[s], self.cfg.risk_frac)
-                self.capacity.append({"date": d, "symbol": s, "shares": sh,
-                                      "unit_notional": sh * float(self.data[s].close[i - 1])})
+                for b in self.cfg.books:
+                    self.capacity.append({"date": d, "symbol": s, "book": b, "shares": sh,
+                                          "unit_notional": sh * float(self.data[s].close[i - 1])})
 
     def _unit_size(self, s, i, d):
         self._week_roll(s, i, d)
-        notional = self.cfg.start_equity if self.cfg.capacity_mode else self.notional
+        notional = (self.cfg.start_equity if self.cfg.capacity_mode else self.notional) * self.cfg.book_share
         return unit_shares(notional, self.week_n[s], self.cfg.risk_frac), self.week_n[s]
 
     def _flag(self, s, d):
@@ -227,46 +249,48 @@ class Engine:
         })
         self._diag(s, i, raw, side)
 
-    def _open_unit(self, s, i, d, direction, level, shares, p: Optional[Position], n_entry, reentry=False):
+    def _open_unit(self, book, s, i, d, direction, level, shares, p: Optional[Position], n_entry, reentry=False):
         raw, px = self._fill(s, i, level, direction)
         if p is None:
-            exit_len = 10 if self.cfg.system == "S1" else 20
-            p = Position(direction=direction, n=n_entry, system=self.cfg.system, exit_len=exit_len,
+            exit_len = 10 if book == "S1" else 20
+            p = Position(direction=direction, n=n_entry, system=book, exit_len=exit_len,
                          whipsaw=self.cfg.whipsaw)
             self._pos_seq += 1
             p.pos_id = self._pos_seq
-            self.pos[s] = p
+            self.pos[(book, s)] = p
         u = p.add_unit(raw, shares, date=d, reentry=reentry)
         u.fill_slipped = px
         if not self.cfg.capacity_mode:
             self.cash -= shares * px if direction > 0 else -shares * px
             self.cash -= self.cfg.costs.commission if self.cfg.costs.enabled else 0.0
-        self._touched.add(s)
+        self._touched.add((book, s))
         self._diag(s, i, level, direction)
         return p
 
-    def _try_order(self, s, i, d, direction, level, p, reason, reentry=False):
+    def _try_order(self, book, s, i, d, direction, level, p, reason, reentry=False):
         """Caps, unit size and exposure cap, then fill. Returns the position or None (skip logged)."""
-        cap = self._caps_ok(s, direction)
+        cap = self._caps_ok(book, s, direction)
         shares, nw = self._unit_size(s, i, d)
         n_entry = p.n if p is not None else nw
         raw_px = self._fill(s, i, level, direction)[0]
         self.attempts += 1
         if cap:
-            self.skips.append({"date": d, "symbol": s, "reason": cap, "kind": reason})
+            self.skips.append({"date": d, "symbol": s, "book": book, "reason": cap, "kind": reason})
             return None
         if shares <= 0:
-            self.skips.append({"date": d, "symbol": s, "reason": "zero_shares", "kind": reason})
+            self.skips.append({"date": d, "symbol": s, "book": book, "reason": "zero_shares", "kind": reason})
             return None
         eq = self.cfg.start_equity if self.cfg.capacity_mode else self.equity
         if self._intraday_mv(s, shares, raw_px) > self.cfg.exposure_cap * eq + 1e-9:
-            self.skips.append({"date": d, "symbol": s, "reason": "exposure_cap", "kind": reason})
+            self.skips.append({"date": d, "symbol": s, "book": book, "reason": "exposure_cap", "kind": reason})
             return None
-        return self._open_unit(s, i, d, direction, level, shares, p, n_entry, reentry)
+        return self._open_unit(book, s, i, d, direction, level, shares, p, n_entry, reentry)
 
     # ---------- phantom (S1 filter, R3) ----------
     def _phantom_update(self, s, i):
         ph = self.phantom.get(s)
+        if not self.cfg.s1_filter:
+            return
         if not ph:
             return
         dd = self.data[s]
@@ -319,45 +343,50 @@ class Engine:
             for s in todays:
                 i = self.ind[s]["idx"][d]
                 div = float(self.ind[s]["div"][i])
-                if div > 0 and s in self.pos and not self.cfg.capacity_mode:
-                    p = self.pos[s]
-                    amt = p.direction * div * p.shares
-                    self.cash += amt
-                    self.fin_totals["dividends"] += amt
+                if div > 0 and not self.cfg.capacity_mode:
+                    for b in self.cfg.books:
+                        p = self.pos.get((b, s))
+                        if p is None:
+                            continue
+                        amt = p.direction * div * p.shares        # shares held at the prior close
+                        self.cash += amt
+                        self.fin_totals["dividends"] += amt
             # 4. exits and phantom
             for s in todays:
                 i = self.ind[s]["idx"][d]
                 self._phantom_update(s, i)
-                p = self.pos.get(s)
-                if p is None:
-                    continue
-                self._exits(s, i, d, p)
+                for b in self.cfg.books:
+                    p = self.pos.get((b, s))
+                    if p is not None:
+                        self._exits(b, s, i, d, p)
             # 5. adds, re-entries, then new entries ranked by strength
-            for s in todays:
-                i = self.ind[s]["idx"][d]
-                if s in self.pos and i >= self.cfg.warmup:
-                    self._adds(s, i, d, self.pos[s])
-            cands = []
-            for s in todays:
-                i = self.ind[s]["idx"][d]
-                if s in self.pos or i < self.cfg.warmup:
-                    continue
-                c = self._entry_candidate(s, i, d)
-                if c:
-                    cands.append(c)
-            longs = sorted([c for c in cands if c["dir"] > 0], key=lambda c: -c["str"])
-            shorts = sorted([c for c in cands if c["dir"] < 0], key=lambda c: c["str"])
-            for c in longs + shorts:
-                s, i = c["symbol"], c["i"]
-                p = self._try_order(s, i, d, c["dir"], c["level"], None, "entry")
-                if p is not None:
-                    self._adds(s, i, d, p)
+            for b in self.cfg.books:
+                for s in todays:
+                    i = self.ind[s]["idx"][d]
+                    if (b, s) in self.pos and i >= self.cfg.warmup:
+                        self._adds(b, s, i, d, self.pos[(b, s)])
+            for b in self.cfg.books:
+                cands = []
+                for s in todays:
+                    i = self.ind[s]["idx"][d]
+                    if (b, s) in self.pos or i < self.cfg.warmup:
+                        continue
+                    c = self._entry_candidate(b, s, i, d)
+                    if c:
+                        cands.append(c)
+                longs = sorted([c for c in cands if c["dir"] > 0], key=lambda c: -c["str"])
+                shorts = sorted([c for c in cands if c["dir"] < 0], key=lambda c: c["str"])
+                for c in longs + shorts:
+                    s, i = c["symbol"], c["i"]
+                    p = self._try_order(b, s, i, d, c["dir"], c["level"], None, "entry")
+                    if p is not None:
+                        self._adds(b, s, i, d, p)
             # 6. worse case: units filled today whose stop lies inside today's range
-            for s in list(self._touched):
-                if s not in self.pos:
+            for (b, s) in sorted(self._touched):
+                if (b, s) not in self.pos:
                     continue
                 i = self.ind[s]["idx"][d]
-                self._same_day_stops(s, i, d, self.pos[s])
+                self._same_day_stops(b, s, i, d, self.pos[(b, s)])
             # 7. mark to market, step-down
             if not self.cfg.capacity_mode:
                 lm, sm = self._mv(d)
@@ -365,7 +394,7 @@ class Engine:
                 if self.cfg.stepdown:
                     self._stepdown()
             self.daily.append({"date": d, "equity": self.equity, "notional": self.notional,
-                               "positions": {s: p.direction * p.shares for s, p in self.pos.items()}})
+                               "positions": {k: p.direction * p.shares for k, p in self.pos.items()}})
             prev_d = d
         return self
 
@@ -388,7 +417,7 @@ class Engine:
             self.k_steps = max(self.k_steps, k_now)
         self.notional = ys * (0.8 ** self.k_steps)
 
-    def _exits(self, s, i, d, p):
+    def _exits(self, b, s, i, d, p):
         dd = self.data[s]
         o, hi, lo = float(dd.open[i]), float(dd.high[i]), float(dd.low[i])
         ind = self.ind[s]
@@ -424,9 +453,9 @@ class Engine:
         if ch_hit:
             p.pending_reentry = []
         if not p.units and not p.pending_reentry:
-            del self.pos[s]
+            del self.pos[(b, s)]
 
-    def _adds(self, s, i, d, p):
+    def _adds(self, b, s, i, d, p):
         dd = self.data[s]
         hi, lo = float(dd.high[i]), float(dd.low[i])
         # whipsaw re-entries at the original fill price (R10)
@@ -434,21 +463,21 @@ class Engine:
             for orig in sorted(p.pending_reentry, reverse=(p.direction < 0)):
                 hit = hi >= orig if p.direction > 0 else lo <= orig
                 if hit and len(p.units) < self.cfg.max_units:
-                    if self._try_order(s, i, d, p.direction, orig, p, "reentry", reentry=True) is not None:
+                    if self._try_order(b, s, i, d, p.direction, orig, p, "reentry", reentry=True) is not None:
                         p.pending_reentry.remove(orig)
             if not p.units:
                 if not p.pending_reentry:
-                    del self.pos[s]
+                    del self.pos[(b, s)]
                 return
         while p.units and len(p.units) < self.cfg.max_units:
             trig = p.next_add_trigger()
             hit = hi >= trig if p.direction > 0 else lo <= trig
             if not hit:
                 break
-            if self._try_order(s, i, d, p.direction, trig, p, "add") is None:
+            if self._try_order(b, s, i, d, p.direction, trig, p, "add") is None:
                 break
 
-    def _entry_candidate(self, s, i, d):
+    def _entry_candidate(self, book, s, i, d):
         ind, dd = self.ind[s], self.data[s]
         o, hi, lo = float(dd.open[i]), float(dd.high[i]), float(dd.low[i])
         st = ind["str"][i - 1] if i >= 1 else np.nan
@@ -462,9 +491,11 @@ class Engine:
                 return None
             return lvl if ((hi >= lvl) if direction > 0 else (lo <= lvl)) else None
         hits = []
-        if self.cfg.system == "S2":
+        if book == "S2" or not self.cfg.s1_filter:
+            # S2: every 55-day breakout. S1 skip-off (capacity bound only): every 20-day breakout, no phantom.
+            length = 55 if book == "S2" else 20
             for dr in (1, -1):
-                lv = trig(55, dr)
+                lv = trig(length, dr)
                 if lv is not None:
                     hits.append((dr, lv))
         else:
@@ -480,7 +511,8 @@ class Engine:
                             self.last_breakout_winner[s] = False
                             self.phantom[s] = None
                     if last_was_winner:
-                        self.skips.append({"date": d, "symbol": s, "reason": "s1_filter_last_winner", "kind": "entry"})
+                        self.skips.append({"date": d, "symbol": s, "book": book, "reason": "s1_filter_last_winner",
+                                           "kind": "entry"})
                         if lv55 is not None:
                             hits.append((dr, lv55))   # 55-day fail-safe
                     else:
@@ -492,7 +524,7 @@ class Engine:
         dr, lv = min(hits, key=lambda h: abs(h[1] - o))   # nearer the open was hit first
         return {"symbol": s, "i": i, "dir": dr, "level": lv, "str": st}
 
-    def _same_day_stops(self, s, i, d, p):
+    def _same_day_stops(self, b, s, i, d, p):
         dd = self.data[s]
         hi, lo = float(dd.high[i]), float(dd.low[i])
         keep = []
@@ -505,13 +537,21 @@ class Engine:
                 keep.append(u)
         p.units = keep
         if not p.units and not p.pending_reentry:
-            del self.pos[s]
+            del self.pos[(b, s)]
+
+    @property
+    def same_day_stopouts(self) -> int:
+        """Units stopped out on the day they were filled (worse-case rule), reported in every result."""
+        return sum(1 for t in self.trades if t["reason"] == "stop_same_day")
 
 
-def run_mix(data, cfg_s1: Config, cfg_s2: Config):
-    """50/50 mix: two independent halves summed day by day (PLAN section 6)."""
-    a = Engine(data, cfg_s1).run()
-    b = Engine(data, cfg_s2).run()
-    eb = {r["date"]: r["equity"] for r in b.daily}
-    daily = [{"date": r["date"], "equity": r["equity"] + eb.get(r["date"], np.nan)} for r in a.daily]
-    return a, b, daily
+def run_dev(data: dict, cfg: Config) -> Engine:
+    """Development-window run. Refuses any bar after DEV_END and any configured end after it."""
+    for s, ser in data.items():
+        if ser.dates and max(ser.dates) > DEV_END:
+            raise AssertionError(f"{s}: bar dated {max(ser.dates)} is after the development window ({DEV_END})")
+    if cfg.end is not None and cfg.end > DEV_END:
+        raise AssertionError(f"cfg.end {cfg.end} is after the development window ({DEV_END})")
+    eng = Engine(data, cfg).run()
+    assert not eng.calendar or eng.calendar[-1] <= DEV_END
+    return eng

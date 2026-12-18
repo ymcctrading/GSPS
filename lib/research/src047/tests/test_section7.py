@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from src047.costs import CostModel
-from src047.engine import Config, Engine, run_mix
+from src047.engine import DEV_END, Config, Engine, run_dev
 from src047.indicators import n_series, prior_high, prior_low, true_range, unit_shares
 from src047.position import Position
 from src047.spreadsheet_check import soffice_path, spreadsheet_n
@@ -126,7 +126,7 @@ def test_7_4_s1_entry_adds_winner_then_skip_and_failsafe():
     assert [t["entry"] for t in first] == pytest.approx([100.51, 101.01, 101.51, 102.01])
     assert all(t["reason"] == "channel" and t["pnl"] > 0 for t in first)
     assert any(s["reason"] == "s1_filter_last_winner" for s in eng.skips)
-    p2 = eng.pos["X"]
+    p2 = eng.pos[("S1", "X")]
     assert p2.system == "S1" and p2.units[0].fill == pytest.approx(106.51)   # 55-day high 106.5 + 1 tick
 
 
@@ -134,7 +134,7 @@ def test_7_4_s2_takes_every_55_day_breakout_with_20_day_exit():
     eng = Engine(s1_scenario(), cfg(system="S2")).run()
     assert not any(s["reason"] == "s1_filter_last_winner" for s in eng.skips)
     assert eng.trades == [] or all(t["system"] == "S2" for t in eng.trades)
-    assert "X" in eng.pos and eng.pos["X"].exit_len == 20
+    assert ("S2", "X") in eng.pos and eng.pos[("S2", "X")].exit_len == 20
 
 
 # ---------- 7.4 drawdown step-down and year-start reset ----------
@@ -160,22 +160,22 @@ def _with_positions(units_by_sym, close_groups, loose_groups, direction=1):
         p = Position(direction=direction, n=1.0, system="S1", exit_len=10)
         for _ in range(k):
             p.add_unit(100.0, 1)
-        eng.pos[s] = p
+        eng.pos[("S1", s)] = p
     return eng
 
 
 def test_7_4_caps():
     eng = _with_positions({"A": 4}, {}, {})
-    assert eng._caps_ok("A", 1) == "cap_market"
+    assert eng._caps_ok("S1", "A", 1) == "cap_market"
     eng = _with_positions({"A": 3, "B": 3}, {"A": "g", "B": "g", "NEW": "g"}, {})
-    assert eng._caps_ok("NEW", 1) == "cap_close"
-    assert eng._caps_ok("NEW", -1) is None                      # caps count one direction
+    assert eng._caps_ok("S1", "NEW", 1) == "cap_close"
+    assert eng._caps_ok("S1", "NEW", -1) is None                      # caps count one direction
     eng = _with_positions({"A": 3, "B": 3, "C": 4}, {}, {"A": "s", "B": "s", "C": "s", "NEW": "s"})
-    assert eng._caps_ok("NEW", 1) == "cap_loose"
+    assert eng._caps_ok("S1", "NEW", 1) == "cap_loose"
     eng = _with_positions({"A": 4, "B": 4, "C": 4}, {}, {})
-    assert eng._caps_ok("NEW", 1) == "cap_direction"
+    assert eng._caps_ok("S1", "NEW", 1) == "cap_direction"
     eng = _with_positions({"A": 4, "B": 4, "C": 3}, {}, {})
-    assert eng._caps_ok("NEW", 1) is None
+    assert eng._caps_ok("S1", "NEW", 1) is None
 
 
 # ---------- 7.4 stop first on the same day ----------
@@ -186,7 +186,8 @@ def test_7_4_new_entry_stopped_same_day_worse_case():
     assert len(eng.trades) == 1
     t = eng.trades[0]
     assert t["entry"] == pytest.approx(100.51) and t["exit"] == pytest.approx(98.51)
-    assert t["reason"] == "stop_same_day" and "X" not in eng.pos
+    assert t["reason"] == "stop_same_day" and ("S1", "X") not in eng.pos
+    assert eng.same_day_stopouts == 1
 
 
 def test_7_4_existing_stop_before_add():
@@ -213,7 +214,7 @@ def test_7_4_exposure_cap_skips_and_logs():
     b = Builder().flat(100)
     b.bar(100.0, 100.6, 100.2, 100.5)   # a 1,000-share unit is about $100,510
     eng = Engine({"X": b.series()}, cfg(exposure_cap=0.5)).run()
-    assert "X" not in eng.pos
+    assert ("S1", "X") not in eng.pos
     assert [s["reason"] for s in eng.skips] == ["exposure_cap"]
     with pytest.raises(ValueError):
         Engine({"X": b.series()}, Config(system="S1"))    # no cap given: refuses to run
@@ -276,7 +277,7 @@ def test_7_4_whipsaw_reentry_at_original_price():
     b.bar(100.1, 100.7, 100.2, 100.6)   # back through 100.51 -> re-entry
     eng = Engine({"X": b.series()}, cfg(whipsaw=True)).run()
     assert eng.trades[0]["exit"] == pytest.approx(100.01) and eng.trades[0]["reason"] == "stop"
-    p = eng.pos["X"]
+    p = eng.pos[("S1", "X")]
     assert len(p.units) == 1 and p.units[0].reentry and p.units[0].fill == pytest.approx(100.51)
     assert p.units[0].stop == pytest.approx(100.01)
 
@@ -314,7 +315,7 @@ def test_r8_strongest_long_taken_first_under_cap():
         return b.series()
     data = {"WEAK": sym(0.001), "STRONG": sym(0.05)}
     eng = Engine(data, cfg(dir_cap=1)).run()
-    assert list(eng.pos) == ["STRONG"]
+    assert list(eng.pos) == [("S1", "STRONG")]
     assert any(s["symbol"] == "WEAK" and s["reason"] == "cap_direction" for s in eng.skips)
 
 
@@ -385,8 +386,91 @@ def test_random_entry_baseline_same_counts_and_deterministic():
     assert rnd.trades or rnd.pos   # entries happen on the scheduled dates with the same exits and sizing
 
 
-def test_mix_sums_two_halves():
+def test_mix_one_account_caps_per_half_exposure_combined():
     sc = s1_scenario()
-    a, b, daily = run_mix(sc, cfg(start_equity=50_000), cfg(system="S2", start_equity=50_000))
-    assert daily[0]["equity"] == pytest.approx(100_000)
-    assert daily[-1]["equity"] == pytest.approx(a.daily[-1]["equity"] + b.daily[-1]["equity"])
+    eng = Engine(sc, cfg(mix=True)).run()
+    assert eng.daily[0]["equity"] == pytest.approx(100_000)
+    books = {b for (b, s) in eng.pos} | {t["system"] for t in eng.trades}
+    assert books == {"S1", "S2"}
+    # each half is sized on half of notional: N 1.0 -> 500 shares
+    first_s1 = [t for t in eng.trades if t["system"] == "S1"][0]
+    assert first_s1["shares"] == 500
+    # caps are per half: the S1 book may hold 4 units in X while the S2 book holds its own
+    e2 = Engine(sc, cfg(mix=True))
+    for b in ("S1",):
+        p = Position(direction=1, n=1.0, system=b, exit_len=10)
+        for _ in range(4):
+            p.add_unit(100.0, 1)
+        e2.pos[(b, "X")] = p
+    assert e2._caps_ok("S1", "X", 1) == "cap_market"
+    assert e2._caps_ok("S2", "X", 1) is None
+
+
+def test_mix_exposure_cap_is_combined():
+    b = Builder().flat(100)
+    for _ in range(60):                    # steady rise: S1 enters early, S2 at the 55-day high later
+        o = b.c[-1]
+        b.bar(o, o + 0.7, o - 0.1, o + 0.6)
+    sc = {"X": b.series()}
+    loose = Engine(sc, cfg(mix=True, exposure_cap=10.0)).run()
+    tight = Engine(sc, cfg(mix=True, exposure_cap=0.6)).run()
+    assert not any(k["reason"] == "exposure_cap" for k in loose.skips)
+    blocked = [k for k in tight.skips if k["reason"] == "exposure_cap"]
+    assert blocked and {k["book"] for k in blocked} <= {"S1", "S2"}
+
+
+def test_dividend_not_paid_to_position_opened_on_ex_date():
+    b = Builder().flat(100)
+    b.bar(100.0, 100.6, 100.2, 100.5, div=1.0)   # entry ON the ex-date
+    b.bar(100.5, 100.7, 100.3, 100.6, div=0.5)   # next ex-date: held at the prior close -> receives
+    eng = Engine({"X": b.series()}, cfg()).run()
+    assert eng.fin_totals["dividends"] == pytest.approx(0.5 * 1000)
+
+
+def test_dev_guard_refuses_holdout_dates():
+    sc = s1_scenario()
+    eng = run_dev(sc, cfg())
+    assert eng.calendar[-1] <= DEV_END
+    late = Builder(start=dt.date(2020, 3, 2)).flat(120).series()   # runs past 2020-06-30
+    with pytest.raises(AssertionError):
+        run_dev({"X": late}, cfg())
+    with pytest.raises(AssertionError):
+        run_dev(sc, cfg(end=dt.date(2020, 7, 1)))
+
+
+def test_s1_skip_off_uses_no_win_loss_sign():
+    eng = Engine(s1_scenario(), cfg(capacity_mode=True, s1_filter=False)).run()
+    assert eng.phantom == {} and eng.last_breakout_winner == {}
+    assert not any(k["reason"] == "s1_filter_last_winner" for k in eng.skips)
+    assert all(t["pnl"] is None for t in eng.trades)
+
+
+# ---------- loader (synthetic bodies only; no network) ----------
+def _body(dates, closes, divs=None):
+    import json as _j
+    from zoneinfo import ZoneInfo
+    ts = [int(dt.datetime(d.year, d.month, d.day, 9, 30, tzinfo=ZoneInfo("America/New_York")).timestamp()) for d in dates]
+    ev = {"dividends": {str(t): {"amount": a, "date": t} for t, a in zip(ts, divs or []) if a}}
+    q = {"open": closes, "high": closes, "low": closes, "close": closes}
+    return _j.dumps({"chart": {"error": None, "result": [{"meta": {"fullExchangeName": "NYSEArca"},
+                    "timestamp": ts, "events": ev, "indicators": {"quote": [q]}}]}}).encode()
+
+
+def test_loader_labels_nulls_and_maps_dividends():
+    from src047.data import parse
+    ds = [dt.date(2010, 1, 4), dt.date(2010, 1, 5), dt.date(2010, 1, 6)]
+    p = parse(_body(ds, [10.0, None, 11.0], divs=[0, 0, 0.25]))
+    assert p["null_ohlc"] == ["2010-01-05"]
+    assert [r["date"] for r in p["rows"]] == ["2010-01-04", "2010-01-06"]
+    assert p["rows"][1]["div"] == 0.25
+
+
+def test_load_dev_refuses_holdout_rows(tmp_path):
+    import json as _j
+    from src047.data import load_dev
+    (tmp_path / "dev").mkdir()
+    rows = [{"date": "2020-06-30", "open": 1, "high": 1, "low": 1, "close": 1, "div": 0},
+            {"date": "2020-07-01", "open": 1, "high": 1, "low": 1, "close": 1, "div": 0}]
+    (tmp_path / "dev" / "X.json").write_text(_j.dumps({"rows": rows}))
+    with pytest.raises(AssertionError):
+        load_dev(str(tmp_path), ["X"])
