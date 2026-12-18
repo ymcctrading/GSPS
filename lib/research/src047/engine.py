@@ -70,6 +70,7 @@ class Config:
     entry_schedule: Optional[dict] = None              # {(sym, date): +1/-1}: random-entry baseline
     mix: bool = False                                  # 50/50 mix: books S1 and S2 in one account
     s1_filter: bool = True                             # False only for the capacity bound "S1 skip-off"
+    close_all_at_end: bool = False                     # PLAN 5: dev read closes open units at the last close
 
     @property
     def books(self):
@@ -405,6 +406,16 @@ class Engine:
             self.daily.append({"date": d, "equity": self.equity, "notional": self.notional, "gross": lm_c + sm_c,
                                "positions": {k: p.direction * p.shares for k, p in self.pos.items()}})
             prev_d = d
+        if self.cfg.close_all_at_end and self.calendar and not self.cfg.capacity_mode:
+            d = self.calendar[-1]
+            for (b, s), p in list(self.pos.items()):
+                i = int(np.searchsorted(np.array(self.data[s].dates, dtype=object), d, side="right")) - 1
+                for u in list(p.units):
+                    self._close_unit(s, i, d, p, u, float(self.data[s].close[i]), "end_of_window")
+                del self.pos[(b, s)]
+            self.equity = self.cash
+            self.daily[-1]["equity"] = self.equity
+            self.daily[-1]["gross"] = 0.0
         for (b, s) in list(self._open_ep):
             self._episode_close(b, s, self.calendar[-1] if self.calendar else None, "open_at_end")
         return self
@@ -540,7 +551,7 @@ class Engine:
         st = ind["str"][i - 1] if i >= 1 else np.nan
         st = 0.0 if not np.isfinite(st) else float(st)
         if self.cfg.entry_schedule is not None:
-            dr = self.cfg.entry_schedule.get((s, d))
+            dr = self.cfg.entry_schedule.get((book, s, d), self.cfg.entry_schedule.get((s, d)))
             return {"symbol": s, "i": i, "dir": dr, "level": o, "str": st} if dr else None
         def trig(length, direction):
             lvl = ind[f"h{length}"][i] + self.cfg.tick if direction > 0 else ind[f"l{length}"][i] - self.cfg.tick

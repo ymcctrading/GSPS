@@ -82,7 +82,11 @@ def block_bootstrap(dates, daily_returns, trades=None, block_months: int = 3, n_
         mdd.append(max_drawdown(np.concatenate([[1.0], eq])))
         if trades is not None:
             pf.append(profit_factor([p for k in picked for p in tmonth.get(k, [])]))
-    q = lambda a: tuple(float(x) for x in np.nanpercentile(np.asarray(a, float), [2.5, 50, 97.5]))
+    def q(a):
+        a = np.asarray(a, float)
+        if a.size == 0 or np.all(np.isnan(a)):
+            return (float("nan"),) * 3
+        return tuple(float(x) for x in np.nanpercentile(a, [2.5, 50, 97.5]))
     out = {"annual_return": q(ann), "max_drawdown": q(mdd)}
     if trades is not None:
         out["profit_factor"] = q([x for x in pf if np.isfinite(x)])
@@ -90,8 +94,8 @@ def block_bootstrap(dates, daily_returns, trades=None, block_months: int = 3, n_
 
 
 def random_entry_schedule(trades: list, calendars: dict, seed: int) -> dict:
-    """Same number of entries per ETF and year as the arm, random date (within that ETF's tradable days of that
-    year) and random side; exits, adds, stops, sizing and costs stay the engine's. Returns {(sym, date): +1/-1}."""
+    """Same number of entries per ETF and year (per book) as the arm, random date (within that ETF's tradable days of
+    that year) and random side; exits, adds, stops, sizing and costs stay the engine's. Returns {(book, sym, date): +1/-1}."""
     rng = np.random.default_rng(seed)
     count = defaultdict(int)
     seen = set()
@@ -100,13 +104,13 @@ def random_entry_schedule(trades: list, calendars: dict, seed: int) -> dict:
         if t["pos_id"] in seen:
             continue
         seen.add(t["pos_id"])
-        count[(t["symbol"], t["pos_entry_date"].year)] += 1
+        count[(t.get("system"), t["symbol"], t["pos_entry_date"].year)] += 1
     sched = {}
-    for (sym, yr), k in sorted(count.items()):
+    for (book, sym, yr), k in sorted(count.items(), key=lambda x: (str(x[0][0]), x[0][1], x[0][2])):
         days = [d for d in calendars[sym] if d.year == yr]
         if not days:
             continue
         pick = rng.choice(len(days), size=min(k, len(days)), replace=False)
         for j in sorted(pick):
-            sched[(sym, days[j])] = int(rng.choice([1, -1]))
+            sched[(book, sym, days[j])] = int(rng.choice([1, -1]))
     return sched

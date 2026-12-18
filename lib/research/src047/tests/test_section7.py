@@ -558,3 +558,25 @@ def test_holdout_loader_needs_quoted_go_and_matching_hashes(tmp_path):
     hf.write_text("0" * 64 + "  holdout-LOCKED/X.json\n")
     with pytest.raises(AssertionError):
         load_holdout(str(tmp_path), ["X"], str(hf), approval="Chuck: read the holdout")
+
+
+def test_run_window_smoke_on_synthetic(tmp_path):
+    from src047 import run_study
+    sc = s1_scenario()
+    irx = {d: 3.0 for d in sc["X"].dates}
+    out = tmp_path / "r.json"
+    res = run_study.run_window(sc, irx, sc["X"].dates[-1], sc["X"].dates[0], None, str(out), n_random=3)
+    assert set(res["arms"]) == {"S1", "S2", "Mix", "Whipsaw (S1 base)"}
+    a = res["arms"]["S1"]
+    d = a["decomposition"]
+    assert d["trading_pnl"] + d["dividends"] + d["cash_interest"] + d["margin_interest"] + d["borrow"] == \
+        pytest.approx(d["end"] - d["start"])
+    assert a["random_entries_return_over_maxdd"]["n"] == 3 and "g" in a["buy_and_hold_scaled_to_gross"]
+    assert res["cash_only"]["end_equity"] > 100_000 and out.exists()
+    assert any("market list" in n for n in res["notes"])
+
+
+def test_end_of_window_closes_open_units():
+    eng = Engine(s1_scenario(), cfg(close_all_at_end=True)).run()
+    assert eng.pos == {} and any(t["reason"] == "end_of_window" for t in eng.trades)
+    assert eng.daily[-1]["equity"] == pytest.approx(eng.cash)
