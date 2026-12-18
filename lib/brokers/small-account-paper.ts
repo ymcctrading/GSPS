@@ -30,6 +30,15 @@
  * paper account it skips any contract it did not open (section 10). State lives in
  * `paper_mirror_events` (mode `paper`, actions `xsa_*`). Instants are UTC; New York rules are read
  * through America/New_York.
+ *
+ * EXP-OPT SA2 (frozen 0a89ddd9 on the owner's card of 2026-12-18 5:52 PM ET) runs through the same
+ * pass. It is SA1 except section 6A: every premium trigger (the -$6 stop, the break-even stop, the
+ * -$10 backstop) is judged on a Black-Scholes mark from SPY's latest usable 1-minute close, with the
+ * volatility solved from the fill (rate 0, expiry at 4:00 PM ET, 365-day years), and a runner close
+ * is a limit at max($0.01, min(quoted bid, model) - $0.02), re-sent each minute. Its rows are
+ * `xsb_*` (plus `xsb_mark`, the model mark beside the quote on every pass). Section 11: from SA2's
+ * first session SA1 takes no new entries and only manages the positions it holds; the two are never
+ * pooled.
  */
 
 import { createHash } from "node:crypto";
@@ -48,8 +57,8 @@ import {
 import { fetchBars, fetchOptionSnapshots } from "@/lib/data/alpaca";
 import { nyDate, nyMinutes } from "@/lib/brokers/live-momentum";
 import { settlementDate } from "@/lib/brokers/settled-cash";
-import { toQuotes, type Quote } from "@/lib/brokers/option-paper-test";
-import { availableBars, resolveFeedPolicy, sessionCloseAt } from "@/lib/data/timeliness";
+import { bsValue, toQuotes, type Quote } from "@/lib/brokers/option-paper-test";
+import { availableBars, etInstant, resolveFeedPolicy, sessionCloseAt } from "@/lib/data/timeliness";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import type { Bar } from "@/lib/types";
 
@@ -104,6 +113,77 @@ export const SA1 = {
 
 /** Section 7's actions, plus `xsa_state` (each position's full state after every change; implementation, not a rule). */
 export const XSA_ACTIONS = ["xsa_inputs", "xsa_block", "xsa_candidate", "xsa_entry", "xsa_filled", "xsa_bracket", "xsa_exit", "xsa_closed", "xsa_ledger", "xsa_error", "xsa_state"] as const;
+
+/**
+ * What differs between the variants that share this pass. Every number in `SA1` above is identical in SA2
+ * (SA2's pre-registration changes only section 6A, section 7's tag and section 11).
+ */
+export interface Variant {
+  tag: string;
+  /** The frozen pre-registration's sha256. Null: nothing runs. */
+  preregSha256: string | null;
+  /** Row action prefix: `xsa` (SA1) or `xsb` (SA2). */
+  prefix: "xsa" | "xsb";
+  /** Logical id prefix of a day's rows and positions. */
+  dayPrefix: string;
+  /** False: manage the positions held, take no new entry or add (SA2 section 11). */
+  newEntries: boolean;
+  /** `quote`: premium stops on the quoted bid (SA1). `model`: on the modeled mark (SA2 section 6A). */
+  stopMark: "quote" | "model";
+}
+
+/** SA1 from SA2's first session: manages what it holds, never enters again (SA2 section 11). */
+export const VARIANT_SA1: Variant = { tag: SA1.tag, preregSha256: SA1.preregSha256, prefix: "xsa", dayPrefix: "sa1", newEntries: false, stopMark: "quote" };
+
+/** EXP-OPT SA2 (options-small-account/FREEZE.md, frozen 2026-12-18T22:52:21Z on the owner's card). */
+export const VARIANT_SA2: Variant = {
+  tag: "EXP-OPT SA2",
+  preregSha256: "0a89ddd935f3eb5b32c83c62c6ec392da2f899f67da55fd8bdfdbfe4bfdce012",
+  prefix: "xsb",
+  dayPrefix: "sa2",
+  newEntries: true,
+  stopMark: "model",
+};
+
+/** Section 6A's fixed inputs: the close is a limit this far under min(quoted bid, model). */
+export const SA2_CLOSE_UNDER = 0.02;
+const YEAR_MS = 365 * 86_400_000;
+
+/** Section 6A: years from an instant to 4:00 PM ET on the expiry date (365-day years); 0 or less once past. */
+export function yearsToExpiry(expiry: string, at: number): number {
+  return (etInstant(expiry, 16 * 60).getTime() - at) / YEAR_MS;
+}
+
+/**
+ * Section 6A: the volatility at which Black-Scholes (rate 0) prices the option at `price`. Null when it cannot be
+ * solved: no time left, a price at or under the near-zero-volatility value (intrinsic), or above the highest volatility
+ * tried. Bisection; the value rises with volatility.
+ */
+export function solveIv(type: "call" | "put", spot: number, strike: number, years: number, price: number): number | null {
+  if (!(spot > 0) || !(strike > 0) || !(years > 0) || !(price > 0)) return null;
+  let lo = 1e-4, hi = 20;
+  const vLo = bsValue(type, spot, strike, years, lo), vHi = bsValue(type, spot, strike, years, hi);
+  if (vLo == null || vHi == null || !(price > vLo) || !(price < vHi)) return null;
+  for (let i = 0; i < 100; i++) {
+    const mid = (lo + hi) / 2;
+    const v = bsValue(type, spot, strike, years, mid)!;
+    if (v < price) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Section 6A: the modeled mark from SPY's latest usable close and the entry volatility; null when it cannot be priced. */
+export function modelMark(type: "call" | "put", spot: number | null, strike: number, years: number, iv: number): number | null {
+  if (spot == null) return null;
+  const v = bsValue(type, spot, strike, years, iv);
+  return v == null || !Number.isFinite(v) ? null : r4(v);
+}
+
+/** Section 6A: a runner close's limit, max($0.01, min(quoted bid, model) - $0.02), from whichever of the two exists. */
+export function modelCloseLimit(bid: number | null, model: number | null): number {
+  const parts = [bid, model].filter((x): x is number => x != null && Number.isFinite(x));
+  return r2(Math.max(0.01, (parts.length ? Math.min(...parts) : 0.01) - SA2_CLOSE_UNDER));
+}
 
 type Sign = -1 | 0 | 1;
 const sign = (x: number): Sign => (x > 0 ? 1 : x < 0 ? -1 : 0);
@@ -185,6 +265,8 @@ export interface Contract {
   /** Times the target was re-placed after a cancel (its client id suffix); absent means 0. */
   targetSends?: number;
   exitReason: string | null; triggerBid: number | null;
+  /** SA2 section 6A: the modeled mark when a runner close was triggered (absent for SA1). */
+  triggerMark?: number | null;
 }
 export interface Position {
   id: string; day: string; grade: Grade; dir: 1 | -1; symbol: string; expiry: string; strike: number;
@@ -192,6 +274,9 @@ export interface Position {
   firstFillAt: number | null; inputs: Inputs; contracts: Contract[]; isAdd: boolean; addTo: string | null; closed: boolean;
   /** The last day a still-open prior-day position's state was re-saved after an error. */
   refreshedDay?: string;
+  /** SA2 section 6A: how premium stops are judged, and the volatility solved from the fill (absent for SA1). */
+  stopMode?: "model" | "quote-fallback";
+  stopModel?: { iv: number; spot: number; years: number } | null;
 }
 
 const allIn = (price: number) => price * 100 + feeSide();
@@ -262,8 +347,8 @@ export function cheapestEligible(quotes: readonly Quote[], oi: ReadonlyMap<strin
 }
 
 /** A deterministic UUID for a logical id (`position_id` is a uuid column); overlapping passes collide on purpose. */
-export function uuidOf(logical: string): string {
-  const h = createHash("sha1").update(`EXP-OPT SA1/${logical}`).digest("hex");
+export function uuidOf(logical: string, tag: string = SA1.tag): string {
+  const h = createHash("sha1").update(`${tag}/${logical}`).digest("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h.slice(16, 18), 16) & 0x3f) | 0x80).toString(16)}${h.slice(18, 20)}-${h.slice(20, 32)}`;
 }
 
@@ -339,10 +424,12 @@ export function ledgerPositions(recent: readonly Position[], closed: readonly Cl
   return [...recent, ...older];
 }
 
-export async function runSmallAccountPaper(supabase: SupabaseClient, creds: AlpacaCreds, ownAccount: boolean, now: number, deadline = Number.POSITIVE_INFINITY): Promise<SAResult> {
+export async function runSmallAccountPaper(supabase: SupabaseClient, creds: AlpacaCreds, ownAccount: boolean, now: number, deadline = Number.POSITIVE_INFINITY, V: Variant = VARIANT_SA1): Promise<SAResult> {
   const out: SAResult = { placed: 0, notes: [], errors: [] };
   if (creds.mode !== "paper") return { ...out, notes: ["not paper: refused"] };
-  if (!SA1.preregSha256) return { ...out, notes: ["SA1 pre-registration not frozen: nothing runs"] };
+  if (!V.preregSha256) return { ...out, notes: [`${V.tag} pre-registration not frozen: nothing runs`] };
+  const act = (a: string) => a.replace(/^xsa_/, `${V.prefix}_`);
+  const model = V.stopMark === "model";
   if (tradingDisabled()) return { ...out, notes: ["kill switch on: nothing runs"] };
   const day = nyDate(now);
   const nowMin = nyMinutes(now);
@@ -351,18 +438,18 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
 
   const pm = () => supabase.from("paper_mirror_events");
   /** One row; `position_id` is the uuid of the logical id, which the note carries as `id`. */
-  const log = async (logical: string, action: (typeof XSA_ACTIONS)[number], body: Record<string, unknown>) => {
+  const log = async (logical: string, action: (typeof XSA_ACTIONS)[number] | "xsa_mark", body: Record<string, unknown>) => {
     const { error } = await pm().insert({
-      mode: "paper", position_id: uuidOf(logical), symbol: SA1.underlying, side: "long", action, qty: 1, sim_price: null, stop_price: null,
-      broker_order_id: null, status: "logged", note: `${SA1.tag} ${JSON.stringify({ id: logical, ...body })}`,
+      mode: "paper", position_id: uuidOf(logical, V.tag), symbol: SA1.underlying, side: "long", action: act(action), qty: 1, sim_price: null, stop_price: null,
+      broker_order_id: null, status: "logged", note: `${V.tag} ${JSON.stringify({ id: logical, ...body })}`,
     });
     if (error) throw new Error(`paper_mirror_events: ${error.message}`);
   };
   const readRows = async (action: string, sinceIso: string | null, logical?: string): Promise<Row[]> => {
     const rows: Row[] = [];
     for (let from = 0; ; from += 1000) {
-      let q = pm().select("id, created_at, position_id, action, note").eq("mode", "paper").eq("action", action);
-      if (logical) q = q.eq("position_id", uuidOf(logical));
+      let q = pm().select("id, created_at, position_id, action, note").eq("mode", "paper").eq("action", act(action));
+      if (logical) q = q.eq("position_id", uuidOf(logical, V.tag));
       if (sinceIso) q = q.gte("created_at", sinceIso);
       const { data, error } = await q.order("id", { ascending: true }).range(from, from + 999);
       if (error) throw new Error(`read ${action}: ${error.message}`);
@@ -386,6 +473,8 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
   for (const p of latest.values()) for (const c of p.contracts) {
     if (c.buy && c.sell && !closedKeys.has(`${p.id}#${c.n}`)) await closedLog(p, c).catch((err: unknown) => out.errors.push(`repair ${p.id}#${c.n}: ${String(err)}`));
   }
+  // Manage-only (SA1 from SA2's first session): nothing held, nothing to do.
+  if (!V.newEntries && ![...latest.values()].some((p) => !p.closed)) return { ...out, notes: ["manage-only: no open position"] };
 
   // Bars: SPY's usable 1-minute bars today and closed daily bars.
   const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca" }).contractualDelayMs;
@@ -403,6 +492,9 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
   const heldSymbols = [...new Set(openPos.map((p) => p.symbol))];
   const marks = heldSymbols.length ? toQuotes(freshSnapshots(await fetchOptionSnapshots({ symbols: heldSymbols }), now), day) : [];
   const bidOf = (s: string) => { const q = marks.find((m) => m.symbol === s); return q ? q.bid : null; };
+  const askOf = (s: string) => { const q = marks.find((m) => m.symbol === s); return q ? q.ask : null; };
+  /** Section 6A: SPY's latest usable 1-minute close at an instant (the feed's delay applied). */
+  const spyAt = (t: number) => { const b = availableBars(session, { timeframe: "1Min", assetClass: "us_equity", delayMs, evaluatedAt: new Date(t) }); return b.length ? b[b.length - 1].c : null; };
   const fillDay = (o: AlpacaOrder) => (o.filled_at ? nyDate(Date.parse(o.filled_at)) : day);
 
   // ---- manage every open position, any day (a prior day's position is past its hard exit)
@@ -418,10 +510,11 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
   }
 
   // ---- inputs, every pass from 10:00 to the hard exit
+  if (!V.newEntries) return out;
   if (nowMin < SA1.entryFromMin || nowMin >= hardMin) return out;
   const inputs = computeInputs(daily, bars1);
   const g = "reason" in inputs ? null : gradeOf(inputs);
-  const dayId = `sa1-${day}`;
+  const dayId = `${V.dayPrefix}-${day}`;
   await log(dayId, "xsa_inputs", { at: new Date(now).toISOString(), inputs, grade: g });
   if ("reason" in inputs) { out.notes.push(inputs.reason); return out; }
   if (!g) return out;
@@ -465,8 +558,20 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       }
       p.firstFillAt = p.firstFillAt ?? Date.parse(o.filled_at ?? o.updated_at ?? new Date(now).toISOString());
       p.contracts = p.contracts.slice(0, q).map((c) => ({ ...c, buy: { day: fillDay(o), price, qty: 1 } }));
+      let fallback: string | null = null;
+      if (model) {
+        // Section 6A: the volatility solved from this order's fill (an add's own fill, not the first fill the stall counts from),
+        // SPY at the fill from its latest usable 1-minute close.
+        const at = Date.parse(o.filled_at ?? o.updated_at ?? new Date(now).toISOString());
+        const spot = spyAt(at);
+        const years = yearsToExpiry(p.expiry, at);
+        const iv = spot == null ? null : solveIv(p.dir === 1 ? "call" : "put", spot, p.strike, years, price);
+        if (iv != null && spot != null) { p.stopMode = "model"; p.stopModel = { iv: r4(iv), spot, years }; }
+        else { p.stopMode = "quote-fallback"; p.stopModel = null; fallback = spot == null ? "no usable SPY close at the fill" : "volatility not solvable from the fill (price at or under intrinsic, or no solution)"; }
+      }
       await save(p);
-      await log(p.id, "xsa_filled", { qty: q, price, limit: p.entryLimit, slippage: r2(price - p.entryLimit), at: o.filled_at ?? null });
+      await log(p.id, "xsa_filled", { qty: q, price, limit: p.entryLimit, slippage: r2(price - p.entryLimit), at: o.filled_at ?? null,
+        ...(model ? { stopMode: p.stopMode, stopModel: p.stopModel, fallback } : {}) });
       await log(p.id, "xsa_ledger", { at: "open", ledger: ledger(ledgerPositions([...latest.values()], closedNotes), day) });
       // Resting targets at the broker, one per contract.
       for (const c of p.contracts) {
@@ -482,6 +587,14 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     if (prior && p.refreshedDay !== day) { p.refreshedDay = day; await save(p); }
     // Open contracts.
     const bid = bidOf(p.symbol);
+    // Section 6A: a modeled trade's premium stops read the model mark, and its closes the min of bid and model less $0.02; a fallback trade is SA1's.
+    const modeled = model && p.stopMode === "model" && p.stopModel != null;
+    const mark = modeled ? modelMark(p.dir === 1 ? "call" : "put", lastClose, p.strike, yearsToExpiry(p.expiry, now), p.stopModel!.iv) : null;
+    const stopPx = modeled ? mark : bid;
+    const closeLimit = () => (modeled ? modelCloseLimit(bid, mark) : Math.max(0.01, bid ?? 0.01));
+    if (model && !prior && p.contracts.some((c) => c.buy && !c.sell)) {
+      after.push(() => log(p.id, "xsa_mark", { at: new Date(now).toISOString(), stopMode: p.stopMode, model: mark, bid, ask: askOf(p.symbol), spy: lastClose, iv: p.stopModel?.iv ?? null, label: "MODELED" }));
+    }
     const stallDue = p.firstFillAt != null && now - p.firstFillAt >= SA1.stallMin * 60_000;
     const spyInvalid = !prior && lastClose != null && invalidated(p.dir, p.inputs, lastClose);
     const closeAt = (c: Contract, o: AlpacaOrder, reason?: string) => {
@@ -532,16 +645,16 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
           if (done?.status === "filled") closeAt(c, done);
           else if (done) {
             c.exitSends++;
-            const px = Math.max(0.01, bid ?? 0.01);
+            const px = closeLimit();
             const n = await sendOnce(creds, `${p.id}-x${c.n}-${c.exitSends}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
             c.exitOrderId = n.id; c.exitSentAt = now; out.placed++; changed = true;
             await save(p);
-            after.push(() => log(p.id, "xsa_exit", { kind: "re-sent", contract: c.n, reason: c.exitReason, bid, limit: px, sends: c.exitSends }));
+            after.push(() => log(p.id, "xsa_exit", { kind: "re-sent", contract: c.n, reason: c.exitReason, bid, limit: px, sends: c.exitSends, ...(model ? { model: mark, ask: askOf(p.symbol) } : {}) }));
           }
         }
         continue;
       }
-      const reason = prior ? "hard" : exitTrigger({ entry: c.buy.price, bid, stopNet: c.stopNet, spyInvalid, nowMin, hardMin, stallDue });
+      const reason = prior ? "hard" : exitTrigger({ entry: c.buy.price, bid: stopPx, stopNet: c.stopNet, spyInvalid, nowMin, hardMin, stallDue });
       if (!reason) {
         // No exit due: make sure a target rests. A missing one (a failed send) adopts the first client id; a cancelled one is re-placed under a new id.
         if ((!c.targetOrderId || targetDead) && (c.targetSends ?? 0) < SA1.maxTargetSends) {
@@ -562,11 +675,12 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
         if (done.status === "filled") { closeAt(c, done, "target"); continue; }
       }
       c.exitReason = reason; c.triggerBid = bid;
-      const px = Math.max(0.01, bid ?? 0.01);
+      if (model) c.triggerMark = mark;
+      const px = closeLimit();
       const e = await sendOnce(creds, `${p.id}-x${c.n}-${c.exitSends}`, { symbol: p.symbol, side: "sell", qty: 1, limitPrice: px });
       c.exitOrderId = e.id; c.exitSentAt = now; out.placed++; changed = true;
       await save(p);
-      after.push(() => log(p.id, "xsa_exit", { contract: c.n, reason, bid, bidStale: bid == null, spyLast: lastClose, limit: px }));
+      after.push(() => log(p.id, "xsa_exit", { contract: c.n, reason, bid, bidStale: bid == null, spyLast: lastClose, limit: px, ...(model ? { model: mark, ask: askOf(p.symbol), stopMode: p.stopMode } : {}) }));
     }
     if (p.contracts.every((c) => !c.buy || c.sell)) { p.closed = true; changed = true; }
     // State first, then the rows that describe it (a failed log never loses a fill).
@@ -620,8 +734,9 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     const contracts = await listOptionContracts(creds, { underlying: SA1.underlying, type, expirationBefore: expiries[expiries.length - 1], price: spot, pct: 0.05 });
     const oi = new Map(contracts.map((c) => [String(c.symbol).toUpperCase(), Number(c.open_interest)] as const).filter(([, v]) => Number.isFinite(v)));
     const skip = new Set<string>();
-    if (!ownAccount) {
-      // Shared paper account (section 10): skip any contract held or ordered that this test did not open.
+    if (!ownAccount || V.prefix !== "xsa") {
+      // Shared paper account (section 10): skip any contract held or ordered that this test did not open. SA2 always
+      // skips them, since SA1's positions sit in the same account (implementation; it can only block an entry).
       const ours = new Set([...latest.values()].map((p) => p.symbol));
       const theirs = [...(await getPositions(creds)).map((x) => String(x.symbol)), ...((await getOrders(creds, "open")) as AlpacaOrder[]).map((x) => String(x.symbol))];
       for (const s of theirs) if (!ours.has(s.toUpperCase())) skip.add(s.toUpperCase());
@@ -638,7 +753,7 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
       candidates = c ? [c] : [];
     } else ({ pick, candidates } = chooseContract(quotes, oi, g.dir, spot, perContract, expiries, skip));
     const compact = candidates.map((c) => [c.symbol, c.bid, c.ask, c.volume, c.openInterest, c.cost, c.reason ?? "ok"]);
-    await log(dayId, "xsa_candidate", { grade: g, add: addTo?.id ?? null, perContract: r2(perContract), sharedAccount: !ownAccount, candidates: compact });
+    await log(dayId, "xsa_candidate", { grade: g, add: addTo?.id ?? null, perContract: r2(perContract), sharedAccount: !ownAccount || V.prefix !== "xsa", candidates: compact });
     if (!pick) {
       const cheapest = cheapestEligible(quotes, oi, skip);
       const reason = cheapest == null ? "no contract passes the checks" : cheapest > led.available ? "NO SETTLED CASH" : "no contract passes the checks at this budget";
@@ -700,12 +815,18 @@ export async function runSmallAccountPaper(supabase: SupabaseClient, creds: Alpa
     return changed;
   }
 
+  /** Fill minus the trigger price: the model mark for a modeled trade (SA2 section 6A), else the quoted bid. */
+  function slip(p: Position, c: Contract): number | null {
+    const trig = model && p.stopMode === "model" ? c.triggerMark ?? null : c.triggerBid;
+    return trig == null || !c.sell ? null : r2(c.sell.price - trig);
+  }
+
   async function closedLog(p: Position, c: Contract) {
     if (!c.buy || !c.sell || closedKeys.has(`${p.id}#${c.n}`)) return;
     closedKeys.add(`${p.id}#${c.n}`);
     await log(p.id, "xsa_closed", {
       contract: c.n, grade: p.grade, dir: p.dir, symbol: p.symbol, reason: c.exitReason, buyDay: c.buy.day, entry: c.buy.price, sellDay: c.sell.day, exit: c.sell.price,
-      net: netAt(c.buy.price, c.sell.price), slippage: c.triggerBid == null ? null : r2(c.sell.price - c.triggerBid), settles: settlementDate(c.sell.day), label: "PAPER-FILL / MODELED",
+      net: netAt(c.buy.price, c.sell.price), slippage: slip(p, c), ...(model ? { triggerMark: c.triggerMark ?? null, triggerBid: c.triggerBid, stopMode: p.stopMode ?? null } : {}), settles: settlementDate(c.sell.day), label: "PAPER-FILL / MODELED",
     });
   }
 }

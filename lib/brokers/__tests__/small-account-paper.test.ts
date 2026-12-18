@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  SA1, cheapestEligible, uuidOf, chooseContract, computeInputs, exitTrigger, freshGradeB, gradeOf, hardExitMin, invalidated, ledger, netAt, targetPrice, type Position,
+  SA1, VARIANT_SA1, VARIANT_SA2, cheapestEligible, modelCloseLimit, modelMark, solveIv, uuidOf, yearsToExpiry, chooseContract, computeInputs, exitTrigger, freshGradeB, gradeOf, hardExitMin, invalidated, ledger, netAt, targetPrice, type Position,
 } from "@/lib/brokers/small-account-paper";
-import type { Quote } from "@/lib/brokers/option-paper-test";
+import { bsValue, type Quote } from "@/lib/brokers/option-paper-test";
 import type { Bar } from "@/lib/types";
 
 // 2026-12-17 is EST: 9:30 AM ET = 14:30Z.
@@ -180,3 +180,57 @@ describe("uuidOf and cheapestEligible", () => {
     expect(cheapestEligible(qs, new Map(qs.map((q) => [q.symbol, 500])), new Set())).toBe(31.12);
   });
 });
+
+describe("SA2 section 6A: the modeled mark", () => {
+  it("SA2 is frozen at 0a89ddd9 and writes xsb_ rows; SA1 is manage-only with its own ids", () => {
+    expect(VARIANT_SA2.preregSha256).toBe("0a89ddd935f3eb5b32c83c62c6ec392da2f899f67da55fd8bdfdbfe4bfdce012");
+    expect([VARIANT_SA2.prefix, VARIANT_SA2.stopMark, VARIANT_SA2.newEntries]).toEqual(["xsb", "model", true]);
+    expect([VARIANT_SA1.prefix, VARIANT_SA1.stopMark, VARIANT_SA1.newEntries, VARIANT_SA1.preregSha256]).toEqual(["xsa", "quote", false, SA1.preregSha256]);
+    // SA1's position ids are unchanged; SA2's live in their own namespace.
+    expect(uuidOf("sa1-2026-12-18-p1")).toBe(uuidOf("sa1-2026-12-18-p1", "EXP-OPT SA1"));
+    expect(uuidOf("x", VARIANT_SA2.tag)).not.toBe(uuidOf("x"));
+  });
+
+  it("time to expiry runs to 4:00 PM ET in 365-day years, across standard and daylight time", () => {
+    // 2026-12-17 (EST): 4:00 PM ET = 21:00Z; 6.5 hours before.
+    expect(yearsToExpiry("2026-12-17", Date.parse("2026-12-17T14:30:00Z"))).toBeCloseTo(6.5 / (365 * 24), 12);
+    // 2026-07-17 (EDT): 4:00 PM ET = 20:00Z.
+    expect(yearsToExpiry("2026-07-17", Date.parse("2026-07-17T20:00:00Z"))).toBe(0);
+    expect(yearsToExpiry("2026-12-17", Date.parse("2026-12-17T21:00:01Z"))).toBeLessThan(0);
+  });
+
+  it("solves the volatility back from a Black-Scholes price (calls and puts)", () => {
+    const y = 4 / (365 * 24);
+    for (const [type, k] of [["call", 721], ["put", 710], ["call", 714]] as const) {
+      const price = bsValue(type, 715.8, k, y, 0.18)!;
+      expect(solveIv(type, 715.8, k, y, price)).toBeCloseTo(0.18, 6);
+    }
+  });
+
+  it("cannot solve at or under intrinsic, with no time left, or on bad input", () => {
+    const y = 4 / (365 * 24);
+    expect(solveIv("call", 721.9, 721, y, 0.15)).toBeNull();
+    expect(solveIv("call", 715.8, 721, 0, 0.15)).toBeNull();
+    expect(solveIv("call", 715.8, 721, -y, 0.15)).toBeNull();
+    expect(solveIv("call", Number.NaN, 721, y, 0.15)).toBeNull();
+    expect(solveIv("call", 715.8, 721, y, 0)).toBeNull();
+    expect(solveIv("put", 715.8, 721, y, 800)).toBeNull();
+  });
+
+  it("the mark needs a SPY price and time left", () => {
+    expect(modelMark("call", null, 721, 0.001, 0.2)).toBeNull();
+    expect(modelMark("call", 715, 721, 0, 0.2)).toBeNull();
+    expect(modelMark("call", 715, 721, 0.0006, 0.21)).toBeGreaterThan(0);
+  });
+
+  it("the close limit is max($0.01, min(bid, model) - $0.02), from whichever exists", () => {
+    expect(modelCloseLimit(0.14, 0.09)).toBe(0.07);
+    expect(modelCloseLimit(0.06, 0.12)).toBe(0.04);
+    expect(modelCloseLimit(null, 0.09)).toBe(0.07);
+    expect(modelCloseLimit(0.05, null)).toBe(0.03);
+    expect(modelCloseLimit(0.02, 0.5)).toBe(0.01);
+    expect(modelCloseLimit(null, null)).toBe(0.01);
+    expect(modelCloseLimit(Number.NaN, 0.1)).toBe(0.08);
+  });
+});
+
