@@ -40,17 +40,30 @@ def random_threshold(values) -> float:
     return float(v[pos - 1])
 
 
-def section9_label(arm_romdd, random_values, bh_romdd, total_excess, quarters, holdout=False) -> dict:
-    """PREREG v2 section 9. Every test is strict. total_excess = trading P&L + dividends - margin interest - borrow
-    (costs entered as signed negatives). Dev needs (a)-(d); the holdout is judged on (a)-(c) only."""
+HOLDOUT_SUFFIX = " (holdout: confirmation, not independent proof)"
+HOLDOUT_LABEL_POSITIVE = LABEL_POSITIVE + HOLDOUT_SUFFIX
+HOLDOUT_LABEL_NONE = LABEL_NONE + HOLDOUT_SUFFIX
+ALL_LABELS = (LABEL_POSITIVE, LABEL_NONE, HOLDOUT_LABEL_POSITIVE, HOLDOUT_LABEL_NONE)
+
+
+def section9_label(arm_romdd, random_values, bh_romdd, arm_total_return, cash_total_return, quarters,
+                   holdout=False) -> dict:
+    """PREREG v3 section 9. Every test is strict. (c): the arm's total return on the full equity curve (its own cash
+    interest included) must be strictly above the cash-only baseline's total return over the same window.
+    Dev needs (a)-(d) and gets LABEL_POSITIVE or LABEL_NONE; the holdout is judged on (a)-(c) only and gets
+    HOLDOUT_LABEL_POSITIVE or HOLDOUT_LABEL_NONE."""
     thr = random_threshold(random_values)
     tests = {"a_above_random_9875": bool(arm_romdd > thr), "b_above_scaled_bh": bool(arm_romdd > bh_romdd),
-             "c_total_excess_positive": bool(total_excess > 0)}
+             "c_total_return_above_cash_only": bool(arm_total_return > cash_total_return)}
     if not holdout:
         tests["d_dev_quarters_30"] = bool(quarters >= MIN_DEV_QUARTERS)
     ok = all(tests.values())
-    return {"label": LABEL_POSITIVE if ok else LABEL_NONE, "tests": tests, "random_threshold": thr,
-            "holdout_note": "confirmation, not independent proof" if holdout else None}
+    if holdout:
+        label = HOLDOUT_LABEL_POSITIVE if ok else HOLDOUT_LABEL_NONE
+    else:
+        label = LABEL_POSITIVE if ok else LABEL_NONE
+    return {"label": label, "tests": tests, "random_threshold": thr,
+            "arm_total_return": float(arm_total_return), "cash_only_total_return": float(cash_total_return)}
 
 
 def max_drawdown(equity: np.ndarray) -> float:

@@ -317,6 +317,10 @@ def test_r8_strongest_long_taken_first_under_cap():
     eng = Engine(data, cfg(dir_cap=1)).run()
     assert list(eng.pos) == [("S1", "STRONG")]
     assert any(s["symbol"] == "WEAK" and s["reason"] == "cap_direction" for s in eng.skips)
+    from src047.run_study import summarize
+    summ = summarize(eng, data)
+    assert summ["refused_orders_by_reason"].get("cap_direction", 0) >= 1          # the 12-per-direction cap's count
+    assert sum(summ["refused_orders_by_reason"].values()) == len(eng.skips)
 
 
 # ---------- no look-ahead ----------
@@ -571,7 +575,7 @@ def test_threshold_is_9875th_of_10000_sorted():
 def test_section9_a_strict_and_ties():
     from src047.stats import section9_label
     vals = np.arange(1, 10001, dtype=float)
-    base = dict(bh_romdd=-1.0, total_excess=1.0, quarters=30)
+    base = dict(bh_romdd=-1.0, arm_total_return=0.10, cash_total_return=0.05, quarters=30)
     assert section9_label(9875.0, vals, **base)["tests"]["a_above_random_9875"] is False   # tie fails
     assert section9_label(9875.0001, vals, **base)["tests"]["a_above_random_9875"] is True
     tied = np.full(10000, 2.0)
@@ -581,28 +585,47 @@ def test_section9_a_strict_and_ties():
 def test_section9_b_c_d_boundaries():
     from src047.stats import section9_label
     vals = np.zeros(10000)
-    ok = section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=30)
+    kw = dict(arm_total_return=0.30, cash_total_return=0.20)
+    ok = section9_label(1.0, vals, bh_romdd=0.5, quarters=30, **kw)
     assert ok["label"] == "suggestive-positive" and all(ok["tests"].values())
-    assert section9_label(1.0, vals, bh_romdd=1.0, total_excess=0.01, quarters=30)["tests"]["b_above_scaled_bh"] is False
-    assert section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.0, quarters=30)["tests"]["c_total_excess_positive"] is False
-    assert section9_label(1.0, vals, bh_romdd=0.5, total_excess=-5.0, quarters=30)["label"] == "no edge shown"
-    q29 = section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=29)
+    assert section9_label(1.0, vals, bh_romdd=1.0, quarters=30, **kw)["tests"]["b_above_scaled_bh"] is False
+    q29 = section9_label(1.0, vals, bh_romdd=0.5, quarters=29, **kw)
     assert q29["tests"]["d_dev_quarters_30"] is False and q29["label"] == "no edge shown"
 
 
-def test_section9_holdout_skips_quarters():
+def test_section9_c_total_return_vs_cash_only_boundary():
+    """(c) v3: the arm's total return (own cash interest included) strictly above the cash-only total return."""
     from src047.stats import section9_label
     vals = np.zeros(10000)
-    h = section9_label(1.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=5, holdout=True)
-    assert "d_dev_quarters_30" not in h["tests"] and h["label"] == "suggestive-positive"
-    assert h["holdout_note"] == "confirmation, not independent proof"
-    assert section9_label(0.0, vals, bh_romdd=0.5, total_excess=0.01, quarters=99, holdout=True)["label"] == "no edge shown"
+    c = lambda arm, cash: section9_label(1.0, vals, bh_romdd=0.5, arm_total_return=arm, cash_total_return=cash,
+                                         quarters=30)
+    assert c(0.20, 0.20)["tests"]["c_total_return_above_cash_only"] is False      # tie fails
+    assert c(0.20, 0.20)["label"] == "no edge shown"
+    assert c(0.2000001, 0.20)["tests"]["c_total_return_above_cash_only"] is True  # just above passes
+    assert c(0.1999999, 0.20)["tests"]["c_total_return_above_cash_only"] is False
+    # Positive trading sum but below cash-only: the capital tied up in positions earned less than cash would. Fails.
+    assert c(0.15, 0.20)["tests"]["c_total_return_above_cash_only"] is False
+    assert c(-0.01, -0.02)["tests"]["c_total_return_above_cash_only"] is True     # both negative, strict order
+
+
+def test_section9_holdout_skips_quarters():
+    from src047.stats import section9_label, HOLDOUT_LABEL_POSITIVE, HOLDOUT_LABEL_NONE
+    vals = np.zeros(10000)
+    kw = dict(arm_total_return=0.30, cash_total_return=0.20)
+    h = section9_label(1.0, vals, bh_romdd=0.5, quarters=5, holdout=True, **kw)
+    assert "d_dev_quarters_30" not in h["tests"] and h["label"] == HOLDOUT_LABEL_POSITIVE
+    assert h["label"] == "suggestive-positive (holdout: confirmation, not independent proof)"
+    n = section9_label(0.0, vals, bh_romdd=0.5, quarters=99, holdout=True, **kw)
+    assert n["label"] == HOLDOUT_LABEL_NONE == "no edge shown (holdout: confirmation, not independent proof)"
 
 
 def test_only_two_labels_and_no_forbidden_word_in_code():
     import os, re
     from src047 import stats as st
     assert {st.LABEL_POSITIVE, st.LABEL_NONE} == {"suggestive-positive", "no edge shown"}
+    assert set(st.ALL_LABELS) == {"suggestive-positive", "no edge shown",
+                                  "suggestive-positive (holdout: confirmation, not independent proof)",
+                                  "no edge shown (holdout: confirmation, not independent proof)"}
     word = "PA" + "SS"
     root = os.path.dirname(os.path.dirname(__file__))
     hits = []
@@ -654,6 +677,9 @@ def test_run_window_smoke_on_synthetic(tmp_path):
     assert a["random_entries_return_over_maxdd"]["n"] == 8 and "g" in a["buy_and_hold_scaled_to_gross"]
     assert a["section9"]["label"] in ("suggestive-positive", "no edge shown") and "d_dev_quarters_30" in a["section9"]["tests"]
     assert res["cash_only"]["end_equity"] > 100_000 and out.exists()
+    assert a["section9"]["cash_only_total_return"] == pytest.approx(res["cash_only"]["total_return"])
+    assert a["section9"]["arm_total_return"] == pytest.approx(a["net_return"])
+    assert isinstance(a["refused_orders_by_reason"], dict)
     assert any("market list" in n for n in res["notes"])
 
 

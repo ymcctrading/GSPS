@@ -8,7 +8,7 @@ import datetime as dt
 import json
 import os
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -138,7 +138,11 @@ def summarize(eng, data) -> dict:
             "long_pnl": float(sum(t["pnl"] for t in tr if t["dir"] > 0)),
             "short_pnl": float(sum(t["pnl"] for t in tr if t["dir"] < 0)),
             "decomposition": decompose(eng), "avg_gross_exposure": avg_gross_exposure(eng),
-            "same_day_stopouts": eng.same_day_stopouts, "exdate_diagnostic": eng.diag,
+            "same_day_stopouts": eng.same_day_stopouts,
+            "refused_orders_by_reason": dict(Counter(k["reason"] for k in eng.skips)),
+            "refused_orders_by_reason_and_kind": {f"{r}|{k}": n for (r, k), n in
+                                                  Counter((x["reason"], x["kind"]) for x in eng.skips).items()},
+            "exdate_diagnostic": eng.diag,
             "portfolio_quarters": stats.independent_quarters(tr),
             "group_quarters_info_only": stats.group_quarters(tr, CLOSE),
             "bootstrap": stats.block_bootstrap(dates[1:], rets, tr),
@@ -150,8 +154,9 @@ def run_window(data, irx, end, not_before, repo, out_path, n_random=10000, holdo
            "started_et": dt.datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %I:%M:%S %p ET"),
            "window": [str(not_before), str(end)], "arms": {}}
     cash = Engine(data, config({"system": "S1"}, irx, end, not_before, entry_schedule={})).run()
-    res["cash_only"] = {"end_equity": cash.daily[-1]["equity"], "cagr": cagr([r["date"] for r in cash.daily],
-                                                                           [r["equity"] for r in cash.daily])}
+    cash_total = cash.daily[-1]["equity"] / cash.daily[0]["equity"] - 1.0
+    res["cash_only"] = {"end_equity": cash.daily[-1]["equity"], "total_return": cash_total,
+                        "cagr": cagr([r["date"] for r in cash.daily], [r["equity"] for r in cash.daily])}
     res["buy_and_hold_per_etf"] = per_etf_buy_and_hold(data, not_before, end)
     cals = {s: [d for d in data[s].dates if not_before <= d <= end] for s in data}
     cal = cash.calendar
@@ -173,11 +178,10 @@ def run_window(data, irx, end, not_before, repo, out_path, n_random=10000, holdo
         summ["random_entries_return_over_maxdd"] = {
             "n": len(rnd), "threshold_9875": stats.random_threshold(rnd),
             "share_at_or_above_arm": float(np.mean(np.array(rnd) >= summ["return_over_maxdd"]))}
-        dcp = summ["decomposition"]
-        excess = dcp["trading_pnl"] + dcp["dividends"] + dcp["margin_interest"] + dcp["borrow"]
         summ["section9"] = stats.section9_label(summ["return_over_maxdd"], rnd,
                                                 summ["buy_and_hold_scaled_to_gross"]["return_over_maxdd"],
-                                                excess, summ["portfolio_quarters"], holdout=holdout)
+                                                summ["net_return"], cash_total, summ["portfolio_quarters"],
+                                                holdout=holdout)
         res["arms"][name] = summ
     res["finished_et"] = dt.datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %I:%M:%S %p ET")
     with open(out_path, "w") as f:
