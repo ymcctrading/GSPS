@@ -93,7 +93,8 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
 
   const provider = getMarketDataProvider();
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
-  const start = new Date(Date.now() - TF_LOOKBACK_DAYS[timeframe] * 24 * 3600 * 1000);
+  const requestedAt = Date.now();
+  const start = new Date(requestedAt - TF_LOOKBACK_DAYS[timeframe] * 24 * 3600 * 1000);
   const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   try {
@@ -102,6 +103,7 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
       await provider.fetchBars(symbol, timeframe, start, end, assetClass, TF_MAX_BARS[timeframe]),
       timeframe,
       assetClass,
+      requestedAt,
     );
     if (!bars || bars.length === 0) {
       return NextResponse.json({ error: "No bar data available" }, { status: 404 });

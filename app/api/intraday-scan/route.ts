@@ -1179,6 +1179,8 @@ async function prefetchBars(
       .map(async ({ assetClass, symbols }) => {
         const marketClosed = assetClass === "us_equity" && equitySession(now) === "closed";
         const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
+        // Read before the requests go out (`closedShortBars`).
+        const requestedAt = Date.now();
         try {
           const [minute, baseline, daily] = await Promise.all([
             provider.fetchBarsBatch!(symbols, "1Min", daysAgo(marketClosed ? 6 : 2), end, assetClass),
@@ -1189,8 +1191,8 @@ async function prefetchBars(
           const receivedAt = new Date().toISOString();
           for (const symbol of symbols) {
             out.set(symbol, {
-              minute: minute.get(key(symbol)) ?? [],
-              baseline: baseline.get(key(symbol)) ?? [],
+              minute: closedShortBars(minute.get(key(symbol)) ?? [], "1Min", assetClass, requestedAt),
+              baseline: closedShortBars(baseline.get(key(symbol)) ?? [], "5Min", assetClass, requestedAt),
               daily: daily.get(key(symbol)) ?? [],
               receivedAt,
             });
@@ -1234,8 +1236,10 @@ async function buildInput(
   // How recent a request may reach is the feed policy's (`barsQueryEnd`): up to
   // now on a verified real-time feed and crypto; on a delayed feed, asking past
   // its window returns an empty tail rather than an error, which would look
-  // like a symbol that stopped trading. A still-forming bar is dropped by
-  // `usableInput` before anything decides on it.
+  // like a symbol that stopped trading. A bar still forming when it was asked
+  // for is dropped here (`closedShortBars`), before today's bars, the quote, the
+  // volume baseline or the recent bars are read from it: by the time the scan
+  // evaluates, it may have closed, and its partial values would read as final.
   const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   // A closed market can mean a weekend, or a holiday sitting right next to
@@ -1244,29 +1248,29 @@ async function buildInput(
   // `limit`, so widening this never costs the recent data the live path needs.
   const minuteLookbackDays = marketClosed ? 6 : 2;
 
+  const requestedAt = Date.now();
   try {
     const [minuteBars, baselineBars, dailyBars] = prefetched
       ? [prefetched.minute.slice(-2000), prefetched.baseline.slice(-5000), prefetched.daily.slice(-INTRADAY_DAILY_FETCH_LIMIT)]
       : await Promise.all([
-          provider.fetchBars(symbol, "1Min", daysAgo(minuteLookbackDays), end, assetClass, 2000),
-          provider.fetchBars(symbol, "5Min", daysAgo(BASELINE_DAYS), end, assetClass, 5000),
+          provider
+            .fetchBars(symbol, "1Min", daysAgo(minuteLookbackDays), end, assetClass, 2000)
+            .then((bars) => closedShortBars(bars, "1Min", assetClass, requestedAt)),
+          provider
+            .fetchBars(symbol, "5Min", daysAgo(BASELINE_DAYS), end, assetClass, 5000)
+            .then((bars) => closedShortBars(bars, "5Min", assetClass, requestedAt)),
           provider.fetchBars(symbol, "1Day", daysAgo(DAILY_HISTORY_DAYS), end, assetClass, INTRADAY_DAILY_FETCH_LIMIT),
         ]);
 
     const receivedAt = prefetched?.receivedAt ?? new Date().toISOString();
     const sessionBars = pickSessionBars(minuteBars, baselineBars, todayEt, marketClosed);
-    const lastTf = timeframeForMinutes(sessionBars.intervalMinutes);
-    // Closed bars only, judged at receipt: with no feed hold the newest bar is
-    // often still forming when it arrives, and a later evaluation clock would
-    // otherwise read its partial high, low, close and volume as closed. Today's
-    // bars, the quote and the volume baseline all end at the same closed bar.
-    const bars = lastTf ? closedShortBars(sessionBars.bars, lastTf, assetClass, Date.parse(receivedAt)) : sessionBars.bars;
-    if (bars.length === 0) return null;
+    if (sessionBars.bars.length === 0) return null;
 
-    const last = bars[bars.length - 1];
+    const last = sessionBars.bars[sessionBars.bars.length - 1];
     // The feed's policy for this instrument, resolved here on the server
     // (DATA-DELAY-001): the scan reads only what was usable when it ran.
     const feed = resolveFeedPolicy({ assetClass, isLive: provider.isLive, source: provider.name });
+    const lastTf = timeframeForMinutes(sessionBars.intervalMinutes);
     // The quote is the last bar's close, at the time the bar closed (its
     // stamp is its open).
     const lastClose = lastTf ? barCloseAt(last.t, lastTf, assetClass) : null;
@@ -1278,7 +1282,7 @@ async function buildInput(
     return {
       symbol,
       kind,
-      bars,
+      bars: sessionBars.bars,
       barIntervalMinutes: sessionBars.intervalMinutes,
       prevClose: priorDailyClose(dailyBars, sessionBars.sessionDate, crypto),
       quote: lastClose ? { price: last.c, at: lastClose.toISOString() } : null,

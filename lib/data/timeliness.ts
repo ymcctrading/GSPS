@@ -133,18 +133,22 @@ export const SHORT_BAR_MAX_MS = 15 * 60_000;
  * with no hold the feed also returns the bar still forming, and a decision is
  * made on closed bars only. Longer bars, and crypto (never held), reach every
  * surface as they did before. Bars oldest first; order kept.
+ *
+ * `requestedAt` is a clock read BEFORE the request was sent, and is required: a
+ * bar still forming when it was served can have closed by the time the response
+ * is handled, and its partial prices would then read as final.
  */
 export function closedShortBars<T extends Bar>(
   bars: readonly T[],
   timeframe: Timeframe,
   assetClass: AssetClass,
-  now: number = Date.now(),
+  requestedAt: number,
 ): T[] {
   const interval = TF_INTERVAL_MS[timeframe];
   if (assetClass === "crypto" || !(interval > 0) || interval > SHORT_BAR_MAX_MS) return [...bars];
   return bars.filter((b) => {
     const close = barCloseAt(b.t, timeframe, assetClass);
-    return close != null && close.getTime() <= now;
+    return close != null && close.getTime() <= requestedAt;
   });
 }
 

@@ -58,6 +58,13 @@ describe("closedShortBars", () => {
     expect(closedShortBars(minute, "1Min", "crypto", NOW)).toHaveLength(3);
   });
 
+  it("judges a bar by the clock before the request, not when the response is handled", () => {
+    // Asked at 12:24:58 PM ET, handled after the 12:24 bar closed at 12:25: still partial.
+    expect(closedShortBars(minute, "1Min", "us_equity", NOW).at(-1)?.t).toBe("2026-12-23T17:23:00Z");
+    const five = [bar("2026-12-23T17:15:00Z"), bar("2026-12-23T17:20:00Z")];
+    expect(closedShortBars(five, "5Min", "us_equity", NOW).map((b) => b.t)).toEqual(["2026-12-23T17:15:00Z"]);
+  });
+
   it("drops a bar with an unreadable time", () => {
     expect(closedShortBars([bar("not a time")], "1Min", "us_equity", NOW)).toHaveLength(0);
   });
