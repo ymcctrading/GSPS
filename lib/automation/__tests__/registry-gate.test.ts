@@ -3,6 +3,7 @@
  * account: plan automation (the Portfolio Manager goes through it) and the tier
  * practice accounts. Placement is stubbed: what matters is whether it is reached.
  */
+import { readdirSync, readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { TIER_ORDER } from "@/lib/tiers";
@@ -57,8 +58,9 @@ function fake(executionMode: "paper" | "live") {
       const data =
         table === "automation_profiles" ? profile : table === "profiles" ? { tier: "SYSTEM_MASTERY" } : null;
       const q: Record<string, unknown> = {};
+      const latest = () => (table === "automation_events" ? (events.at(-1) ?? null) : data);
       for (const k of ["select", "eq", "order", "limit", "gte"]) q[k] = () => q;
-      q.single = q.maybeSingle = async () => ({ data, error: null });
+      q.single = q.maybeSingle = async () => ({ data: latest(), error: null });
       q.then = (r: (v: unknown) => unknown) => r({ data: [], error: null });
       q.insert = (row: { kind: string; detail: { reason?: string } }) => {
         if (table === "automation_events") events.push(row);
@@ -102,10 +104,19 @@ describe("plan automation", () => {
 
   it("places nothing from a live activation made earlier, and logs why once", async () => {
     const { client, events } = fake("live");
-    expect(await authorizeAutomatedOrder(client, "u1", "p1")).toMatchObject({ authorized: false, reason: expect.stringMatching(/paper only/) });
+    // The manager only ever retries an activation made before this rule, so the first refusal is a retry.
+    const first = await authorizeAutomatedOrder(client, "u1", "p1", { retry: true });
+    expect(first).toMatchObject({ authorized: false, reason: expect.stringMatching(/paper only/) });
     await authorizeAutomatedOrder(client, "u1", "p1", { retry: true });
     expect(events.map((e) => e.kind)).toEqual(["order_blocked"]);
     expect(h.placed).not.toHaveBeenCalled();
+  });
+
+  it("refuses a live short too, with nothing written", async () => {
+    h.plan = plan("bearish");
+    const { client, profiles } = fake("live");
+    expect((await activateAutomationProfile(client, "u1", activation("live"))).ok).toBe(false);
+    expect(profiles).toHaveLength(0);
   });
 
   it("still holds a short for study", async () => {
@@ -128,5 +139,20 @@ describe("the tier practice accounts", () => {
     expect(run.placed.map((p) => p.symbol)).toEqual(["AAPL"]);
     expect(run.skipped).toEqual([{ symbol: "MSFT", reasons: ["Short sale is not available to automated trading."] }]);
     expect(h.placed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a new automated path", () => {
+  it("can't place without the registry: every automated caller asks it, or is a listed exception", () => {
+    // A person's own button, and the owner's private option trader (see the registry's header).
+    const exceptions = ["app/api/guided/execute/route.ts", "lib/trade/sim-option-trader.ts"];
+    const callers = ["lib", "app"]
+      .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f}`))
+      .filter((f) => /\.tsx?$/.test(f) && !f.includes("__tests__") && f !== "lib/trade/place-order.ts")
+      .map((f) => ({ f, src: readFileSync(f, "utf8") }))
+      .filter(({ src }) => src.includes("placeSimulatedOrder(") && /automated: true/.test(src));
+    expect(callers.length).toBeGreaterThanOrEqual(5);
+    const ungated = callers.filter(({ src }) => !src.includes("autoTradeRefusal(")).map(({ f }) => f);
+    expect(ungated.sort()).toEqual(exceptions);
   });
 });

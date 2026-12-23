@@ -35,6 +35,11 @@
  * its entry here is read again and updated. The structural plan also carries
  * `STRATEGY_VERSION`, the version of its rules as a whole.
  *
+ * The `tested` notes on the nine built-in techniques come from one read, each
+ * with its own entry, stop and first target, on 248 held-out stocks, daily bars
+ * 2018-07 to 2026-10 (GC1, 2026-11-10), against the same distances bought on
+ * random days.
+ *
  * Server-side. The refusals are readable by the member, so they stay neutral.
  */
 
@@ -124,7 +129,7 @@ export const STRATEGY_REGISTRY = {
     lessons: ["academy-4/structure/strat-fundamentals"],
     taughtFrom: "STANDARD",
     code: { file: "lib/strategies/saraStrat.ts", sha: "9d53909e479c" },
-    tested: "No run found.",
+    tested: "Yes, not passed: it did worse than random days.",
     ...NONE,
   },
   breakAndRetest: {
@@ -157,7 +162,7 @@ export const STRATEGY_REGISTRY = {
     lessons: [`${A6}/swing-charts-and-trend`, `${A6}/volume-and-the-trader`],
     taughtFrom: "INVESTOR_MODE",
     code: { file: "lib/strategies/elliottWave.ts", sha: "566ea8309ff1" },
-    tested: "No run found.",
+    tested: "Yes, not passed: random days did better.",
     ...NONE,
   },
   waveFive: {
@@ -205,19 +210,19 @@ export const STRATEGY_REGISTRY = {
   macdMomentum: {
     label: "MACD momentum",
     code: { file: "lib/strategies/macdMomentum.ts", sha: "d9221e30e279" },
-    tested: "A related intraday rule failed.",
+    tested: "Yes, not passed: random days did better.",
     ...UNTAUGHT,
   },
   rsiReversal: {
     label: "RSI reversal",
     code: { file: "lib/strategies/rsiReversal.ts", sha: "a2b64d12f7f1" },
-    tested: "Not this exact rule.",
+    tested: "Yes, and it passed: +0.123R over random days, before costs. Not taught, so not available.",
     ...UNTAUGHT,
   },
   maCrossover: {
     label: "Moving-average crossover",
     code: { file: "lib/strategies/maCrossover.ts", sha: "128ee7ea11f0" },
-    tested: "A related rule failed.",
+    tested: "Yes, not passed: random days did better.",
     ...UNTAUGHT,
   },
   vwap: {
@@ -229,25 +234,25 @@ export const STRATEGY_REGISTRY = {
   psarSupertrend: {
     label: "PSAR and Supertrend",
     code: { file: "lib/strategies/psarSupertrend.ts", sha: "bd5568b9e1f5" },
-    tested: "The same indicators with other exits: 81 looks, no pass.",
+    tested: "Yes, not passed: random days did better.",
     ...UNTAUGHT,
   },
   bollinger: {
     label: "Bollinger bands",
     code: { file: "lib/strategies/bollinger.ts", sha: "fccc850ac3ed" },
-    tested: "An intraday reversion rule failed.",
+    tested: "Yes, not passed: no clear gain over random days.",
     ...UNTAUGHT,
   },
   stochastic: {
     label: "Stochastic",
     code: { file: "lib/strategies/stochastic.ts", sha: "d537f959719b" },
-    tested: "Only as a filter, and it failed.",
+    tested: "Yes, not passed: no clear gain over random days.",
     ...UNTAUGHT,
   },
   donchian: {
     label: "Donchian breakout",
     code: { file: "lib/strategies/donchian.ts", sha: "535e73c3a026" },
-    tested: "A related intraday rule failed.",
+    tested: "Yes, not passed: random days did better.",
     ...UNTAUGHT,
   },
   customScript: {

@@ -125,9 +125,9 @@ export async function activateAutomationProfile(
     return { ok: false, error: eligibility.blockReasons.join(" ") };
   }
 
-  // Only a strategy on the registry, on paper, is ever automated. A short is
+  // Only a strategy on the registry, on paper, is ever automated. A paper short is
   // left to its own study hold below, which logs it on the activation.
-  if (!isStudyOnlyShort(plan.direction)) {
+  if (args.executionMode !== "paper" || !isStudyOnlyShort(plan.direction)) {
     const refusal = await planRefusal(supabase, userId, plan, args.executionMode);
     if (refusal) return { ok: false, error: refusal };
   }
@@ -305,7 +305,10 @@ export async function authorizeAutomatedOrder(
   // strategy was taken off the list, or made live, places nothing.
   const refusal = await planRefusal(supabase, userId, plan, profile.execution_mode);
   if (refusal) {
-    if (options.retry !== true) await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: refusal });
+    // Logged once, on whichever pass first meets it.
+    if (options.retry !== true || (await lastReason(supabase, profileId, "order_blocked")) !== refusal) {
+      await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: refusal });
+    }
     return { authorized: false, reason: refusal };
   }
 
@@ -319,7 +322,7 @@ export async function authorizeAutomatedOrder(
   const succeeded = result.status >= 200 && result.status < 300;
   if (!succeeded) {
     const reason = typeof result.body.error === "string" ? result.body.error : `Order rejected (HTTP ${result.status}).`;
-    if (quiet && (await lastRejectionReason(supabase, profileId)) === reason) return { authorized: false, reason };
+    if (quiet && (await lastReason(supabase, profileId, "broker_order_rejected")) === reason) return { authorized: false, reason };
     if (quiet) await recordAutomationEvent(supabase, userId, profileId, "order_authorized", { symbol: plan.instrument });
     await recordAutomationEvent(supabase, userId, profileId, "broker_order_rejected", { reason, status: result.status });
     return { authorized: false, reason };
@@ -337,13 +340,13 @@ async function planRefusal(supabase: SupabaseClient, userId: string, plan: Trade
   return autoTradeRefusal({ strategy: planStrategy(plan.direction), tier: await getUserTier(supabase, userId), mode });
 }
 
-/** The reason on this profile's latest refused placement, or null. */
-async function lastRejectionReason(supabase: SupabaseClient, profileId: string): Promise<string | null> {
+/** The reason on this profile's latest event of a kind, or null. */
+async function lastReason(supabase: SupabaseClient, profileId: string, kind: "broker_order_rejected" | "order_blocked"): Promise<string | null> {
   const { data } = await supabase
     .from("automation_events")
     .select("detail")
     .eq("profile_id", profileId)
-    .eq("kind", "broker_order_rejected")
+    .eq("kind", kind)
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();

@@ -52,8 +52,8 @@ export function GspsPlanAutomation({
       <CardHeader>
         <CardTitle>GSPS Automation</CardTitle>
         <CardDescription>
-          Activate paper or live automation against one specific, already entry-confirmed GSPS
-          candidate plan. Every plan below is{" "}
+          Activate paper automation against one specific, already entry-confirmed GSPS candidate
+          plan. Every plan below is{" "}
           <span className="font-medium">system-generated — not an execution instruction</span>{" "}
           until you deliberately activate it.
         </CardDescription>
