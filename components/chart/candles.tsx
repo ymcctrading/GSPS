@@ -21,6 +21,7 @@ import { ChartTradeWidget } from "@/components/trade/chart-trade-widget";
 import { CandleReadoutPanel } from "@/components/chart/candle-readout";
 import { buildReadout, indexAtTime, type ReadoutBar } from "@/lib/chart/readout";
 import { movedPastThreshold, resolveDrawGesture } from "@/lib/chart/drawGesture";
+import { etCrosshair, etTickMark } from "@/lib/chart/etTime";
 import type { Bar, Timeframe } from "@/lib/types";
 import {
   DEFAULT_VISIBLE_BARS,
@@ -431,6 +432,9 @@ export function CandleChart({
   const crypto = isCryptoSym(symbol);
   const assetClass = crypto ? "crypto" : "us_equity";
   const intraday = INTRADAY_TFS.includes(timeframe);
+  // Read by the crosshair's time label, which is set once when the chart is made.
+  const intradayRef = useRef(intraday);
+  useEffect(() => void (intradayRef.current = intraday), [intraday]);
   // All timeframes poll live — the last bar's close updates independently of
   // the chart's display period.
   const live = status === "ready";
@@ -456,7 +460,16 @@ export function CandleChart({
         horzLines: { color: "rgba(148,163,184,0.12)" },
       },
       rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderVisible: false,
+        timeVisible: true,
+        secondsVisible: false,
+        // New York time, 12-hour clock, never the library's UTC default.
+        tickMarkFormatter: (time: Time, tickMarkType: number) => etTickMark(time, tickMarkType),
+      },
+      localization: {
+        timeFormatter: (time: Time) => etCrosshair(time, intradayRef.current),
+      },
       crosshair: { mode: 0 },
     });
 

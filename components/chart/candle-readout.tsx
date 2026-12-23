@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import type { CandleReadout } from "@/lib/chart/readout";
 import { formatPrice, formatVolume, priceDigits } from "@/lib/chart/readout";
 import { cn } from "@/lib/utils";
+import { etClock, etDate } from "@/lib/chart/etTime";
 
 /**
  * The per-candle stat panel that reports whichever bar the crosshair is on,
@@ -210,14 +211,9 @@ function VolumeMeter({ relVolume, tint }: { relVolume: number | null; tint: stri
  * a daily one does not, and a monthly one does not need its day.
  */
 function formatStamp(timeSec: number, timeframeLabel: string): string {
-  const d = new Date(timeSec * 1000);
   const intraday = /m|H/.test(timeframeLabel) && timeframeLabel !== "M";
-  const date = d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: intraday ? undefined : "numeric",
-  });
+  // New York time, 12-hour clock, whatever the viewer's device zone is.
+  const date = etDate(timeSec, !intraday);
   if (!intraday) return `${date} · ${timeframeLabel}`;
-  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-  return `${date} ${time} · ${timeframeLabel}`;
+  return `${date} ${etClock(timeSec)} · ${timeframeLabel}`;
 }
