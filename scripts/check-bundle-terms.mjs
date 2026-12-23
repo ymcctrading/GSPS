@@ -24,7 +24,8 @@ const TERMS = [
   /bucholtz/i,
   /\b(planetary|heliocentric|geocentric|astrolog[a-z]*|ephemeris)\b/i,
   /Master Course|Tunnel Thru|Stock Selector|Observation of Cycles/i,
-  /Level Up Trading Academy|Shanelle Da.?Monae|DeAndrea Renee/i,
+  /level[ _-]?up[ _-]?trading[ _-]?academy|beginning[ _-]?basics[ _-]?(&|&amp;|and)[ _-]?nuggets/i,
+  /shanelle[ _-]?da.?monae|deandrea[ _-]?renee/i,
   // Named rules in any identifier spelling (words, camelCase, snake_case,
   // hyphens): "squareOf52" and "overnight_turn" shipped until 2026-11-09.
   // Kept in step with lib/security/confidentialNames.ts.
