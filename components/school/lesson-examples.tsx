@@ -20,6 +20,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { SchoolPicksPicker, useSchoolPicks } from "@/components/school/school-picks";
 import type { Bar } from "@/lib/types";
+import { etCrosshair, etTickMark } from "@/lib/chart/etTime";
 
 interface ShownExample {
   kind: string;
@@ -62,7 +63,9 @@ function ExampleChart({ example }: { example: ShownExample }) {
       },
       grid: { vertLines: { color: "rgba(148,163,184,0.12)" }, horzLines: { color: "rgba(148,163,184,0.12)" } },
       rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false },
+      // New York dates, as on every chart (lib/chart/etTime.ts).
+      timeScale: { borderVisible: false, tickMarkFormatter: (time: Time, tickMarkType: number) => etTickMark(time, tickMarkType) },
+      localization: { timeFormatter: (time: Time) => etCrosshair(time, false) },
       handleScroll: false,
       handleScale: false,
     });
