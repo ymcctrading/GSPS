@@ -6,6 +6,7 @@ import {
   saveStandingOrder,
   standingExpiry,
   standingSetMessage,
+  standingUntil,
   type StandingOrderRow,
 } from "@/lib/trade/standing-orders";
 import type { OrderInput, PlacedOrder } from "@/lib/trade/place-order";
@@ -39,6 +40,7 @@ function fakeDb(seed: Record<string, Row[]> = {}) {
         update(patch: Row) { op = { kind: "update", patch }; return q; },
         eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return q; },
         in(c: string, v: unknown[]) { filters.push((r) => v.includes(r[c])); return q; },
+        is(c: string, v: unknown) { filters.push((r) => (r[c] ?? null) === v); return q; },
         lt(c: string, v: string) { filters.push((r) => String(r[c]) < v); return q; },
         order() { return q; },
         maybeSingle() { const d = run(); return Promise.resolve({ data: d[0] ?? null, error: null }); },
@@ -97,7 +99,11 @@ describe("standingExpiry", () => {
 
 describe("standingSetMessage", () => {
   it("says it is held, sent at the market with its stop and take profit, and alerted", () => {
-    const m = standingSetMessage({ symbol: "TEM", side: "buy", qty: 6, entry_price: 70.5 });
+    const m = standingSetMessage(
+      { symbol: "TEM", side: "buy", qty: 6, entry_price: 70.5, expires_at: "2026-12-23T21:00:00.000Z" },
+      new Date("2026-12-23T14:01:00Z"),
+    );
+    expect(m).toContain("4:00 PM ET today");
     expect(m).toContain("Buy 6 TEM near 70.50");
     expect(m).toContain("at the market");
     expect(m).toContain("alert");
@@ -105,7 +111,20 @@ describe("standingSetMessage", () => {
   });
 });
 
+describe("standingUntil", () => {
+  it("names the day when the close isn't today's", () => {
+    expect(standingUntil("2026-12-28T21:00:00.000Z", new Date("2026-12-24T19:00:00Z"))).toBe("4:00 PM ET Mon, Dec 28");
+  });
+});
+
 describe("saveStandingOrder", () => {
+  it("never holds a live order", async () => {
+    const db = fakeDb();
+    const r = await saveStandingOrder(db as unknown as SupabaseClient, "u1", { ...input, mode: "live" } as OrderInput);
+    expect("error" in r).toBe(true);
+    expect(db.tables.standing_orders ?? []).toHaveLength(0);
+  });
+
   it("saves one waiting row with the order as sent, and returns it again on a second tap", async () => {
     const db = fakeDb();
     const first = await saveStandingOrder(db as unknown as SupabaseClient, "u1", input, { now: new Date("2026-12-23T14:01:00Z") });
@@ -151,7 +170,7 @@ describe("runStandingOrderSweep", () => {
     const notify = vi.fn(async () => undefined);
     const counts = await runStandingOrderSweep(db as unknown as SupabaseClient, { place, notify, now: at });
     expect(counts.placed).toBe(1);
-    expect(place).toHaveBeenCalledWith(expect.anything(), "u1", input, { automated: false });
+    expect(place).toHaveBeenCalledWith(expect.anything(), "u1", expect.objectContaining({ qty: 6, side: "buy", mode: "paper", limitPrice: 70.5 }), { automated: false });
     expect(db.tables.standing_orders[0]).toMatchObject({ status: "placed", order_id: "o1" });
     expect(notify).toHaveBeenCalledWith("u1", expect.objectContaining({ verdict: "Your trade", title: "TEM: your order went in" }));
     // A second pass sends nothing.
@@ -235,7 +254,83 @@ describe("runStandingOrderSweep", () => {
     });
     const place = vi.fn(async () => ({ status: 201, body: {}, orderId: "o9" }) as PlacedOrder);
     await runStandingOrderSweep(db as unknown as SupabaseClient, { place, notify: vi.fn(async () => undefined), now: at });
-    expect(place).toHaveBeenCalledWith(expect.anything(), "u1", input, { automated: true });
+    expect(place).toHaveBeenCalledWith(expect.anything(), "u1", expect.objectContaining({ qty: 6, mode: "paper" }), { automated: true });
     expect(db.tables.guided_recommendations[0].order_id).toBe("o9");
+  });
+});
+
+describe("runStandingOrderSweep: guards from review", () => {
+  it("sends nothing outside the regular session, so a confirmed entry never rests as a limit", async () => {
+    const db = fakeDb({ standing_orders: [seedRow()] });
+    const place = vi.fn();
+    const counts = await runStandingOrderSweep(db as unknown as SupabaseClient, {
+      place,
+      notify: vi.fn(),
+      now: () => new Date("2026-12-23T14:16:00Z"), // 9:16 AM ET, premarket
+    });
+    expect(place).not.toHaveBeenCalled();
+    expect(counts.skipped).toBe(1);
+    expect(db.tables.standing_orders[0].status).toBe("waiting");
+  });
+
+  it("re-reads the order through the schema, refuses a live or malformed row, and sends it paper", async () => {
+    const db = fakeDb({
+      standing_orders: [
+        seedRow({ id: "a", order_input: { ...input, mode: "live" } as OrderInput }),
+        seedRow({ id: "b", order_input: { symbol: "TEM" } as unknown as OrderInput }),
+      ],
+    });
+    const place = vi.fn();
+    const notify = vi.fn(async () => undefined);
+    await runStandingOrderSweep(db as unknown as SupabaseClient, { place, notify, now: at });
+    expect(place).not.toHaveBeenCalled();
+    expect(db.tables.standing_orders.map((r) => r.status)).toEqual(["refused", "refused"]);
+  });
+
+  it("drops the extended-hours flag so the confirmed entry goes at the market", async () => {
+    const db = fakeDb({ standing_orders: [seedRow({ order_input: { ...input, extendedHours: true } as OrderInput })] });
+    const place = vi.fn(async () => ({ status: 201, body: {}, orderId: "o1" }) as PlacedOrder);
+    await runStandingOrderSweep(db as unknown as SupabaseClient, { place, notify: vi.fn(async () => undefined), now: at });
+    const sent = (place.mock.calls[0] as unknown[])[2] as Record<string, unknown>;
+    expect(sent.extendedHours).toBeUndefined();
+    expect(sent.mode).toBe("paper");
+  });
+
+  it("never stands past the close of the session it was set in, whatever the row says", async () => {
+    const db = fakeDb({ standing_orders: [seedRow({ expires_at: "2027-06-01T20:00:00.000Z", created_at: "2026-12-22T15:00:00.000Z" })] });
+    const place = vi.fn();
+    const counts = await runStandingOrderSweep(db as unknown as SupabaseClient, { place, notify: vi.fn(async () => undefined), now: at });
+    expect(counts.expired).toBe(1);
+    expect(place).not.toHaveBeenCalled();
+  });
+
+  it("an awaiting refusal with no stage (the re-entry hold) ends as refused", async () => {
+    const db = fakeDb({ standing_orders: [seedRow()] });
+    await runStandingOrderSweep(db as unknown as SupabaseClient, {
+      place: async () => ({ status: 409, body: { code: "awaiting_confirmation", error: "The reversal waits." } }),
+      notify: vi.fn(async () => undefined),
+      now: at,
+    });
+    expect(db.tables.standing_orders[0].status).toBe("refused");
+  });
+
+  it("releases a Guided Mode recommendation when its standing order ends without an order", async () => {
+    const db = fakeDb({
+      standing_orders: [seedRow({ automated: true, guided_recommendation_id: "r1" })],
+      guided_recommendations: [{ id: "r1", user_id: "u1", status: "executed", order_id: null }],
+    });
+    await runStandingOrderSweep(db as unknown as SupabaseClient, {
+      place: async () => waiting({ stage: "dead" }),
+      notify: vi.fn(async () => undefined),
+      now: at,
+    });
+    expect(db.tables.guided_recommendations[0].status).toBe("expired");
+  });
+
+  it("stops claiming rows once the pass is over its time budget", async () => {
+    const db = fakeDb({ standing_orders: [seedRow({ id: "a" }), seedRow({ id: "b", symbol: "XYZ" })] });
+    const place = vi.fn(async () => waiting());
+    await runStandingOrderSweep(db as unknown as SupabaseClient, { place, notify: vi.fn(), now: at, budgetMs: -1 });
+    expect(place).not.toHaveBeenCalled();
   });
 });

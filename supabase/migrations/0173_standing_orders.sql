@@ -47,8 +47,9 @@ alter table public.standing_orders enable row level security;
 create policy "own standing orders read" on public.standing_orders
   for select using (auth.uid () = user_id);
 
-create policy "own standing orders insert" on public.standing_orders
-  for insert with check (auth.uid () = user_id and status = 'waiting');
+-- No insert policy: rows are written by the service role, only after
+-- placement refused the order for confirmation (app/api/orders,
+-- app/api/guided/execute), so a member can't write an order the sweep sends.
 
 -- A member may only cancel a waiting row; every other move is the sweep's
 -- (service role).
@@ -57,6 +58,6 @@ create policy "own standing orders cancel" on public.standing_orders
   with check (auth.uid () = user_id and status = 'cancelled');
 
 -- After each closed 15-minute bar in the UTC hours 13-21 on weekdays, which
--- hold the regular session in EDT and EST. The route returns at once when
--- nothing is standing.
+-- hold the regular session in EDT and EST. The sweep sends nothing outside
+-- the regular session (it only ends rows past their close then).
 select cron.schedule('gsps-standing-orders', '1,16,31,46 13-21 * * 1-5', $$select gsps_ops.call_endpoint('/api/standing-orders/sweep')$$);

@@ -5,7 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import {
   assetClassOf,
   evaluateRestingOrders,
@@ -18,7 +18,7 @@ import { OrderSchema, placeSimulatedOrder } from "@/lib/trade/place-order";
 import { agedOffOrderIds } from "@/lib/portfolio/prune";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { syncLiveAccount } from "@/lib/trade/live-sync";
-import { isAwaitingConfirmation, saveStandingOrder, standingSetMessage } from "@/lib/trade/standing-orders";
+import { canStand, isAwaitingConfirmation, saveStandingOrder, standingSetMessage } from "@/lib/trade/standing-orders";
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient();
@@ -40,9 +40,10 @@ export async function POST(req: NextRequest) {
   const placed = await placeSimulatedOrder(supabase, user.id, parsed.data);
   // An entry that hasn't confirmed yet is held as a standing order and sent
   // once a bar confirms it (owner, 2026-12-23; lib/trade/standing-orders.ts),
-  // instead of leaving the person with nothing placed.
-  if (isAwaitingConfirmation(placed)) {
-    const saved = await saveStandingOrder(supabase, user.id, parsed.data, {
+  // instead of leaving the person with nothing placed. Paper only; written
+  // with the service role, only after this refusal (members can't insert rows).
+  if (isAwaitingConfirmation(placed) && canStand(parsed.data)) {
+    const saved = await saveStandingOrder(createServiceClient(), user.id, parsed.data, {
       note: typeof placed.body.error === "string" ? placed.body.error : undefined,
     });
     if ("row" in saved) {

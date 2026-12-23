@@ -40,7 +40,7 @@ import { LIVE_BROKERAGE_BLOCK, resolveGuidedCaps } from "@/lib/guided/config";
 import { getGuidedPolicy } from "@/lib/guided/policy";
 import { hasLiveBrokerage, readGuidedAccount, resolveShortable } from "@/lib/guided/service";
 import { guidedOrder } from "@/lib/guided/order";
-import { isAwaitingConfirmation, saveStandingOrder, standingSetMessage } from "@/lib/trade/standing-orders";
+import { canStand, isAwaitingConfirmation, saveStandingOrder, standingSetMessage } from "@/lib/trade/standing-orders";
 
 // Unset falls back to Vercel Hobby's 10s default (see app/api/scan/route.ts's
 // comment) -- shorter than a single scanTicker call plus a broker round trip
@@ -233,12 +233,29 @@ export async function POST(req: NextRequest) {
   // it (owner, 2026-12-23; lib/trade/standing-orders.ts). The recommendation
   // stays claimed, so it can't be placed twice; the order id is attached when
   // the standing order goes in.
-  if (isAwaitingConfirmation(placed)) {
-    const saved = await saveStandingOrder(supabase, user.id, orderInput, {
+  if (isAwaitingConfirmation(placed) && canStand(orderInput)) {
+    const saved = await saveStandingOrder(createServiceClient(), user.id, orderInput, {
       automated: true,
       guidedRecommendationId: rec.id,
       note: typeof placed.body.error === "string" ? placed.body.error : undefined,
     });
+    if ("row" in saved && saved.existing) {
+      // One standing order per stock and side: this recommendation goes back
+      // to open rather than being tied to another one's order.
+      await supabase
+        .from("guided_recommendations")
+        .update({ status: "shown", resolved_at: null })
+        .eq("id", rec.id)
+        .eq("user_id", user.id)
+        .eq("status", "executed");
+      return NextResponse.json(
+        {
+          error: `You already have a standing order for ${saved.row.symbol} waiting; it goes in once the entry confirms. See Portfolio.`,
+          code: "awaiting_confirmation",
+        },
+        { status: 409 },
+      );
+    }
     if ("row" in saved) {
       await supabase
         .from("guided_recommendations")
@@ -247,7 +264,7 @@ export async function POST(req: NextRequest) {
         .eq("user_id", user.id);
       return NextResponse.json(
         {
-          standing: { id: saved.row.id, existing: saved.existing, expiresAt: saved.row.expires_at },
+          standing: { id: saved.row.id, existing: false, expiresAt: saved.row.expires_at },
           message: standingSetMessage(saved.row),
           next: "/portfolio#standing-orders",
         },

@@ -23,23 +23,27 @@
  * pp.20, 46-47). So the fill is near the advertised entry, not fixed on it.
  *
  * How long it stands: through the session it was set for, until the close
- * (`nextClose`). The ticket's and Guided Mode's orders carry no plan, so their
- * confirmation reads that session's bars only (`closedSessionBars`); holding
- * the order past it would act on levels the next scan may have moved. A close
- * through the stop calls it off sooner (stage `dead`).
+ * (`standingExpiry`). Holding it past that would act on levels the next scan
+ * may have moved. A close through the stop calls it off sooner (stage
+ * `dead`). It is sent only while the regular session is open, so a confirmed
+ * entry always goes at the market and never rests as a limit outside it.
+ *
+ * Paper only: a scheduled job never sends a live order with no person
+ * present (live trading is authorised by people, AGENTS.md).
  *
  * Three-question basis:
- * 1. Gann: the reaction buy and rule 9 above; the order waits on the cause.
+ * 1. Method: the reaction entry and the market-order rule above (ref:
+ *    SRC-004, SRC-007); the order waits on its cause.
  * 2. Cycles: no periodicity claim, so the checklist does not apply.
- * 3. Hermetic: Cause and Effect. The order is the effect, the confirmation
- *    its cause. Creation: the person's intent ⊗ the market's confirmation
- *    makes an order that neither gives alone (the tap alone was refused; the
- *    confirmation alone placed nothing for them).
+ * 3. Design principle: cause and effect. The order is the effect, the
+ *    confirmation its cause. Creation: the person's intent and the market's
+ *    confirmation make an order that neither gives alone.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { OrderInput, PlacedOrder } from "@/lib/trade/place-order";
+import { OrderSchema, type OrderInput, type PlacedOrder } from "@/lib/trade/place-order";
 import { etCloseInstantOn, etDateKey, nextClose } from "@/lib/market/session";
+import { regularSessionOpen } from "@/lib/trade/extended-hours";
 import type { KeyNotice } from "@/lib/notifications/keyNotice";
 
 export const STANDING_TABLE = "standing_orders";
@@ -100,14 +104,31 @@ function fmt(n: number | null | undefined): string {
   return n == null || !Number.isFinite(n) ? "—" : n.toFixed(2);
 }
 
+/** "4:00 PM ET today" or "1:00 PM ET Thu, Dec 24": when a standing order stops standing. */
+export function standingUntil(expiresAt: string, now: Date = new Date()): string {
+  const at = new Date(expiresAt);
+  const time = at.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  if (etDateKey(at) === etDateKey(now)) return `${time} ET today`;
+  const day = at.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" });
+  return `${time} ET ${day}`;
+}
+
 /** The line the ticket and Guided Mode show once the order is set. */
-export function standingSetMessage(row: Pick<StandingOrderRow, "symbol" | "side" | "qty" | "entry_price">): string {
+export function standingSetMessage(
+  row: Pick<StandingOrderRow, "symbol" | "side" | "qty" | "entry_price" | "expires_at">,
+  now: Date = new Date(),
+): string {
   const verb = row.side === "sell" ? "Sell" : "Buy";
   return (
     `Order set: ${verb} ${row.qty} ${row.symbol} near ${fmt(row.entry_price)}. ` +
     "The entry hasn't confirmed yet, so GSPS holds the order and sends it at the market, with its stop and take profit, " +
-    "as soon as a bar confirms it. You'll get an alert when it goes in. It stands until today's close; cancel it any time in Portfolio."
+    `as soon as a bar confirms it during market hours. You'll get an alert when it goes in. It stands until the close (${standingUntil(row.expires_at, now)}); cancel it any time in Portfolio.`
   );
+}
+
+/** Whether this order may become a standing order: paper only. */
+export function canStand(input: Pick<OrderInput, "mode">): boolean {
+  return input.mode !== "live";
 }
 
 /** Saves a refused-for-confirmation order as a standing order, or returns the one already waiting on that symbol and side. */
@@ -117,6 +138,7 @@ export async function saveStandingOrder(
   input: OrderInput,
   opts: { automated?: boolean; guidedRecommendationId?: string; note?: string; now?: Date } = {},
 ): Promise<{ row: StandingOrderRow; existing: boolean } | { error: string }> {
+  if (!canStand(input)) return { error: "live orders are not held" };
   const symbol = input.symbol.toUpperCase();
   const { data: open, error: readErr } = await supabase
     .from(STANDING_TABLE)
@@ -159,6 +181,27 @@ export interface SweepDeps {
   place: (supabase: SupabaseClient, userId: string, input: OrderInput, options: { automated?: boolean }) => Promise<PlacedOrder>;
   notify: (profileId: string, notice: KeyNotice) => Promise<unknown>;
   now?: () => Date;
+  /** Whether the regular session is open for this symbol now (defaults to `regularSessionOpen`). */
+  sessionOpen?: (symbol: string, now: Date) => boolean;
+  /** Stop claiming new rows after this many ms of the pass (the route's 60 s limit). */
+  budgetMs?: number;
+}
+
+/** Default time budget for one pass: leaves headroom under the route's 60 s. */
+export const SWEEP_BUDGET_MS = 45_000;
+
+/**
+ * The order a row sends: re-read through the order schema (a row is never
+ * sent unvalidated), paper only, and without the extended-hours flag, since it
+ * is sent only in the regular session, where the confirmed entry goes at the
+ * market. Null when it doesn't parse or isn't paper.
+ */
+export function sendableInput(row: Pick<StandingOrderRow, "order_input">): OrderInput | null {
+  const parsed = OrderSchema.safeParse(row.order_input);
+  if (!parsed.success || !canStand(parsed.data)) return null;
+  const { extendedHours: _extended, ...rest } = parsed.data as OrderInput & { extendedHours?: boolean };
+  void _extended;
+  return rest as OrderInput;
 }
 
 /** The notice for one ending, in plain trading words (no source is named on any surface). */
@@ -200,14 +243,32 @@ async function finish(
   status: StandingStatus,
   fields: { note?: string | null; order_id?: string | null } = {},
   fromStatus: StandingStatus = "placing",
+  attempts = 1,
 ): Promise<boolean> {
-  const { data } = await supabase
-    .from(STANDING_TABLE)
-    .update({ status, ...fields, updated_at: new Date().toISOString() })
-    .eq("id", row.id)
-    .eq("status", fromStatus)
-    .select("id");
-  return Array.isArray(data) && data.length > 0;
+  for (let i = 0; i < attempts; i++) {
+    const { data, error } = await supabase
+      .from(STANDING_TABLE)
+      .update({ status, ...fields, updated_at: new Date().toISOString() })
+      .eq("id", row.id)
+      .eq("status", fromStatus)
+      .select("id");
+    if (Array.isArray(data) && data.length > 0) return true;
+    if (!error) return false;
+    console.error(`[standing-orders] ${row.id} -> ${status} not written: ${error.message}`);
+  }
+  return false;
+}
+
+/** A Guided Mode recommendation whose standing order ended without an order is resolved as expired. */
+async function releaseGuided(supabase: SupabaseClient, row: StandingOrderRow, note: string): Promise<void> {
+  if (!row.guided_recommendation_id) return;
+  await supabase
+    .from("guided_recommendations")
+    .update({ status: "expired", resolution_note: note })
+    .eq("id", row.guided_recommendation_id)
+    .eq("user_id", row.user_id)
+    .eq("status", "executed")
+    .is("order_id", null);
 }
 
 /**
@@ -231,18 +292,42 @@ export async function runStandingOrderSweep(
     const note = "The send was interrupted, so it wasn't retried. Check your orders before placing it again.";
     if (await finish(supabase, row, "refused", { note })) {
       counts.refused++;
+      await releaseGuided(supabase, row, note);
       await deps.notify(row.user_id, standingNotice(row, "refused", note));
     }
   }
 
   const { data, error } = await supabase.from(STANDING_TABLE).select("*").eq("status", "waiting").order("created_at", { ascending: true });
   if (error) throw new Error(error.message);
+  const sessionOpen = deps.sessionOpen ?? ((symbol: string, at: Date) => regularSessionOpen(symbol, at));
+  const budget = deps.budgetMs ?? SWEEP_BUDGET_MS;
+  const started = Date.now();
   for (const row of (data ?? []) as StandingOrderRow[]) {
-    if (Date.parse(row.expires_at) <= now.getTime()) {
+    // Never later than the close of the session it was set in, whatever the
+    // row says.
+    const expiry = Math.min(Date.parse(row.expires_at), standingExpiry(new Date(row.created_at)).getTime());
+    if (!(expiry > now.getTime())) {
       if (await finish(supabase, row, "expired", {}, "waiting")) {
         counts.expired++;
+        await releaseGuided(supabase, row, "Standing order ended at the close without the entry confirming.");
         await deps.notify(row.user_id, standingNotice(row, "expired"));
       } else counts.skipped++;
+      continue;
+    }
+    // Sent only in the regular session, where the confirmed entry goes at the
+    // market; outside it placement would rest a limit instead.
+    if (!sessionOpen(row.symbol, now) || Date.now() - started > budget) {
+      counts.skipped++;
+      continue;
+    }
+    const input = sendableInput(row);
+    if (!input) {
+      const note = "This order couldn't be read back as a paper order, so it wasn't sent.";
+      if (await finish(supabase, row, "refused", { note }, "waiting")) {
+        counts.refused++;
+        await releaseGuided(supabase, row, note);
+        await deps.notify(row.user_id, standingNotice(row, "refused", note));
+      }
       continue;
     }
     // Claim it: only one pass sends it.
@@ -259,7 +344,7 @@ export async function runStandingOrderSweep(
 
     let placed: PlacedOrder;
     try {
-      placed = await deps.place(supabase, row.user_id, row.order_input, { automated: row.automated });
+      placed = await deps.place(supabase, row.user_id, input, { automated: row.automated });
     } catch (err) {
       // Thrown before an answer: treated like an unreadable feed, tried again next bar.
       console.error(`[standing-orders] ${row.id} threw:`, err);
@@ -270,7 +355,9 @@ export async function runStandingOrderSweep(
     const body = placed.body as { code?: string; stage?: string; error?: string; warning?: string };
 
     if (placed.status < 400) {
-      await finish(supabase, row, "placed", { order_id: placed.orderId ?? null, note: null });
+      // Retried: a lost write would leave the row to the stale pass, which
+      // would report a filled order as interrupted.
+      await finish(supabase, row, "placed", { order_id: placed.orderId ?? null, note: null }, "placing", 3);
       if (row.guided_recommendation_id && placed.orderId) {
         await supabase
           .from("guided_recommendations")
@@ -286,11 +373,13 @@ export async function runStandingOrderSweep(
     } else if (body.code === "awaiting_confirmation" && body.stage === "dead") {
       await finish(supabase, row, "called_off", { note: body.error ?? null });
       counts.called_off++;
+      await releaseGuided(supabase, row, "Standing order called off: price closed through the stop.");
       await deps.notify(row.user_id, standingNotice(row, "called_off"));
     } else {
       const reason = typeof body.error === "string" ? body.error : `refused (${placed.status}).`;
       await finish(supabase, row, "refused", { note: reason });
       counts.refused++;
+      await releaseGuided(supabase, row, `Standing order refused: ${reason}`);
       await deps.notify(row.user_id, standingNotice(row, "refused", reason));
     }
   }

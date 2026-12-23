@@ -4,6 +4,7 @@ const { placeSimulatedOrder, saveStandingOrder } = vi.hoisted(() => ({ placeSimu
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: "u1" } } }) } }),
+  createServiceClient: () => ({ service: true }),
 }));
 vi.mock("@/lib/trade/place-order", async () => {
   const { z } = await import("zod");
@@ -46,6 +47,16 @@ describe("POST /api/orders: an entry waiting to confirm", () => {
     expect(body.standing.id).toBe("s1");
     expect(body.message).toContain("GSPS holds the order");
     expect(body.message).toContain("alert");
+    // Written with the service role, never the member's client.
+    expect(saveStandingOrder.mock.calls[0][0]).toEqual({ service: true });
+  });
+
+  it("never holds a live order: the refusal passes through", async () => {
+    placeSimulatedOrder.mockResolvedValue({ status: 409, body: { code: "awaiting_confirmation", stage: "broken", error: "wait" } });
+    const live = { json: async () => ({ symbol: "TEM", side: "buy", qty: 6, mode: "live" }) } as unknown as Parameters<typeof POST>[0];
+    const res = await POST(live);
+    expect(res.status).toBe(409);
+    expect(saveStandingOrder).not.toHaveBeenCalled();
   });
 
   it("passes every other refusal through unchanged, including a close through the stop", async () => {

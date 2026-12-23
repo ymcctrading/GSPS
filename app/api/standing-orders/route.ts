@@ -43,10 +43,21 @@ export async function DELETE(req: NextRequest) {
     .eq("id", id)
     .eq("user_id", user.id)
     .eq("status", "waiting")
-    .select("id");
+    .select("id, guided_recommendation_id");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!data || data.length === 0) {
     return NextResponse.json({ error: "That order is no longer waiting: it may be going in right now. Check your orders." }, { status: 409 });
+  }
+  // A Guided Mode recommendation behind it ends with it.
+  const recId = (data[0] as { guided_recommendation_id?: string | null }).guided_recommendation_id;
+  if (recId) {
+    await supabase
+      .from("guided_recommendations")
+      .update({ status: "dismissed", resolution_note: "Standing order cancelled by the member." })
+      .eq("id", recId)
+      .eq("user_id", user.id)
+      .eq("status", "executed")
+      .is("order_id", null);
   }
   return NextResponse.json({ cancelled: id });
 }
