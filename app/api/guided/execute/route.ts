@@ -20,8 +20,10 @@
  * closed bars: a close 3 points past the old level, after which the order
  * rests as a limit at the plan's entry for the reaction (PLAN.md item 4; see
  * `lib/lifecycle/confirmNow.ts`). An unconfirmed entry is refused with
- * `awaiting_confirmation`, and the failure path below puts the
- * recommendation back to open so the person can tap again.
+ * `awaiting_confirmation`; since 2026-12-23 that refusal is kept as a
+ * standing order (`lib/trade/standing-orders.ts`) and sent once a bar
+ * confirms it. Any other refusal puts the recommendation back to open so the
+ * person can tap again.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -38,6 +40,7 @@ import { LIVE_BROKERAGE_BLOCK, resolveGuidedCaps } from "@/lib/guided/config";
 import { getGuidedPolicy } from "@/lib/guided/policy";
 import { hasLiveBrokerage, readGuidedAccount, resolveShortable } from "@/lib/guided/service";
 import { guidedOrder } from "@/lib/guided/order";
+import { isAwaitingConfirmation, saveStandingOrder, standingSetMessage } from "@/lib/trade/standing-orders";
 
 // Unset falls back to Vercel Hobby's 10s default (see app/api/scan/route.ts's
 // comment) -- shorter than a single scanTicker call plus a broker round trip
@@ -217,18 +220,42 @@ export async function POST(req: NextRequest) {
 
   // The agreed levels, with the kind of buying point the fresh scan priced
   // them from (it matched those levels to the cent above).
-  const placed = await placeSimulatedOrder(
-    supabase,
-    user.id,
-    guidedOrder({
-      symbol: rec.symbol,
-      side,
-      qty: rec.qty,
-      referencePrice: fresh.currentPrice,
-      levels: { ...agreed, entryKind: fresh.levels?.entryKind },
-    }),
-    { automated: true },
-  );
+  const orderInput = guidedOrder({
+    symbol: rec.symbol,
+    side,
+    qty: rec.qty,
+    referencePrice: fresh.currentPrice,
+    levels: { ...agreed, entryKind: fresh.levels?.entryKind },
+  });
+  const placed = await placeSimulatedOrder(supabase, user.id, orderInput, { automated: true });
+
+  // Not confirmed yet: held as a standing order and sent once a bar confirms
+  // it (owner, 2026-12-23; lib/trade/standing-orders.ts). The recommendation
+  // stays claimed, so it can't be placed twice; the order id is attached when
+  // the standing order goes in.
+  if (isAwaitingConfirmation(placed)) {
+    const saved = await saveStandingOrder(supabase, user.id, orderInput, {
+      automated: true,
+      guidedRecommendationId: rec.id,
+      note: typeof placed.body.error === "string" ? placed.body.error : undefined,
+    });
+    if ("row" in saved) {
+      await supabase
+        .from("guided_recommendations")
+        .update({ resolution_note: `Standing order ${saved.row.id} set at ${claimedAt}, waiting for the entry to confirm.` })
+        .eq("id", rec.id)
+        .eq("user_id", user.id);
+      return NextResponse.json(
+        {
+          standing: { id: saved.row.id, existing: saved.existing, expiresAt: saved.row.expires_at },
+          message: standingSetMessage(saved.row),
+          next: "/portfolio#standing-orders",
+        },
+        { status: 202 },
+      );
+    }
+    console.error(`[guided/execute] standing order not saved for ${user.id}: ${saved.error}`);
+  }
 
   if (placed.status >= 400) {
     // The claim was optimistic and no order exists, so it is released back to

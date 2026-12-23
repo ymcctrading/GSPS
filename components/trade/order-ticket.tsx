@@ -815,6 +815,12 @@ export function OrderTicket({
         setFeedback({ ok: false, text: data.error ?? `HTTP ${res.status}`, code: data.code });
         return;
       }
+      // Not confirmed yet: GSPS holds it as a standing order and sends it once
+      // a bar confirms (lib/trade/standing-orders.ts). Say so plainly.
+      if (data.standing) {
+        setFeedback({ ok: true, text: String(data.message ?? "Order set. It goes in once the entry confirms.") });
+        return;
+      }
       // The book changed: re-read what's held, so a sale on the other side offers the close.
       setHeldVersion((v) => v + 1);
       const placed = `Paper order placed — ${data.order?.status ?? "accepted"}.`;

@@ -109,7 +109,7 @@ export function GuidedMode() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: rec.id }),
       });
-      const body: { error?: string; code?: string; warning?: string; order?: { status?: string } } = await res.json();
+      const body: { error?: string; code?: string; warning?: string; order?: { status?: string }; standing?: { id: string }; message?: string } = await res.json();
       if (!res.ok) {
         setError(body.error ?? `HTTP ${res.status}`);
         // Waiting on entry confirmation leaves the recommendation open, so its
@@ -126,6 +126,15 @@ export function GuidedMode() {
         return;
       }
       setConfirming(null);
+      // Held as a standing order until the entry confirms (lib/trade/standing-orders.ts).
+      if (body.standing) {
+        setData((d) =>
+          d ? { ...d, recommendations: d.recommendations.filter((r) => r.id !== rec.id) } : d,
+        );
+        setPlaced(body.message ?? "Order set. It goes in once the entry confirms.");
+        setTimeout(() => router.push("/portfolio#standing-orders"), 6000);
+        return;
+      }
       // A guided order goes in as a limit at the protocol's entry price, so it
       // fills now only if the market is already there — otherwise it rests until
       // price pulls back to it (the reaction buy). Saying "bought" for an order that has not
