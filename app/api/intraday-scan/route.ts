@@ -1255,20 +1255,21 @@ async function buildInput(
 
     const receivedAt = prefetched?.receivedAt ?? new Date().toISOString();
     const sessionBars = pickSessionBars(minuteBars, baselineBars, todayEt, marketClosed);
-    if (sessionBars.bars.length === 0) return null;
+    const lastTf = timeframeForMinutes(sessionBars.intervalMinutes);
+    // Closed bars only, judged at receipt: with no feed hold the newest bar is
+    // often still forming when it arrives, and a later evaluation clock would
+    // otherwise read its partial high, low, close and volume as closed. Today's
+    // bars, the quote and the volume baseline all end at the same closed bar.
+    const bars = lastTf ? closedShortBars(sessionBars.bars, lastTf, assetClass, Date.parse(receivedAt)) : sessionBars.bars;
+    if (bars.length === 0) return null;
 
-    const last = sessionBars.bars[sessionBars.bars.length - 1];
+    const last = bars[bars.length - 1];
     // The feed's policy for this instrument, resolved here on the server
     // (DATA-DELAY-001): the scan reads only what was usable when it ran.
     const feed = resolveFeedPolicy({ assetClass, isLive: provider.isLive, source: provider.name });
-    const lastTf = timeframeForMinutes(sessionBars.intervalMinutes);
     // The quote is the last bar's close, at the time the bar closed (its
     // stamp is its open).
     const lastClose = lastTf ? barCloseAt(last.t, lastTf, assetClass) : null;
-    // The newest closed bar: with no feed hold the last bar is often still
-    // forming, and `usableInput` drops it from today's volume, so the
-    // baseline is measured through the same closed minute.
-    const lastClosed = (lastTf ? closedShortBars(sessionBars.bars, lastTf, assetClass, now.getTime()).at(-1) : undefined) ?? last;
     // Completed sessions only, keyed as the alert replay keys them
     // (lib/scanner/priorClose.ts): a crypto daily bar is the UTC day.
     const crypto = assetClass === "crypto";
@@ -1277,7 +1278,7 @@ async function buildInput(
     return {
       symbol,
       kind,
-      bars: sessionBars.bars,
+      bars,
       barIntervalMinutes: sessionBars.intervalMinutes,
       prevClose: priorDailyClose(dailyBars, sessionBars.sessionDate, crypto),
       quote: lastClose ? { price: last.c, at: lastClose.toISOString() } : null,
@@ -1290,7 +1291,7 @@ async function buildInput(
       // actually received, against the same session the bars came from.
       volumeBaseline: volumeBaseline(
         baselineBars,
-        etParts(new Date(lastClosed.t)).minutes,
+        etParts(new Date(last.t)).minutes,
         sessionBars.sessionDate,
         2,
         assetClass === "us_equity",
