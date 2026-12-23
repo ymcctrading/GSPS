@@ -1118,4 +1118,13 @@
 // closed 15-minute bar instead of leaving it out as possibly live
 // (`scanTicker.ts`), as the replay's always has. Live setups move; replay
 // trades don't (they keep the modelled delay, `replayFeedDelayMs`).
-export const STRATEGY_VERSION = "2026-12-23-live-bars-no-hold";
+// (was STRATEGY_VERSION "2026-12-23-live-bars-no-hold")
+//
+// 2026-12-23-whole-market-volume (owner, 2026-12-23: "Stage 1 and the volume
+// fix"). A stock's daily bars carry the whole market's volume instead of one
+// exchange's, about 5% of it (`lib/data/consolidatedVolume.ts`). Prices are
+// unchanged. The liquidity floors, the large-cap stop treatment, turnover
+// against shares outstanding and the volume readings all move with it, live and
+// in the replay, which reads the same provider. Live verdicts and replay trades
+// move.
+export const STRATEGY_VERSION = "2026-12-23-whole-market-volume";
