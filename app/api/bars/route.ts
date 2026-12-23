@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { getMarketDataProvider } from "@/lib/data/provider";
 import { TF_LOOKBACK_DAYS, TF_MAX_BARS, isTimeframe } from "@/lib/timeframe";
+import { barsQueryEnd, resolveFeedPolicy } from "@/lib/data/timeliness";
 
 // See app/api/scan/route.ts's comment on this same constant — without it,
 // this route (the chart's own data source, polled on every timeframe
@@ -13,9 +14,10 @@ import { TF_LOOKBACK_DAYS, TF_MAX_BARS, isTimeframe } from "@/lib/timeframe";
 // backoff on a 429/5xx alone can exceed 10s.
 export const maxDuration = 60;
 
-// Crypto has no feed delay, so its chart is served stale for less long.
+// A feed with no delay (crypto, a verified real-time equity feed) is served
+// stale for less long.
 const BARS_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=60";
-const CRYPTO_BARS_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=15";
+const LIVE_BARS_CACHE_CONTROL = "public, s-maxage=15, stale-while-revalidate=15";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -32,21 +34,20 @@ export async function GET(req: NextRequest) {
   const provider = getMarketDataProvider();
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
   const start = new Date(Date.now() - TF_LOOKBACK_DAYS[timeframe] * 24 * 3600 * 1000);
-  // Crypto has no feed delay; free IEX stock data can't query the most recent
-  // ~15 min. Synthetic data has no delay either.
-  const end =
-    assetClass === "crypto" || !provider.isLive
-      ? null
-      : new Date(Date.now() - 16 * 60 * 1000);
+  // The feed policy decides how recent the chart may reach (`barsQueryEnd`):
+  // up to now on a verified real-time feed, crypto and synthetic data (the
+  // still-forming candle is shown, as a chart should); the delay plus a minute
+  // back on a delayed feed (owner, 2026-12-23: lift the 16-minute hold).
+  const delayMs = resolveFeedPolicy({ assetClass, isLive: provider.isLive, source: provider.name }).contractualDelayMs;
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   try {
     // Extended hours: pre-market and after-hours prints on the free IEX feed
     // used to be dropped entirely, so a candle only ever appeared once the
     // regular 9:30 ET session opened. Requesting them here (sub-daily
     // timeframes only — see supportsExtendedHours in lib/data/alpaca.ts)
-    // still carries the same ~15min feed delay as the rest of this route's
-    // data (the `end` cutoff above), just no longer withholds the bars once
-    // they exist.
+    // carries the same feed delay as the rest of this route's data (the `end`
+    // cutoff above), just no longer withholds the bars once they exist.
     const bars = await provider.fetchBars(
       symbol,
       timeframe,
@@ -63,6 +64,8 @@ export async function GET(req: NextRequest) {
         assetClass,
         bars,
         source: provider.name,
+        // The delay the window above applied, so the chart says how fresh it is.
+        feedDelayMs: delayMs,
       },
       // The same bars for every caller, so Vercel's CDN may answer a repeat
       // (another member, another tab, a timeframe switched back) without
@@ -73,7 +76,7 @@ export async function GET(req: NextRequest) {
       {
         headers: {
           "Cache-Control":
-            bars.length === 0 ? "no-store" : assetClass === "crypto" ? CRYPTO_BARS_CACHE_CONTROL : BARS_CACHE_CONTROL,
+            bars.length === 0 ? "no-store" : delayMs === 0 ? LIVE_BARS_CACHE_CONTROL : BARS_CACHE_CONTROL,
         },
       },
     );

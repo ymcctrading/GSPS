@@ -102,6 +102,63 @@ export function resolveFeedPolicy(args: {
   };
 }
 
+/**
+ * The `end` of a bars request (owner, 2026-12-23: "Yes, everywhere", lifting
+ * the 16-minute hold). It reads the same feed policy every decision reads, so
+ * no surface keeps its own idea of the delay: no end (bars up to now) when the
+ * feed carries no delay (crypto, synthetic data, a verified real-time equity
+ * feed), otherwise the delay plus one minute before `now`, the window the
+ * delayed feed can serve. Before this, fifteen call sites asked for bars ending
+ * `now - 16 minutes` whatever the policy said.
+ */
+export function barsQueryEnd(args: {
+  assetClass: AssetClass;
+  isLive: boolean;
+  source?: string;
+  now?: number;
+  env?: Record<string, string | undefined>;
+}): Date | null {
+  const { contractualDelayMs } = resolveFeedPolicy(args);
+  if (!(contractualDelayMs > 0)) return null;
+  return new Date((args.now ?? Date.now()) - contractualDelayMs - 60_000);
+}
+
+/** The longest bar `closedShortBars` checks: a bar the old 16-minute window always saw closed. */
+export const SHORT_BAR_MAX_MS = 15 * 60_000;
+
+/**
+ * How long after its close a short bar counts as final (an engineering figure):
+ * the feed finished a minute about 3 seconds after it ended (2026-12-08), and a
+ * response read then can be reused for the bar cache's 15 seconds (`./http`).
+ */
+export const BAR_SETTLE_MS = 20_000;
+
+/**
+ * Drop a still-forming equity bar of 15 minutes or less, for a surface that
+ * decides on bars (a scan, a plan, levels), never for a chart that shows them.
+ * With the window ending 16 minutes back, such a bar always arrived closed;
+ * with no hold the feed also returns the bar still forming, and a decision is
+ * made on closed bars only. Longer bars, and crypto (never held), reach every
+ * surface as they did before. Bars oldest first; order kept.
+ *
+ * `requestedAt` is a clock read BEFORE the request was sent, and is required: a
+ * bar still forming when it was served can have closed by the time the response
+ * is handled, and its partial prices would then read as final.
+ */
+export function closedShortBars<T extends Bar>(
+  bars: readonly T[],
+  timeframe: Timeframe,
+  assetClass: AssetClass,
+  requestedAt: number,
+): T[] {
+  const interval = TF_INTERVAL_MS[timeframe];
+  if (assetClass === "crypto" || !(interval > 0) || interval > SHORT_BAR_MAX_MS) return [...bars];
+  return bars.filter((b) => {
+    const close = barCloseAt(b.t, timeframe, assetClass);
+    return close != null && close.getTime() + BAR_SETTLE_MS <= requestedAt;
+  });
+}
+
 /** A UTC instant for an ET wall-clock minute on an ET calendar date. Handles DST. */
 export function etInstant(dateKey: string, minutesEt: number): Date {
   const probe = new Date(`${dateKey}T12:00:00Z`);

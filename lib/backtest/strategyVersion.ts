@@ -1110,4 +1110,12 @@
 // 826 large caps, production cell: buys +1,806R against +1,028R, better in
 // every year 2021-2026; the with-trend sales it no longer shows lost in every
 // year. Live setups and replay trades move.
-export const STRATEGY_VERSION = "2026-12-10-buy-when-both";
+// (was STRATEGY_VERSION "2026-12-10-buy-when-both")
+//
+// 2026-12-23-live-bars-no-hold (owner, 2026-12-23: "Yes, everywhere", lifting
+// the 16-minute hold on bars). Every live bars request ends where the feed
+// policy says (`barsQueryEnd`), and the scan's entry read includes the newest
+// closed 15-minute bar instead of leaving it out as possibly live
+// (`scanTicker.ts`), as the replay's always has. Live setups move; replay
+// trades don't (they keep the modelled delay, `replayFeedDelayMs`).
+export const STRATEGY_VERSION = "2026-12-23-live-bars-no-hold";

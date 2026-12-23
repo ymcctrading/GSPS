@@ -1341,15 +1341,15 @@ describe("gannMasterTarget", () => {
 
 
 describe("a symbol the scan could not read gets an audit row saying why (AIZ, 2026-10-28)", () => {
-  it("names an empty delayed feed apart from a failed read", () => {
+  it("names an empty feed apart from a failed read", () => {
     const quiet = unreadAudit("AIZ", "equity", "no_bars", false);
     expect(quiet.outcome).toBe("insufficient_data");
-    expect(quiet.reason).toMatch(/No trades on the delayed feed yet this session/);
+    expect(quiet.reason).toMatch(/No trades on the data feed yet this session/);
     expect(quiet.checks).toEqual([]);
     const failed = unreadAudit("AIZ", "equity", "read_failed", false);
     expect(failed.reason).toMatch(/failed or timed out/);
     expect(unreadAudit("AIZ", "equity", "no_bars", true).reason).toMatch(/last session/);
-    expect(unreadAudit("BTC/USD", "crypto", "no_bars", false).reason).not.toMatch(/delayed feed/);
+    expect(unreadAudit("BTC/USD", "crypto", "no_bars", false).reason).not.toMatch(/data feed/);
   });
 });
 

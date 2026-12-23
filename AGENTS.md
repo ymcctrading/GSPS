@@ -347,6 +347,8 @@ fires, raise it with the user before touching the affected code.
   actionable wording may say "now". Revert trigger: a verified real-time
   feed, needing both `MARKET_DATA_REALTIME=true` and
   `MARKET_DATA_REALTIME_VERIFIED_AT`. Never set either without the owner.
+  Both are set (owner, 2026-12-08); every bars request takes its window from
+  `barsQueryEnd`, never a hard-coded delay (owner, 2026-12-23).
 - **Longer scan deadlines on Render only (owner, 2026-11-11).** `scanDeadlines()`
   (`lib/marketScan.ts`) stretches the scan's deadlines 5x on Render alone.
   Revert trigger: the app is back on Vercel.

@@ -866,7 +866,7 @@ export function unreadAudit(
       ? "The market data read failed or timed out, so this symbol was not scanned. The next scan tries again."
       : kind === "crypto" || marketClosed
         ? "No bars came back for this symbol's last session, so it was not scanned."
-        : "No trades on the delayed feed yet this session (it runs about 15 minutes behind, and a thinly traded stock can go a while without a print), so this symbol was not scanned. The next scan tries again.";
+        : "No trades on the data feed yet this session (a thinly traded stock can go a while without a print), so this symbol was not scanned. The next scan tries again.";
   return {
     symbol,
     kind,

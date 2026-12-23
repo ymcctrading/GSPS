@@ -23,6 +23,7 @@ import { LARGE_CAP_UNIVERSE } from "@/lib/scan/large-cap-universe";
 import { loadDailyPlans } from "@/lib/scanner/dailyPlans";
 import { describeFocusReason, rankFocus, readFocus, type FocusReading } from "@/lib/scanner/focusList";
 import type { DailyPlanLevels } from "@/lib/scanner/intraday";
+import { barsQueryEnd } from "@/lib/data/timeliness";
 
 export const maxDuration = 60;
 
@@ -45,7 +46,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "The market data provider has no batched bars." }, { status: 503 });
   }
 
-  const end = provider.isLive ? new Date(now.getTime() - 16 * 60 * 1000) : null;
+  const end = barsQueryEnd({ assetClass: "us_equity", isLive: provider.isLive, source: provider.name, now: now.getTime() });
   const start = new Date(now.getTime() - HISTORY_DAYS * 86_400_000);
   let bars: Map<string, import("@/lib/types").Bar[]>;
   try {

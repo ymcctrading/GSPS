@@ -27,13 +27,14 @@ import { serviceRoleKey } from "@/lib/supabase/service-key";
 import { etDateKey } from "@/lib/market/session";
 import { LARGE_CAP_UNIVERSE } from "@/lib/scan/large-cap-universe";
 import { buildUniverseStrength, MIN_PEERS, rankedClass, STRENGTH_MONTHS, type UniverseStrength } from "@/lib/gann/universeStrength";
+import { barsQueryEnd } from "@/lib/data/timeliness";
 
 /** The rank's peers: the list the market scan rotates through. */
 export const STRENGTH_UNIVERSE = LARGE_CAP_UNIVERSE;
 
 async function fetchUniverseMonthly(start: Date): Promise<Map<string, Bar[]>> {
   const provider = getMarketDataProvider();
-  const end = provider.isLive ? new Date(Date.now() - 16 * 60 * 1000) : null;
+  const end = barsQueryEnd({ assetClass: "us_equity", isLive: provider.isLive, source: provider.name });
   if (provider.fetchBarsBatch) return provider.fetchBarsBatch(STRENGTH_UNIVERSE, "1Month", start, end, "us_equity");
   // A provider with no batch form (the synthetic demo feed): one read each.
   const out = new Map<string, Bar[]>();

@@ -58,7 +58,7 @@ import { isCryptoSymbol, normalizeCryptoSymbol } from "@/lib/data/alpaca";
 import { atr } from "@/lib/analysis/pivots";
 import { equitySession, etParts } from "@/lib/market/session";
 import { readLiquidity } from "@/lib/scan/liquidity";
-import { barCloseAt, resolveFeedPolicy, timeframeForMinutes } from "@/lib/data/timeliness";
+import { barCloseAt, resolveFeedPolicy, timeframeForMinutes, barsQueryEnd, closedShortBars } from "@/lib/data/timeliness";
 import { isEarlyClose } from "@/lib/market/calendar";
 import { completedDailyBars, INTRADAY_DAILY_FETCH_LIMIT, priorDailyClose } from "@/lib/scanner/priorClose";
 import { notifySubscribedUsers } from "@/lib/notifications/intradayDelivery";
@@ -1178,7 +1178,9 @@ async function prefetchBars(
       .filter((g) => g.symbols.length > 0)
       .map(async ({ assetClass, symbols }) => {
         const marketClosed = assetClass === "us_equity" && equitySession(now) === "closed";
-        const end = assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+        const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
+        // Read before the requests go out (`closedShortBars`).
+        const requestedAt = Date.now();
         try {
           const [minute, baseline, daily] = await Promise.all([
             provider.fetchBarsBatch!(symbols, "1Min", daysAgo(marketClosed ? 6 : 2), end, assetClass),
@@ -1189,8 +1191,8 @@ async function prefetchBars(
           const receivedAt = new Date().toISOString();
           for (const symbol of symbols) {
             out.set(symbol, {
-              minute: minute.get(key(symbol)) ?? [],
-              baseline: baseline.get(key(symbol)) ?? [],
+              minute: closedShortBars(minute.get(key(symbol)) ?? [], "1Min", assetClass, requestedAt),
+              baseline: closedShortBars(baseline.get(key(symbol)) ?? [], "5Min", assetClass, requestedAt),
               daily: daily.get(key(symbol)) ?? [],
               receivedAt,
             });
@@ -1231,11 +1233,14 @@ async function buildInput(
   // bars instead of refusing to run at all (see pickSessionBars below).
   const marketClosed = assetClass === "us_equity" && equitySession(now) === "closed";
 
-  // Crypto has no feed delay. Free IEX stock data can't serve the most recent
-  // ~15 minutes, and asking for it returns an empty tail rather than an error —
-  // which would look like a symbol that stopped trading.
-  const end =
-    assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+  // How recent a request may reach is the feed policy's (`barsQueryEnd`): up to
+  // now on a verified real-time feed and crypto; on a delayed feed, asking past
+  // its window returns an empty tail rather than an error, which would look
+  // like a symbol that stopped trading. A bar still forming when it was asked
+  // for is dropped here (`closedShortBars`), before today's bars, the quote, the
+  // volume baseline or the recent bars are read from it: by the time the scan
+  // evaluates, it may have closed, and its partial values would read as final.
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   // A closed market can mean a weekend, or a holiday sitting right next to
   // one, so the minute-bar lookback is widened to find the last session that
@@ -1243,12 +1248,17 @@ async function buildInput(
   // `limit`, so widening this never costs the recent data the live path needs.
   const minuteLookbackDays = marketClosed ? 6 : 2;
 
+  const requestedAt = Date.now();
   try {
     const [minuteBars, baselineBars, dailyBars] = prefetched
       ? [prefetched.minute.slice(-2000), prefetched.baseline.slice(-5000), prefetched.daily.slice(-INTRADAY_DAILY_FETCH_LIMIT)]
       : await Promise.all([
-          provider.fetchBars(symbol, "1Min", daysAgo(minuteLookbackDays), end, assetClass, 2000),
-          provider.fetchBars(symbol, "5Min", daysAgo(BASELINE_DAYS), end, assetClass, 5000),
+          provider
+            .fetchBars(symbol, "1Min", daysAgo(minuteLookbackDays), end, assetClass, 2000)
+            .then((bars) => closedShortBars(bars, "1Min", assetClass, requestedAt)),
+          provider
+            .fetchBars(symbol, "5Min", daysAgo(BASELINE_DAYS), end, assetClass, 5000)
+            .then((bars) => closedShortBars(bars, "5Min", assetClass, requestedAt)),
           provider.fetchBars(symbol, "1Day", daysAgo(DAILY_HISTORY_DAYS), end, assetClass, INTRADAY_DAILY_FETCH_LIMIT),
         ]);
 
@@ -1277,8 +1287,8 @@ async function buildInput(
       prevClose: priorDailyClose(dailyBars, sessionBars.sessionDate, crypto),
       quote: lastClose ? { price: last.c, at: lastClose.toISOString() } : null,
       // The baseline must cover exactly the window today's bars cover, not the
-      // window the wall clock covers. The free IEX feed can't serve the most
-      // recent ~15 minutes, so today's cumulative volume stops there while a
+      // window the wall clock covers. On a delayed feed the most recent
+      // ~15 minutes are not served, so today's cumulative volume stops there while a
       // baseline measured to `now` kept counting — which made every symbol read
       // roughly 0.5x normal through the morning and suppressed the alerts this
       // scanner exists to produce. Measure the baseline to the last bar we

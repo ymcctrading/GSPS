@@ -34,8 +34,8 @@ export interface MarketDataProvider {
     limit?: number,
     /**
      * Pre-/post-market bars on sub-daily timeframes, when the provider can
-     * serve them (still subject to the free feed's ~15min delay — see
-     * app/api/bars/route.ts's `end` comment). Defaults to false so every
+     * serve them (subject to the feed policy's delay, if any — see
+     * `barsQueryEnd` in lib/data/timeliness.ts). Defaults to false so every
      * existing caller (scans, indicators) keeps scoring the regular session
      * only; the chart route is the one caller that opts in.
      */
@@ -165,6 +165,7 @@ import { alpacaProvider, alpacaConfigured } from "./alpaca";
 import { syntheticProvider } from "./synthetic";
 import { fetchMonthlyStored } from "./monthlyStore";
 import { fetchCryptoClosedStored, keepsClosedBars } from "./closedBarsStore";
+import { barsQueryEnd, closedShortBars } from "@/lib/data/timeliness";
 
 export function getMarketDataProvider(): MarketDataProvider {
   const choice = (process.env.MARKET_DATA_PROVIDER ?? "").trim().toLowerCase();
@@ -209,12 +210,9 @@ export async function fetchAllTimeframes(
   const yearsAgo = (n: number) => new Date(now - n * 365.25 * 24 * 3600 * 1000);
   const daysAgo = (n: number) => new Date(now - n * 24 * 3600 * 1000);
 
-  // Stocks on the free IEX feed can't query the most recent ~15 min of data.
-  // Synthetic data has no such delay.
-  const end =
-    assetClass === "crypto" || !provider.isLive
-      ? null
-      : new Date(now - 16 * 60 * 1000);
+  // The feed policy decides how recent a request may reach (`barsQueryEnd`):
+  // up to now on a verified real-time feed, crypto and synthetic data.
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name, now });
 
   // The fixed "hourly" slot and an `executionTimeframe` of "1Hour" (as under
   // the temporary EXECUTION_TIMEFRAME override -- see AGENTS.md) are the same
@@ -247,7 +245,8 @@ export async function fetchAllTimeframes(
     weekly,
     daily,
     hourly,
-    execution: executionIsHourly ? hourly : (execution ?? []),
+    // A scan decides on closed bars only (`closedShortBars`).
+    execution: executionIsHourly ? hourly : closedShortBars(execution ?? [], executionTimeframe, assetClass, now),
   };
 }
 
@@ -307,7 +306,7 @@ export async function fetchAllTimeframesBatch(
   const now = Date.now();
   const yearsAgo = (n: number) => new Date(now - n * 365.25 * 24 * 3600 * 1000);
   const daysAgo = (n: number) => new Date(now - n * 24 * 3600 * 1000);
-  const end = assetClass === "crypto" || !provider.isLive ? null : new Date(now - 16 * 60 * 1000);
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name, now });
 
   // See the matching comment in `fetchAllTimeframes` above -- same
   // deduplication, batched form. A widened universe makes this one
@@ -358,7 +357,8 @@ export async function fetchAllTimeframesBatch(
       weekly: weekly.get(sym) ?? [],
       daily: daily.get(sym) ?? [],
       hourly: hourlyBars,
-      execution: executionIsHourly ? hourlyBars : (execution?.get(sym) ?? []),
+      // A scan decides on closed bars only (`closedShortBars`).
+      execution: executionIsHourly ? hourlyBars : closedShortBars(execution?.get(sym) ?? [], executionTimeframe, assetClass, now),
     });
   }
   return out;
