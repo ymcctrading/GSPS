@@ -20,7 +20,8 @@ import {
   fetchAllTimeframes,
   getMarketDataProvider,
 } from "@/lib/data/provider";
-import { EXECUTION_TIMEFRAME } from "@/lib/timeframe";
+import { EXECUTION_TIMEFRAME, TF_INTERVAL_MS } from "@/lib/timeframe";
+import { SHORT_BAR_MAX_MS } from "@/lib/data/timeliness";
 import { readTrend } from "@/lib/analysis/trend";
 import { atr } from "@/lib/analysis/pivots";
 import { relativeVolume } from "@/lib/signals/indicators";
@@ -308,7 +309,12 @@ export async function scanTicker(
     };
 
     // ---- Level 3: 15min precision entry via reversal patterns (closed bars only)
-    const closedExecutionBars = execution.slice(0, -1); // treat the final bar as potentially live
+    // Equity bars of 15 minutes or less arrive closed (`closedShortBars` in the
+    // fetch), so the newest is read. Dropping it as well left the entry read a
+    // whole bar behind the feed (owner, 2026-12-23: lift the hold everywhere).
+    // Any other final bar may still be live and is left out.
+    const fetchedClosed = assetClass !== "crypto" && TF_INTERVAL_MS[EXECUTION_TIMEFRAME] <= SHORT_BAR_MAX_MS;
+    const closedExecutionBars = fetchedClosed ? execution : execution.slice(0, -1);
     // The execution-timeframe ATR sets the noise floor a setup's stop has to
     // clear; without it a narrow bar arms a pattern no one could actually hold.
     const executionAtr = atr(closedExecutionBars.slice(-30), 14);

@@ -249,14 +249,14 @@ export function barsSincePlan(input: BreachBars, sinceMs: number): { t: string; 
 /** The execution bar the lists' scan reads a breach on (`EXECUTION_TIMEFRAME`, 15 minutes). */
 const BREACH_BAR_MS = 15 * 60_000;
 
-/** Margin past the feed's contractual delay before the session's last bucket reads closed (an engineering figure: the stock feed has run about 16 minutes late). */
+/** Margin past the feed's delay, if any, before the session's last bucket reads closed (an engineering figure). */
 const LATE_FEED_MARGIN_MS = 5 * 60_000;
 
 /**
  * The session's bars rolled into the 15-minute bars the lists' scan reads,
  * keeping only those closed (a bar still forming says nothing about its
  * close). A bucket is closed when its end is at or before `nowMs` and the
- * bars themselves reach past it: the stock feed runs about 16 minutes late, so
+ * bars themselves reach past it: a delayed stock feed runs about 16 minutes late, so
  * at 10:20 its latest print may be 10:04, and the wall clock alone would read
  * the 10:00 bar closed at 10:04's price. For a stock or fund (`kind` not
  * crypto), the session's last bucket has no later print to show it closed,

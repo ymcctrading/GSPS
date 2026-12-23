@@ -1209,6 +1209,7 @@ export async function runMarketScan(
 
   // Coarse pass: daily bars for trend/level context.
   const yearAgo = new Date(Date.now() - 365 * 24 * 3600 * 1000);
+  const barsRequestedAt = Date.now();
   const end = barsQueryEnd({ assetClass: "us_equity", isLive: provider.isLive, source: provider.name });
 
   // Batched where the provider supports it: one request per timeframe for the
@@ -1309,8 +1310,8 @@ export async function runMarketScan(
     const discoveryStarted = Date.now();
     const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca", env: process.env }).contractualDelayMs;
     const evaluatedAt = new Date();
-    // The fetch ended at `end`; with no feed delay the session is observed through that end too.
-    const observedThrough = new Date(Math.min(end?.getTime() ?? Infinity, evaluatedAt.getTime() - delayMs));
+    // The fetch ended at `end`, or with no feed delay at the moment it was asked for.
+    const observedThrough = new Date(Math.min(end?.getTime() ?? barsRequestedAt, evaluatedAt.getTime() - delayMs));
     discoveries = discoverUniverse(dailyBatch, { evaluatedAt, observedThrough, delayMs });
     mark("discovery", `${discoveries.length} stocks in ${Date.now() - discoveryStarted}ms`);
   }

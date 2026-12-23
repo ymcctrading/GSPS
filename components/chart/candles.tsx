@@ -427,6 +427,7 @@ export function CandleChart({
   const lastPriceRef = useRef<number | null>(null);
   // The delay the server's bars window applied (`/api/bars`), null until read.
   const [feedDelayMs, setFeedDelayMs] = useState<number | null>(null);
+  const [simulated, setSimulated] = useState(false);
   useEffect(() => void (toolRef.current = tool), [tool]);
   useEffect(() => void (pendingRef.current = pending), [pending]);
   useEffect(() => void (alertRef.current = alertPrice), [alertPrice]);
@@ -539,8 +540,9 @@ export function CandleChart({
       if (!opts?.keepView) setStatus("loading");
       try {
         const res = await fetch(`/api/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}`);
-        const data = await parseJsonResponse<{ bars: Bar[]; feedDelayMs?: number }>(res);
+        const data = await parseJsonResponse<{ bars: Bar[]; feedDelayMs?: number; source?: string }>(res);
         if (!seriesRef.current) return;
+        setSimulated(data.source === "synthetic");
         setFeedDelayMs(typeof data.feedDelayMs === "number" ? data.feedDelayMs : null);
         const candles = data.bars.map((b) =>
           paint({
@@ -1846,7 +1848,9 @@ export function CandleChart({
         {alertPrice != null && <LegendItem color={ALERT_COLOR} dashed label="Price alert (drag the line, or type a price above)" />}
         {hasDrawings && <LegendItem color={DRAW_COLOR} label="Your drawings" />}
         <span className="text-muted/80">
-          {crypto
+          {simulated
+            ? "Simulated candles: no market feed is connected."
+            : crypto
             ? "Crypto: live, up-to-the-second."
             : feedDelayMs === 0
               ? "Stocks: live candles from one exchange's feed, so volume is that exchange's share and some minutes have no candle."
