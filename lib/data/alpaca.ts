@@ -834,6 +834,7 @@ async function readWholeSeries(
   start: Date,
   end: Date,
   asOf: string | undefined,
+  now: number,
   take: (symbol: string, series: WholeSeries) => void,
 ): Promise<void> {
   const groups = chunk(symbols, batchChunkSize("1Day", start, end, "us_equity", PAGE_LIMIT));
@@ -843,7 +844,7 @@ async function readWholeSeries(
         group.length === 1
           ? new Map([[group[0], await fetchBars(group[0], "1Day", start, end, "us_equity", undefined, false, asOf, "sip")]])
           : await fetchBarsBatch(group, "1Day", start, end, "us_equity", undefined, "sip");
-      for (const [sym, b] of bars) take(sym, packSeries(b));
+      for (const [sym, b] of bars) take(sym, packSeries(b, now));
     } catch (err) {
       console.warn(
         `[market-data] consolidated volume unavailable for ${group.length === 1 ? group[0] : `${group.length} symbols`}: ` +
@@ -862,11 +863,11 @@ const WHOLE_VOLUME_GRACE_MS = 6_000;
  * for the next read. A script (a replay) always waits, so its result never
  * depends on how fast the feed answered.
  */
-async function withinGrace(read: Promise<void>): Promise<void> {
+async function withinGrace(read: Promise<void>, deadline: number): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return read;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const grace = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, WHOLE_VOLUME_GRACE_MS);
+    timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
   });
   await Promise.race([read, grace]);
   clearTimeout(timer);
@@ -886,7 +887,7 @@ async function withWholeVolume(symbols: string[], own: Promise<Map<string, Bar[]
   const from = keeps ? new Date(start.getTime() - KEEP_PAD_MS) : start;
   const series = new Map<string, WholeSeries>();
   const read = (wanted: string[]) =>
-    readWholeSeries(wanted, from, wholeEnd, asOf, (sym, s) => {
+    readWholeSeries(wanted, from, wholeEnd, asOf, now, (sym, s) => {
       series.set(sym, s);
       if (keeps) wholeSeriesCache.set(sym, from, now, s);
     });
@@ -898,17 +899,18 @@ async function withWholeVolume(symbols: string[], own: Promise<Map<string, Bar[]
   }
   const reading = read(missing);
   const bars = await own;
-  await withinGrace(reading);
+  const deadline = Date.now() + WHOLE_VOLUME_GRACE_MS;
+  await withinGrace(reading, deadline);
   const fresh = new Set(missing);
   const split = symbols.filter((sym) => !fresh.has(sym) && !sameUnits(bars.get(sym) ?? [], series.get(sym)!));
   if (split.length > 0) {
     for (const sym of split) series.delete(sym);
-    await withinGrace(read(split));
+    await withinGrace(read(split), deadline);
   }
   return new Map(
     [...bars].map(([sym, b]) => {
       const last = keeps && !series.has(sym) ? wholeSeriesCache.last(sym) : undefined;
-      return [sym, withConsolidatedVolume(b, series.get(sym) ?? (last && sameUnits(b, last) ? last : undefined), now)];
+      return [sym, withConsolidatedVolume(b, series.get(sym) ?? (last && sameUnits(b, last) ? last : undefined))];
     }),
   );
 }

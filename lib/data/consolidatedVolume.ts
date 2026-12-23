@@ -50,26 +50,30 @@ export function todayFinal(now: number): boolean {
   return now >= sessionCloseAt(etDateKey(new Date(now))).getTime() + CONSOLIDATED_DELAY_MS;
 }
 
-/** One stock's consolidated sessions, packed [open in epoch ms, close, volume] so a year of the universe stays small. */
+/** One stock's finished consolidated sessions, packed [open in epoch ms, close, volume] so a year of the universe stays small. */
 export type WholeSeries = Float64Array;
 
-export function packSeries(bars: readonly Bar[]): WholeSeries {
-  const out = new Float64Array(bars.length * 3);
-  bars.forEach((b, i) => out.set([Date.parse(b.t), b.c, b.v], i * 3));
+/**
+ * Pack the sessions finished by `now`. Today's part-day bar is left out here,
+ * at the door: a series can be kept past the close, and by then nothing in it
+ * would tell a part-day volume from a whole one.
+ */
+export function packSeries(bars: readonly Bar[], now: number): WholeSeries {
+  const today = etDateKey(new Date(now));
+  const done = todayFinal(now) ? bars : bars.filter((b) => etDateKey(new Date(b.t)) < today);
+  const out = new Float64Array(done.length * 3);
+  done.forEach((b, i) => out.set([Date.parse(b.t), b.c, b.v], i * 3));
   return out;
 }
 
 /** Daily `bars` (oldest first) with the consolidated tape's volume; `bars` unchanged when it can't be read. */
-export function withConsolidatedVolume(bars: Bar[], whole: WholeSeries | undefined, now: number): Bar[] {
+export function withConsolidatedVolume(bars: Bar[], whole: WholeSeries | undefined): Bar[] {
   if (bars.length === 0 || !whole || whole.length === 0) return bars;
   // Both feeds stamp a day at New York midnight, so the stamps match exactly.
   const byOpen = new Map<number, number>();
   for (let i = 0; i < whole.length; i += 3) byOpen.set(whole[i], whole[i + 2]);
-  const today = etDateKey(new Date(now));
-  const final = todayFinal(now);
 
   const volumes = bars.map((b) => {
-    if (!final && etDateKey(new Date(b.t)) >= today) return null;
     const v = byOpen.get(Date.parse(b.t));
     return v != null && Number.isFinite(v) && v > 0 ? v : null;
   });

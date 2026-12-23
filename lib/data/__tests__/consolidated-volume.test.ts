@@ -22,7 +22,7 @@ vi.mock("@/lib/data/http", async (original) => {
 const bar = (day: string, v: number, c = 200): Bar => ({ t: `${day}T05:00:00Z`, o: c, h: c + 1, l: c - 1, c, v });
 /** 25 sessions' worth of December and November dates, oldest first, ending 2026-12-22. */
 const DAYS = Array.from({ length: 25 }, (_, i) => new Date(Date.UTC(2026, 10, 28 + i)).toISOString().slice(0, 10));
-const withConsolidatedVolume = (bars: Bar[], whole: Bar[] | undefined, now: number) => convert(bars, whole && packSeries(whole), now);
+const withConsolidatedVolume = (bars: Bar[], whole: Bar[] | undefined, now: number) => convert(bars, whole && packSeries(whole, now));
 const TODAY = "2026-12-23";
 const NOON = Date.parse("2026-12-23T17:00:00Z");
 
@@ -106,12 +106,14 @@ describe("the provider's daily bars", () => {
   let split = 1;
   let refuse = "";
   let sipHangs = false;
+  let partDay = false;
   beforeEach(() => {
     __resetMarketDataCache();
     __resetWholeSeriesCache();
     split = 1;
     refuse = "";
     sipHangs = false;
+    partDay = false;
     process.env.ALPACA_API_KEY = "k";
     process.env.ALPACA_API_SECRET = "s";
     calls.length = 0;
@@ -125,7 +127,7 @@ describe("the provider's daily bars", () => {
       if (sip && refuse && url.searchParams.get("symbols")!.split(",").includes(refuse)) return Promise.resolve(new Response("{}", { status: 429 }));
       if (sip && sipStatus !== 200) return Promise.resolve(new Response("{}", { status: sipStatus }));
       const bars = Object.fromEntries(
-        url.searchParams.get("symbols")!.split(",").map((s) => [s, DAYS.map((d) => bar(d, (sip ? 2_000_000 : 100_000) * split, 200 / split)).reverse()]),
+        url.searchParams.get("symbols")!.split(",").map((s) => [s, DAYS.map((d) => bar(d, (sip ? 2_000_000 : 100_000) * split, 200 / split)).concat(partDay ? [bar(TODAY, sip ? 40_000 : 50_000)] : []).reverse()]),
       );
       return Promise.resolve(new Response(JSON.stringify({ bars }), { status: 200 }));
     });
@@ -241,6 +243,16 @@ describe("the provider's daily bars", () => {
       expect(sipCalls()).toBe(1);
     });
 
+    it("never reuses a part-day volume as a finished one after the close or the next day", async () => {
+      partDay = true;
+      await live();
+      sipStatus = 429;
+      for (const later of ["2026-12-23T21:20:00Z", "2026-12-24T15:00:00Z"]) {
+        at(later);
+        expect((await live()).at(-1)).toMatchObject({ t: "2026-12-23T05:00:00Z", v: 1_000_000 });
+      }
+    });
+
     it("falls back to the last series kept when a later read fails, unless the stock has split", async () => {
       await live();
       sipStatus = 429;
@@ -265,12 +277,12 @@ describe("WholeSeriesCache", () => {
   const from = new Date(NOON - 40 * 86_400_000);
   it("never keeps an empty answer", () => {
     const cache = new WholeSeriesCache();
-    cache.set("NTAP", from, NOON, packSeries([]));
+    cache.set("NTAP", from, NOON, packSeries([], NOON));
     expect(cache.get("NTAP", from, NOON)).toBeUndefined();
   });
   it("starts again rather than growing past its size", () => {
     const cache = new WholeSeriesCache(10);
-    const two = packSeries([bar("2026-12-21", 1), bar("2026-12-22", 1)]);
+    const two = packSeries([bar("2026-12-21", 1), bar("2026-12-22", 1)], NOON);
     cache.set("A", from, NOON, two);
     cache.set("A", from, NOON, two);
     expect(cache.get("A", from, NOON)).toBe(two);
