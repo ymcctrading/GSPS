@@ -136,6 +136,20 @@ volume against the symbol's own recent IEX volume), indicative option quotes
 are modelled prices (sell against the bid), and the official options feed
 (OPRA) is not available on this account. To go back, remove the two lines.
 
+**One bars window everywhere (owner, 2026-12-23: "Yes, everywhere").** The
+policy above was verified, but fifteen call sites (the chart's `/api/bars`, the
+scan's bar fetches, the market scan's coarse pass, the intraday scan, the cards,
+strategy levels and techniques) still asked for bars ending `now - 16 minutes`,
+so candles stayed 16 minutes behind. Every bars request now takes its `end`
+from `barsQueryEnd` (`lib/data/timeliness.ts`): up to now when the policy reads
+no delay, the delay plus a minute otherwise, so removing the two lines brings
+the hold back on every surface at once. With the window open the feed also
+returns the still-forming bar: the chart shows it, and a surface that decides
+on 15-minute-or-shorter equity bars drops it first (`closedShortBars`; the
+intraday scan's `usableInput` already did). `lib/data/__tests__/barsQueryEnd.test.ts`
+fails if a hard-coded 16-minute window comes back. Replays keep the contract's
+delay (above) until the owner decides otherwise.
+
 ## Safeguards kept
 
 None of these were removed:

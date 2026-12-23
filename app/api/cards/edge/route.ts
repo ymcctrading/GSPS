@@ -27,6 +27,7 @@ import { equitySession, etDateKey } from "@/lib/market/session";
 import { LARGE_CAP_UNIVERSE } from "@/lib/scan/large-cap-universe";
 import { edgeCardFor, edgeComputeDeadlineMs, edgePart, rotateForDate, shownTargets, EDGE_HISTORY_START, EDGE_PARTS } from "@/lib/cards/edgeCard";
 import { cardKindShown } from "@/lib/setups/cardRecords";
+import { barsQueryEnd } from "@/lib/data/timeliness";
 
 export const maxDuration = 60;
 
@@ -52,7 +53,7 @@ export async function GET(req: NextRequest) {
   }
 
   const symbols = edgePart(LARGE_CAP_UNIVERSE, part);
-  const end = provider.isLive ? new Date(now.getTime() - 16 * 60 * 1000) : null;
+  const end = barsQueryEnd({ assetClass: "us_equity", isLive: provider.isLive, source: provider.name, now: now.getTime() });
   let fetched;
   try {
     fetched = await provider.fetchBarsBatch(symbols, "1Day", new Date(`${EDGE_HISTORY_START}T00:00:00Z`), end, "us_equity");

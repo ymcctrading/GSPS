@@ -33,6 +33,7 @@ import { STRATEGY_MODE_LABELS, type StrategyModeId } from "@/lib/strategies/type
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { explainPlan, parsePlanParams } from "@/lib/strategies/explain";
 import { readTechnique } from "@/lib/strategies/compare";
+import { barsQueryEnd, closedShortBars } from "@/lib/data/timeliness";
 
 // Same reasoning as /api/bars and /api/indicators: a symbol fetch can queue
 // behind the shared per-provider rate limiter, and 3 retries with backoff on
@@ -74,17 +75,14 @@ export async function GET(req: NextRequest) {
   const provider = getMarketDataProvider();
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
   const start = new Date(Date.now() - TF_LOOKBACK_DAYS[timeframe] * 24 * 3600 * 1000);
-  const end =
-    assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   try {
-    const bars = await provider.fetchBars(
-      symbol,
+    // Levels are read from closed bars only (`closedShortBars`).
+    const bars = closedShortBars(
+      await provider.fetchBars(symbol, timeframe, start, end, assetClass, TF_MAX_BARS[timeframe]),
       timeframe,
-      start,
-      end,
       assetClass,
-      TF_MAX_BARS[timeframe],
     );
     if (!bars || bars.length === 0) {
       return NextResponse.json({ error: "No bar data available" }, { status: 404 });

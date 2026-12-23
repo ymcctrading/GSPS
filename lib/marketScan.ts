@@ -49,7 +49,7 @@ import { readTrend } from "@/lib/analysis/trend";
 import { rangeMidpoint } from "@/lib/gann/retracement";
 import { etDateKey } from "@/lib/market/session";
 import { discoverUniverse, type DiscoveryReading } from "@/lib/scanner/discovery";
-import { resolveFeedPolicy } from "@/lib/data/timeliness";
+import { resolveFeedPolicy, barsQueryEnd } from "@/lib/data/timeliness";
 import { atr } from "@/lib/analysis/pivots";
 import { computeFanLines } from "@/lib/gann/fans";
 import { computeVolumeClimax } from "@/lib/gann/volumeClimax";
@@ -1209,7 +1209,7 @@ export async function runMarketScan(
 
   // Coarse pass: daily bars for trend/level context.
   const yearAgo = new Date(Date.now() - 365 * 24 * 3600 * 1000);
-  const end = new Date(Date.now() - 16 * 60 * 1000);
+  const end = barsQueryEnd({ assetClass: "us_equity", isLive: provider.isLive, source: provider.name });
 
   // Batched where the provider supports it: one request per timeframe for the
   // whole universe instead of one per symbol. `runMarketScan` scanning 100+
@@ -1310,7 +1310,7 @@ export async function runMarketScan(
     const delayMs = resolveFeedPolicy({ assetClass: "us_equity", isLive: true, source: "alpaca", env: process.env }).contractualDelayMs;
     const evaluatedAt = new Date();
     // The fetch ended at `end`; with no feed delay the session is observed through that end too.
-    const observedThrough = new Date(Math.min(end.getTime(), evaluatedAt.getTime() - delayMs));
+    const observedThrough = new Date(Math.min(end?.getTime() ?? Infinity, evaluatedAt.getTime() - delayMs));
     discoveries = discoverUniverse(dailyBatch, { evaluatedAt, observedThrough, delayMs });
     mark("discovery", `${discoveries.length} stocks in ${Date.now() - discoveryStarted}ms`);
   }

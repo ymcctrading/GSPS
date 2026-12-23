@@ -8,6 +8,7 @@ import { getMarketDataProvider } from "@/lib/data/provider";
 import { calculateMACD, calculateRSI } from "@/lib/analysis/indicators";
 import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { TF_LOOKBACK_DAYS, TF_MAX_BARS, parseTimeframe } from "@/lib/timeframe";
+import { barsQueryEnd } from "@/lib/data/timeliness";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -23,8 +24,7 @@ export async function GET(req: NextRequest) {
   const provider = getMarketDataProvider();
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
   const start = new Date(Date.now() - TF_LOOKBACK_DAYS[timeframe] * 24 * 3600 * 1000);
-  const end =
-    assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   try {
     const bars = await provider.fetchBars(

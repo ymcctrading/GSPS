@@ -37,6 +37,7 @@ import { TF_LOOKBACK_DAYS, TF_MAX_BARS, parseTimeframe } from "@/lib/timeframe";
 import { compileCustomScript } from "@/lib/strategies/custom/compile";
 import { computeScriptPlotSeries } from "@/lib/strategies/custom/plot";
 import { explainCustomScript, parsePlanParams } from "@/lib/strategies/explain";
+import { barsQueryEnd, closedShortBars } from "@/lib/data/timeliness";
 
 // Same reasoning as /api/strategy-levels and /api/bars: a symbol fetch can
 // queue behind the shared per-provider rate limiter.
@@ -93,17 +94,14 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
   const provider = getMarketDataProvider();
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
   const start = new Date(Date.now() - TF_LOOKBACK_DAYS[timeframe] * 24 * 3600 * 1000);
-  const end =
-    assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   try {
-    const bars = await provider.fetchBars(
-      symbol,
+    // Levels are read from closed bars only (`closedShortBars`).
+    const bars = closedShortBars(
+      await provider.fetchBars(symbol, timeframe, start, end, assetClass, TF_MAX_BARS[timeframe]),
       timeframe,
-      start,
-      end,
       assetClass,
-      TF_MAX_BARS[timeframe],
     );
     if (!bars || bars.length === 0) {
       return NextResponse.json({ error: "No bar data available" }, { status: 404 });

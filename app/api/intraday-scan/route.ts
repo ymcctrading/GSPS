@@ -58,7 +58,7 @@ import { isCryptoSymbol, normalizeCryptoSymbol } from "@/lib/data/alpaca";
 import { atr } from "@/lib/analysis/pivots";
 import { equitySession, etParts } from "@/lib/market/session";
 import { readLiquidity } from "@/lib/scan/liquidity";
-import { barCloseAt, resolveFeedPolicy, timeframeForMinutes } from "@/lib/data/timeliness";
+import { barCloseAt, resolveFeedPolicy, timeframeForMinutes, barsQueryEnd } from "@/lib/data/timeliness";
 import { isEarlyClose } from "@/lib/market/calendar";
 import { completedDailyBars, INTRADAY_DAILY_FETCH_LIMIT, priorDailyClose } from "@/lib/scanner/priorClose";
 import { notifySubscribedUsers } from "@/lib/notifications/intradayDelivery";
@@ -1178,7 +1178,7 @@ async function prefetchBars(
       .filter((g) => g.symbols.length > 0)
       .map(async ({ assetClass, symbols }) => {
         const marketClosed = assetClass === "us_equity" && equitySession(now) === "closed";
-        const end = assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+        const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
         try {
           const [minute, baseline, daily] = await Promise.all([
             provider.fetchBarsBatch!(symbols, "1Min", daysAgo(marketClosed ? 6 : 2), end, assetClass),
@@ -1231,11 +1231,12 @@ async function buildInput(
   // bars instead of refusing to run at all (see pickSessionBars below).
   const marketClosed = assetClass === "us_equity" && equitySession(now) === "closed";
 
-  // Crypto has no feed delay. Free IEX stock data can't serve the most recent
-  // ~15 minutes, and asking for it returns an empty tail rather than an error —
-  // which would look like a symbol that stopped trading.
-  const end =
-    assetClass === "crypto" || !provider.isLive ? null : new Date(Date.now() - 16 * 60 * 1000);
+  // How recent a request may reach is the feed policy's (`barsQueryEnd`): up to
+  // now on a verified real-time feed and crypto; on a delayed feed, asking past
+  // its window returns an empty tail rather than an error, which would look
+  // like a symbol that stopped trading. A still-forming bar is dropped by
+  // `usableInput` before anything decides on it.
+  const end = barsQueryEnd({ assetClass, isLive: provider.isLive, source: provider.name });
 
   // A closed market can mean a weekend, or a holiday sitting right next to
   // one, so the minute-bar lookback is widened to find the last session that
@@ -1277,8 +1278,8 @@ async function buildInput(
       prevClose: priorDailyClose(dailyBars, sessionBars.sessionDate, crypto),
       quote: lastClose ? { price: last.c, at: lastClose.toISOString() } : null,
       // The baseline must cover exactly the window today's bars cover, not the
-      // window the wall clock covers. The free IEX feed can't serve the most
-      // recent ~15 minutes, so today's cumulative volume stops there while a
+      // window the wall clock covers. On a delayed feed the most recent
+      // ~15 minutes are not served, so today's cumulative volume stops there while a
       // baseline measured to `now` kept counting — which made every symbol read
       // roughly 0.5x normal through the morning and suppressed the alerts this
       // scanner exists to produce. Measure the baseline to the last bar we
