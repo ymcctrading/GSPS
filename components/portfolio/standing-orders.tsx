@@ -32,7 +32,7 @@ const STATUS_LABEL: Record<StandingRow["status"], string> = {
   placing: "Going in now",
   placed: "Went in",
   called_off: "Called off: price closed through the stop",
-  refused: "Not placed",
+  refused: "Stopped",
   expired: "Ended at the close without confirming",
   cancelled: "Cancelled",
 };
@@ -40,6 +40,8 @@ const STATUS_LABEL: Record<StandingRow["status"], string> = {
 export function StandingOrders({ refreshKey = 0, onCount }: { refreshKey?: number; onCount?: (waiting: number) => void }) {
   const [rows, setRows] = useState<StandingRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Kept apart from the list's own error, which the reload after a cancel clears.
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const [reloadKey, setReloadKey] = useState(0);
@@ -66,11 +68,14 @@ export function StandingOrders({ refreshKey = 0, onCount }: { refreshKey?: numbe
 
   async function cancel(id: string) {
     setBusy(id);
+    setCancelError(null);
     try {
       const res = await fetch(`/api/standing-orders?id=${encodeURIComponent(id)}`, { method: "DELETE" });
       const body = await res.json();
-      if (!res.ok) setError(body.error ?? `HTTP ${res.status}`);
+      if (!res.ok) setCancelError(body.error ?? `HTTP ${res.status}`);
       setReloadKey((k) => k + 1);
+    } catch {
+      setCancelError("Couldn't reach GSPS to cancel this order, so it may still be waiting. Try again.");
     } finally {
       setBusy(null);
     }
@@ -90,6 +95,7 @@ export function StandingOrders({ refreshKey = 0, onCount }: { refreshKey?: numbe
   return (
     <div className="flex flex-col gap-3">
       {error && <p className="text-sm text-bear" role="alert">{error}</p>}
+      {cancelError && <p className="text-sm text-bear" role="alert">{cancelError}</p>}
       {rows.map((r) => (
         <div key={r.id} className="rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-start justify-between gap-2">

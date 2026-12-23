@@ -58,10 +58,10 @@ create policy "own standing orders cancel" on public.standing_orders
   with check (auth.uid () = user_id and status = 'cancelled');
 
 -- 8 minutes after each closed 15-minute bar, in the UTC hours 13-21 on
--- weekdays, which hold the regular session in EDT and EST. The sweep sends
--- nothing outside the regular session (it only ends rows past their close
--- then). Minutes 8, 23, 38 and 53 hold no other scheduled job but the
--- every-minute ones (cron.job read 2026-12-23): the first cut, minutes 1, 16,
--- 31 and 46, started on top of the market scan at 0 and 30, while the app host
--- was going down in market hours.
+-- weekdays, which hold the regular session in EDT and EST. Outside the regular
+-- session the sweep sends no stock order (it only ends rows past their close).
+-- Minutes 8, 23, 38 and 53 hold no other scheduled job but the every-minute
+-- ones (cron.job read 2026-12-23). The first cut ran at 1, 16, 31 and 46, and
+-- its 1 and 31 started a minute after the market scan, while the app host was
+-- going down in market hours.
 select cron.schedule('gsps-standing-orders', '8,23,38,53 13-21 * * 1-5', $$select gsps_ops.call_endpoint('/api/standing-orders/sweep')$$);

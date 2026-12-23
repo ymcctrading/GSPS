@@ -18,8 +18,8 @@
  * confirms, placement sends it at the market with its stop and targets.
  *
  * Why it is held here and not rested as a limit at the broker: the entry goes
- * at the market once confirmed, never at a fixed price (
- * ref: SRC-007 pp.43-45), on the reaction after the crossing (ref: SRC-004
+ * at the market once confirmed, never at a fixed price (ref:
+ * SRC-007 pp.43-45), on the reaction after the crossing (ref: SRC-004
  * pp.20, 46-47). So the fill is near the advertised entry, not fixed on it.
  *
  * How long it stands: through the session it was set for, until the close
@@ -229,10 +229,13 @@ export function standingNotice(row: StandingOrderRow, outcome: Exclude<SweepOutc
         body: `The entry didn't confirm before the close, so your standing order to ${verb} ${head} ended. Nothing was placed.`,
       };
     case "refused":
+      // Says only that it stopped, and why: placement checks position limits
+      // and capital before the confirmation, so the entry may not have
+      // confirmed; and an interrupted send may have gone in.
       return {
         ...base,
-        title: `${row.symbol}: standing order not placed`,
-        body: `The entry confirmed, but your standing order to ${verb} ${head} couldn't be placed: ${detail ?? "it was refused."}`,
+        title: `${row.symbol}: standing order stopped`,
+        body: `Your standing order to ${verb} ${head} stopped. ${detail ?? "The order was refused. Nothing was placed."}`,
       };
   }
 }

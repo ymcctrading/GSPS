@@ -260,6 +260,21 @@ describe("runStandingOrderSweep", () => {
 });
 
 describe("runStandingOrderSweep: guards from review", () => {
+  it("a limit refusal's notice gives the reason and never claims the entry confirmed", async () => {
+    const db = fakeDb({ standing_orders: [seedRow()] });
+    const notify = vi.fn<(id: string, notice: { title: string; body: string }) => Promise<undefined>>(async () => undefined);
+    const error = "You already hold 5 stocks. GSPS trades at most 5 stocks at once, so close one before opening TEM. Nothing was placed.";
+    await runStandingOrderSweep(db as unknown as SupabaseClient, {
+      place: async () => ({ status: 409, body: { code: "position_limit", error } }),
+      notify,
+      now: at,
+    });
+    const notice = notify.mock.calls[0][1];
+    expect(notice.title).toBe("TEM: standing order stopped");
+    expect(notice.body).toBe(`Your standing order to buy 6 TEM stopped. ${error}`);
+    expect(notice.body).not.toMatch(/confirmed/i);
+  });
+
   it("sends nothing outside the regular session, so a confirmed entry never rests as a limit", async () => {
     const db = fakeDb({ standing_orders: [seedRow()] });
     const place = vi.fn();
