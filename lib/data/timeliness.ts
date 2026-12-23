@@ -127,6 +127,13 @@ export function barsQueryEnd(args: {
 export const SHORT_BAR_MAX_MS = 15 * 60_000;
 
 /**
+ * How long after its close a short bar counts as final (an engineering figure):
+ * the feed finished a minute about 3 seconds after it ended (2026-12-08), and a
+ * response read then can be reused for the bar cache's 15 seconds (`./http`).
+ */
+export const BAR_SETTLE_MS = 20_000;
+
+/**
  * Drop a still-forming equity bar of 15 minutes or less, for a surface that
  * decides on bars (a scan, a plan, levels), never for a chart that shows them.
  * With the window ending 16 minutes back, such a bar always arrived closed;
@@ -148,7 +155,7 @@ export function closedShortBars<T extends Bar>(
   if (assetClass === "crypto" || !(interval > 0) || interval > SHORT_BAR_MAX_MS) return [...bars];
   return bars.filter((b) => {
     const close = barCloseAt(b.t, timeframe, assetClass);
-    return close != null && close.getTime() <= requestedAt;
+    return close != null && close.getTime() + BAR_SETTLE_MS <= requestedAt;
   });
 }
 

@@ -65,4 +65,12 @@ describe("execution bars end at the newest closed bar", () => {
     const read = spies.rank.mock.calls[0][0] as { closedExecutionBars: Bar[] };
     expect(read.closedExecutionBars.at(-1)?.t).toBe(LAST_CLOSED);
   });
+
+  it("crypto, not filtered in the fetch, still leaves its final bar out in the scan", async () => {
+    const { execution } = await fetchAllTimeframes("BTC/USD", "crypto", "15Min");
+    expect(execution.at(-1)?.t).toBe(FORMING);
+    await scanTicker("BTC/USD");
+    const read = spies.rank.mock.calls[0][0] as { closedExecutionBars: Bar[] };
+    expect(read.closedExecutionBars.at(-1)?.t).toBe(LAST_CLOSED);
+  });
 });

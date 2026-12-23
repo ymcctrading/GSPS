@@ -46,10 +46,11 @@ describe("closedShortBars", () => {
     ]);
   });
 
-  it("drops a 15-minute bar until its close, then keeps it", () => {
+  it("drops a 15-minute bar until it has closed and settled, then keeps it", () => {
     const q = [bar("2026-12-23T17:00:00Z"), bar("2026-12-23T17:15:00Z")];
     expect(closedShortBars(q, "15Min", "us_equity", NOW).map((b) => b.t)).toEqual(["2026-12-23T17:00:00Z"]);
-    expect(closedShortBars(q, "15Min", "us_equity", Date.parse("2026-12-23T17:30:00Z"))).toHaveLength(2);
+    expect(closedShortBars(q, "15Min", "us_equity", Date.parse("2026-12-23T17:30:01Z"))).toHaveLength(1);
+    expect(closedShortBars(q, "15Min", "us_equity", Date.parse("2026-12-23T17:30:20Z"))).toHaveLength(2);
   });
 
   it("leaves longer bars and crypto as every surface read them before", () => {
