@@ -3,8 +3,12 @@
 -- role with SET LOCAL ROLE, so a write fails twice: 25006 (read-only transaction)
 -- and 42501 (permission denied). The role cannot log in and has no password.
 --
--- It can read only the named columns of three tables, and nothing else:
+-- This file grants it only the named columns of three tables:
 --   paper_mirror_events, daily_scans, coarse_gate_telemetry.
+-- Like every role, it also keeps what Postgres and its extensions give to PUBLIC. Here
+-- that includes the pg_net functions and tables in schema net, which can queue web
+-- requests. The read-only transaction blocks those writes, and the job's query check
+-- allows only a short list of functions. No function in schema public is open to PUBLIC.
 -- All three have row level security on (0001, 0019, 0154), so each gets one
 -- SELECT policy for this role. No INSERT, UPDATE or DELETE policy is added.
 --
@@ -24,7 +28,17 @@ begin
 end
 $$;
 -- Restated every time, so a role that already existed carries exactly these attributes.
-alter role night_review_ro nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls password null;
+-- The superuser attribute is not named: only a superuser may name it, even to turn it off, and
+-- production's postgres is not one. A role it creates is never a superuser; the check below proves it.
+alter role night_review_ro nologin noinherit nocreatedb nocreaterole noreplication nobypassrls password null;
+
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'night_review_ro' and (rolsuper or rolbypassrls or rolcanlogin)) then
+    raise exception 'night_review_ro must not be a superuser, bypass row level security or log in';
+  end if;
+end
+$$;
 
 -- The session that runs the review (postgres) may SET ROLE to it, and does not inherit its rights
 -- (Postgres 16+ membership options; stated explicitly, not left to defaults).
