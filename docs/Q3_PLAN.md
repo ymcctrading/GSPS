@@ -242,6 +242,7 @@ another name, so it is not built as copying.
 | Resend paid tier | About $20 a month | The weekly and evening digests by email for every member past the free plan's 100 a day |
 | Put/call data | A paid options-data feed | Only if Chuck wants it, as a chart tool |
 | Moderation service | Optional; free tooling may be enough at small scale | Public notes and lists |
+| Market-data display permission (owner, 2026-12-23: "not until we are done testing. But please add it to the Q3 tasks") | Once testing is done: a letter to Alpaca, drafted for Chuck to send, asking for written permission to show its data to members | Written clearance for the prices members see |
 
 ## Open questions for Chuck (no the method answer)
 

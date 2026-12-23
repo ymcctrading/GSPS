@@ -419,6 +419,7 @@ trail (#668, Q4).
 | Dashboard customisation | Theme switch (#562) and show, hide and reorder sections (#595). A drag-and-drop grid is held until members ask |
 | Weekly digest | Built (#595), by the bell and push; email past the free quota needs Resend's paid tier |
 | School carries every rule the product shows | Open. Mrs. Bear and Mr. Bull appear in parts of the curriculum (`lib/school/curriculum.ts`), not every lesson |
+| Market-data display permission | Added 2026-12-23 (owner). Not started, on purpose: after testing is done, draft a letter for Chuck to send Alpaca asking for written permission to show its data to members (`docs/Q3_PLAN.md`, "Paid items and accounts") |
 
 **Q4 (May to Jul 2027)**
 
