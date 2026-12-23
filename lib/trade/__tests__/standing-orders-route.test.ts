@@ -73,3 +73,16 @@ describe("POST /api/orders: an entry waiting to confirm", () => {
     expect(res.status).toBe(409);
   });
 });
+
+describe("POST /api/orders: a second order on the same stock and side", () => {
+  it("is not kept, and says so (409)", async () => {
+    placeSimulatedOrder.mockResolvedValue({ status: 409, body: { code: "awaiting_confirmation", stage: "broken", error: "wait" } });
+    saveStandingOrder.mockResolvedValue({
+      row: { id: "s1", symbol: "TEM", side: "buy", qty: 6, entry_price: 70.5, expires_at: "2026-12-23T21:00:00.000Z" },
+      existing: true,
+    });
+    const res = await POST(req());
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("wasn't saved");
+  });
+});

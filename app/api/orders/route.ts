@@ -46,13 +46,21 @@ export async function POST(req: NextRequest) {
     const saved = await saveStandingOrder(createServiceClient(), user.id, parsed.data, {
       note: typeof placed.body.error === "string" ? placed.body.error : undefined,
     });
+    if ("row" in saved && saved.existing) {
+      // One standing order per stock and side: this one is not kept.
+      return NextResponse.json(
+        {
+          error: `You already have a standing order for ${saved.row.symbol} waiting, so this one wasn't saved. Cancel that one in Portfolio to set a new one.`,
+          code: "awaiting_confirmation",
+        },
+        { status: 409 },
+      );
+    }
     if ("row" in saved) {
       return NextResponse.json(
         {
-          standing: { id: saved.row.id, existing: saved.existing, expiresAt: saved.row.expires_at },
-          message: saved.existing
-            ? `You already have a standing order for ${saved.row.symbol} waiting. ${standingSetMessage(saved.row)}`
-            : standingSetMessage(saved.row),
+          standing: { id: saved.row.id, existing: false, expiresAt: saved.row.expires_at },
+          message: standingSetMessage(saved.row),
         },
         { status: 202 },
       );

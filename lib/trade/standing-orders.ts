@@ -18,7 +18,7 @@
  * confirms, placement sends it at the market with its stop and targets.
  *
  * Why it is held here and not rested as a limit at the broker: the entry goes
- * at the market once confirmed, never at a fixed price (never-failing rule 9,
+ * at the market once confirmed, never at a fixed price (
  * ref: SRC-007 pp.43-45), on the reaction after the crossing (ref: SRC-004
  * pp.20, 46-47). So the fill is near the advertised entry, not fixed on it.
  *
@@ -348,7 +348,7 @@ export async function runStandingOrderSweep(
     } catch (err) {
       // Thrown before an answer: treated like an unreadable feed, tried again next bar.
       console.error(`[standing-orders] ${row.id} threw:`, err);
-      await finish(supabase, row, "waiting", { note: "Couldn't check the entry this time; trying again on the next bar." });
+      await finish(supabase, row, "waiting", { note: "Couldn't check the entry this time; trying again on the next bar." }, "placing", 3);
       counts.waiting++;
       continue;
     }
