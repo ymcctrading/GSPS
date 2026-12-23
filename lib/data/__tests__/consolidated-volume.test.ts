@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bar } from "@/lib/types";
-import { CONSOLIDATED_DELAY_MS, consolidatedEnd, packSeries, withConsolidatedVolume as convert } from "@/lib/data/consolidatedVolume";
+import { CONSOLIDATED_DELAY_MS, consolidatedEnd, packSeries, WholeSeriesCache, withConsolidatedVolume as convert } from "@/lib/data/consolidatedVolume";
 import { __resetWholeSeriesCache, alpacaProvider, fetchBars } from "@/lib/data/alpaca";
 import { __resetMarketDataCache } from "@/lib/data/http";
 import { meetsLiquidityFloor, readLiquidity } from "@/lib/scan/liquidity";
@@ -104,10 +104,14 @@ describe("the provider's daily bars", () => {
   const calls: URL[] = [];
   let sipStatus = 200;
   let split = 1;
+  let refuse = "";
+  let sipHangs = false;
   beforeEach(() => {
     __resetMarketDataCache();
     __resetWholeSeriesCache();
     split = 1;
+    refuse = "";
+    sipHangs = false;
     process.env.ALPACA_API_KEY = "k";
     process.env.ALPACA_API_SECRET = "s";
     calls.length = 0;
@@ -117,6 +121,8 @@ describe("the provider's daily bars", () => {
       const url = new URL(String(input));
       calls.push(url);
       const sip = url.searchParams.get("feed") === "sip";
+      if (sip && sipHangs) return new Promise<Response>(() => {});
+      if (sip && refuse && url.searchParams.get("symbols")!.split(",").includes(refuse)) return Promise.resolve(new Response("{}", { status: 429 }));
       if (sip && sipStatus !== 200) return Promise.resolve(new Response("{}", { status: sipStatus }));
       const bars = Object.fromEntries(
         url.searchParams.get("symbols")!.split(",").map((s) => [s, DAYS.map((d) => bar(d, (sip ? 2_000_000 : 100_000) * split, 200 / split)).reverse()]),
@@ -150,6 +156,32 @@ describe("the provider's daily bars", () => {
     const many = await alpacaProvider.fetchBarsBatch!(["NTAP"], "1Day", start, end, "us_equity");
     expect(many.get("NTAP")!.every((b) => b.v === 100_000)).toBe(true);
     expect(console.warn).toHaveBeenCalled();
+  });
+
+  it("lose only a failed request's own symbols, not the whole universe's", async () => {
+    const universe = Array.from({ length: 150 }, (_, i) => `S${i}`);
+    const year = new Date("2025-12-22T00:00:00Z");
+    refuse = "S0";
+    const out = await alpacaProvider.fetchBarsBatch!(universe, "1Day", year, end, "us_equity");
+    const whole = universe.filter((s) => out.get(s)![0].v === 2_000_000);
+    expect(out.get("S0")![0].v).toBe(100_000);
+    expect(whole.length).toBeGreaterThan(100);
+    expect(whole).toContain("S149");
+  });
+
+  it("on the server, wait only so long for a slow volume read; a script waits for it", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("NEXT_RUNTIME", "nodejs");
+    sipHangs = true;
+    const got = alpacaProvider.fetchBars("NTAP", "1Day", start, end, "us_equity");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect((await got)[0].v).toBe(100_000);
+    vi.stubEnv("NEXT_RUNTIME", "");
+    let settled = false;
+    void alpacaProvider.fetchBars("TEM", "1Day", start, end, "us_equity").then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).toBe(false);
+    vi.unstubAllEnvs();
   });
 
   it("are the only read changed: intraday bars, crypto and direct fetchBars stay on one feed", async () => {
@@ -202,6 +234,23 @@ describe("the provider's daily bars", () => {
       expect(sipCalls()).toBe(2);
     });
 
+    it("once for windows a few hours apart, as the scan's two passes ask", async () => {
+      const ago = (days: number) => new Date(Date.now() - days * 86_400_000);
+      await alpacaProvider.fetchBars("NTAP", "1Day", ago(365), null, "us_equity");
+      await alpacaProvider.fetchBars("NTAP", "1Day", ago(365.25), null, "us_equity");
+      expect(sipCalls()).toBe(1);
+    });
+
+    it("falls back to the last series kept when a later read fails, unless the stock has split", async () => {
+      await live();
+      sipStatus = 429;
+      at("2026-12-24T15:00:00Z");
+      expect((await live())[0].v).toBe(2_000_000);
+      split = 4;
+      at("2026-12-24T15:05:00Z");
+      expect((await live())[0].v).toBe(400_000);
+    });
+
     it("again after a failed read, which is never kept", async () => {
       sipStatus = 403;
       expect((await live())[0].v).toBe(100_000);
@@ -209,5 +258,24 @@ describe("the provider's daily bars", () => {
       at("2026-12-23T17:01:00Z");
       expect((await live())[0].v).toBe(2_000_000);
     });
+  });
+});
+
+describe("WholeSeriesCache", () => {
+  const from = new Date(NOON - 40 * 86_400_000);
+  it("never keeps an empty answer", () => {
+    const cache = new WholeSeriesCache();
+    cache.set("NTAP", from, NOON, packSeries([]));
+    expect(cache.get("NTAP", from, NOON)).toBeUndefined();
+  });
+  it("starts again rather than growing past its size", () => {
+    const cache = new WholeSeriesCache(10);
+    const two = packSeries([bar("2026-12-21", 1), bar("2026-12-22", 1)]);
+    cache.set("A", from, NOON, two);
+    cache.set("A", from, NOON, two);
+    expect(cache.get("A", from, NOON)).toBe(two);
+    cache.set("B", from, NOON, two);
+    expect(cache.get("A", from, NOON)).toBeUndefined();
+    expect(cache.get("B", from, NOON)).toBe(two);
   });
 });

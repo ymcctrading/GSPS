@@ -20,7 +20,9 @@
  *
  * A series is converted whole or not at all. With no consolidated read, or no
  * session on both feeds to measure the share from, every bar keeps the
- * one-exchange figure, so no average or ratio ever mixes the two.
+ * one-exchange figure, so no average or ratio ever mixes the two. Weekly and
+ * monthly bars stay on the one feed: volume summed from daily bars must never be
+ * compared with theirs.
  */
 
 import type { Bar } from "@/lib/types";
@@ -86,12 +88,12 @@ export function withConsolidatedVolume(bars: Bar[], whole: WholeSeries | undefin
   return bars.map((b, i) => ({ ...b, v: volumes[i] ?? Math.round(b.v * scale) }));
 }
 
-/** Kept windows no longer than this; a replay's years are read once and not kept. */
-const KEEP_MAX_DAYS = 420;
-/** Stocks kept at once, over twice the universe. */
-const KEEP_MAX_STOCKS = 2_000;
+/** Numbers kept at once, about 16 MB: a year of the whole universe is under a third of it. */
+const KEEP_MAX_VALUES = 2_000_000;
 /** A kept close this far from the live one means the stock has split since it was read. */
 const SPLIT_TOLERANCE = 0.1;
+/** Read this much further back than asked, so windows a few hours apart (365 days, 365.25) share one read. */
+export const KEEP_PAD_MS = 7 * 86_400_000;
 
 /**
  * Consolidated sessions already read, so the second feed costs each stock two
@@ -100,15 +102,17 @@ const SPLIT_TOLERANCE = 0.1;
  */
 export class WholeSeriesCache {
   private readonly kept = new Map<string, { phase: string; from: number; series: WholeSeries }>();
+  private values = 0;
+
+  constructor(private readonly maxValues = KEEP_MAX_VALUES) {}
 
   private phase(now: number): string {
     return `${etDateKey(new Date(now))}:${todayFinal(now)}`;
   }
 
   /** Only a window that runs up to now, on today's symbols, can be reused. */
-  static keeps(start: Date, end: Date | null, now: number, asOf?: string): boolean {
-    const reachesNow = end === null || end.getTime() >= now - CONSOLIDATED_DELAY_MS - 60_000;
-    return !asOf && reachesNow && now - start.getTime() <= KEEP_MAX_DAYS * 86_400_000;
+  static keeps(end: Date | null, now: number, asOf?: string): boolean {
+    return !asOf && (end === null || end.getTime() >= now - CONSOLIDATED_DELAY_MS - 60_000);
   }
 
   get(symbol: string, start: Date, now: number): WholeSeries | undefined {
@@ -116,13 +120,24 @@ export class WholeSeriesCache {
     return hit && hit.phase === this.phase(now) && hit.from <= start.getTime() ? hit.series : undefined;
   }
 
-  set(symbol: string, start: Date, now: number, series: WholeSeries): void {
-    if (this.kept.size >= KEEP_MAX_STOCKS && !this.kept.has(symbol)) this.kept.clear();
-    this.kept.set(symbol, { phase: this.phase(now), from: start.getTime(), series });
+  /** The last series read, however old: what a failed read falls back to. Its missing sessions are scaled. */
+  last(symbol: string): WholeSeries | undefined {
+    return this.kept.get(symbol)?.series;
+  }
+
+  set(symbol: string, from: Date, now: number, series: WholeSeries): void {
+    if (series.length === 0) return;
+    this.values += series.length - (this.kept.get(symbol)?.series.length ?? 0);
+    if (this.values > this.maxValues) {
+      this.kept.clear();
+      this.values = series.length;
+    }
+    this.kept.set(symbol, { phase: this.phase(now), from: from.getTime(), series });
   }
 
   clear(): void {
     this.kept.clear();
+    this.values = 0;
   }
 }
 

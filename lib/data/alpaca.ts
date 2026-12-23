@@ -15,7 +15,7 @@ import { ALPACA_PROVIDER_LABEL, cachedFetch, fetchWithRetry, MarketDataError } f
 import type { AlertQuote } from "@/lib/alerts/rules";
 import { equitySession, etDateKey } from "@/lib/market/session";
 import { isCryptoSymbol as isCrypto } from "@/lib/market/cryptoSymbol";
-import { consolidatedEnd, packSeries, sameUnits, WholeSeriesCache, withConsolidatedVolume, type WholeSeries } from "./consolidatedVolume";
+import { consolidatedEnd, KEEP_PAD_MS, packSeries, sameUnits, WholeSeriesCache, withConsolidatedVolume, type WholeSeries } from "./consolidatedVolume";
 
 const DATA_BASE = "https://data.alpaca.markets";
 
@@ -824,56 +824,93 @@ export function __resetWholeSeriesCache() {
 }
 
 /**
- * The consolidated sessions behind each symbol's daily volume. Empty when they
- * can't be read: the bars then keep the real-time feed's own volume rather than
- * the whole read failing. Logged, because the volume floors read far too low
- * without it.
+ * The consolidated sessions behind each symbol's daily volume, handed to `take`
+ * a request's worth of symbols at a time, so one failed request costs only its
+ * own symbols. A failure is logged, never thrown: the volume floors read far
+ * too low without this, but prices still stand.
  */
-async function readWholeSeries(symbols: string[], start: Date, end: Date, asOf: string | undefined): Promise<Map<string, WholeSeries>> {
-  try {
-    const bars =
-      symbols.length === 1
-        ? new Map([[symbols[0], await fetchBars(symbols[0], "1Day", start, end, "us_equity", undefined, false, asOf, "sip")]])
-        : await fetchBarsBatch(symbols, "1Day", start, end, "us_equity", undefined, "sip");
-    return new Map([...bars].map(([sym, b]) => [sym, packSeries(b)]));
-  } catch (err) {
-    console.warn(
-      `[market-data] consolidated volume unavailable for ${symbols.length === 1 ? symbols[0] : `${symbols.length} symbols`}, ` +
-        `keeping one exchange's: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return new Map();
-  }
+async function readWholeSeries(
+  symbols: string[],
+  start: Date,
+  end: Date,
+  asOf: string | undefined,
+  take: (symbol: string, series: WholeSeries) => void,
+): Promise<void> {
+  const groups = chunk(symbols, batchChunkSize("1Day", start, end, "us_equity", PAGE_LIMIT));
+  await mapWithConcurrency(groups, CHUNK_CONCURRENCY, async (group) => {
+    try {
+      const bars =
+        group.length === 1
+          ? new Map([[group[0], await fetchBars(group[0], "1Day", start, end, "us_equity", undefined, false, asOf, "sip")]])
+          : await fetchBarsBatch(group, "1Day", start, end, "us_equity", undefined, "sip");
+      for (const [sym, b] of bars) take(sym, packSeries(b));
+    } catch (err) {
+      console.warn(
+        `[market-data] consolidated volume unavailable for ${group.length === 1 ? group[0] : `${group.length} symbols`}: ` +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
+  });
+}
+
+/** How long a page or a scan waits for the volume once its bars are in. */
+const WHOLE_VOLUME_GRACE_MS = 6_000;
+
+/**
+ * Wait for the volume read, but on the server no longer than the grace: a slow
+ * second feed must not cost a scan its prices. What arrives later is still kept
+ * for the next read. A script (a replay) always waits, so its result never
+ * depends on how fast the feed answered.
+ */
+async function withinGrace(read: Promise<void>): Promise<void> {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return read;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const grace = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, WHOLE_VOLUME_GRACE_MS);
+  });
+  await Promise.race([read, grace]);
+  clearTimeout(timer);
 }
 
 /**
  * Daily stock bars with the whole market's volume (`./consolidatedVolume`),
- * which is read alongside the bars themselves.
+ * which is read alongside the bars themselves. A stock whose volume can't be
+ * read uses the last series kept for it, and with none keeps the real-time
+ * feed's own.
  */
 async function withWholeVolume(symbols: string[], own: Promise<Map<string, Bar[]>>, start: Date, end: Date | null, asOf?: string): Promise<Map<string, Bar[]>> {
   const now = Date.now();
   const wholeEnd = consolidatedEnd(start, end, now);
   if (!wholeEnd || symbols.length === 0) return own;
-  const keeps = WholeSeriesCache.keeps(start, end, now, asOf);
+  const keeps = WholeSeriesCache.keeps(end, now, asOf);
+  const from = keeps ? new Date(start.getTime() - KEEP_PAD_MS) : start;
   const series = new Map<string, WholeSeries>();
-  const read = async (wanted: string[]) => {
-    if (wanted.length === 0) return;
-    for (const [sym, s] of await readWholeSeries(wanted, start, wholeEnd, asOf)) {
+  const read = (wanted: string[]) =>
+    readWholeSeries(wanted, from, wholeEnd, asOf, (sym, s) => {
       series.set(sym, s);
-      if (keeps) wholeSeriesCache.set(sym, start, now, s);
-    }
-  };
+      if (keeps) wholeSeriesCache.set(sym, from, now, s);
+    });
   const missing: string[] = [];
   for (const sym of symbols) {
     const kept = keeps ? wholeSeriesCache.get(sym, start, now) : undefined;
     if (kept) series.set(sym, kept);
     else missing.push(sym);
   }
-  const [bars] = await Promise.all([own, read(missing)]);
+  const reading = read(missing);
+  const bars = await own;
+  await withinGrace(reading);
   const fresh = new Set(missing);
   const split = symbols.filter((sym) => !fresh.has(sym) && !sameUnits(bars.get(sym) ?? [], series.get(sym)!));
-  for (const sym of split) series.delete(sym);
-  await read(split);
-  return new Map([...bars].map(([sym, b]) => [sym, withConsolidatedVolume(b, series.get(sym), now)]));
+  if (split.length > 0) {
+    for (const sym of split) series.delete(sym);
+    await withinGrace(read(split));
+  }
+  return new Map(
+    [...bars].map(([sym, b]) => {
+      const last = keeps && !series.has(sym) ? wholeSeriesCache.last(sym) : undefined;
+      return [sym, withConsolidatedVolume(b, series.get(sym) ?? (last && sameUnits(b, last) ? last : undefined), now)];
+    }),
+  );
 }
 
 const readsVolumeWhole = (timeframe: Timeframe, assetClass: AssetClass) => timeframe === "1Day" && assetClass === "us_equity";
