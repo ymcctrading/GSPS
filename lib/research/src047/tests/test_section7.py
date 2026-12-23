@@ -687,3 +687,21 @@ def test_end_of_window_closes_open_units():
     eng = Engine(s1_scenario(), cfg(close_all_at_end=True)).run()
     assert eng.pos == {} and any(t["reason"] == "end_of_window" for t in eng.trades)
     assert eng.daily[-1]["equity"] == pytest.approx(eng.cash)
+
+
+def test_pipeline_no_trade_arm_ties_cash_only_and_is_no_edge(tmp_path):
+    """Chuck 2026-12-23 (1): through run_window, an arm that never trades has net_return equal to the cash-only
+    total return computed the same way (same base: first daily equity), and the tie is labelled "no edge shown"."""
+    from src047 import run_study
+    data = {"X": Builder().flat(300).series(), "Y": Builder().flat(300, px=50.0).series()}   # no bar breaks out
+    irx = {d: 3.0 for d in data["X"].dates}
+    res = run_study.run_window(data, irx, data["X"].dates[-1], data["X"].dates[0], None, str(tmp_path / "r.json"),
+                               n_random=4)
+    cash_total = res["cash_only"]["total_return"]
+    assert cash_total > 0                                                    # the cash leg earned interest
+    for name, a in res["arms"].items():
+        assert a["trades"] == 0, name
+        assert a["net_return"] == cash_total, name                           # same base, exact tie
+        assert a["section9"]["arm_total_return"] == a["section9"]["cash_only_total_return"]
+        assert a["section9"]["tests"]["c_total_return_above_cash_only"] is False, name
+        assert a["section9"]["label"] == "no edge shown", name
