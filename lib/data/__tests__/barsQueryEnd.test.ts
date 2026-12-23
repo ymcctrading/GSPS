@@ -78,7 +78,7 @@ describe("no surface keeps its own 16-minute hold", () => {
         const full = path.join(dir, name);
         if (name === "__tests__" || name === "node_modules") continue;
         if (statSync(full).isDirectory()) walk(full);
-        else if (/\.(ts|tsx)$/.test(name) && /16 \* 60 \* 1000|16 \* 60_000/.test(readFileSync(full, "utf8"))) hits.push(path.relative(root, full));
+        else if (/\.(ts|tsx)$/.test(name) && /16\s*\*\s*60\s*\*\s*1000|16\s*\*\s*60_000|\b960_?000\b/.test(readFileSync(full, "utf8"))) hits.push(path.relative(root, full));
       }
     };
     walk(path.join(root, "lib"));

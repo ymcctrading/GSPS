@@ -58,7 +58,7 @@ import { isCryptoSymbol, normalizeCryptoSymbol } from "@/lib/data/alpaca";
 import { atr } from "@/lib/analysis/pivots";
 import { equitySession, etParts } from "@/lib/market/session";
 import { readLiquidity } from "@/lib/scan/liquidity";
-import { barCloseAt, resolveFeedPolicy, timeframeForMinutes, barsQueryEnd } from "@/lib/data/timeliness";
+import { barCloseAt, resolveFeedPolicy, timeframeForMinutes, barsQueryEnd, closedShortBars } from "@/lib/data/timeliness";
 import { isEarlyClose } from "@/lib/market/calendar";
 import { completedDailyBars, INTRADAY_DAILY_FETCH_LIMIT, priorDailyClose } from "@/lib/scanner/priorClose";
 import { notifySubscribedUsers } from "@/lib/notifications/intradayDelivery";
@@ -1265,6 +1265,10 @@ async function buildInput(
     // The quote is the last bar's close, at the time the bar closed (its
     // stamp is its open).
     const lastClose = lastTf ? barCloseAt(last.t, lastTf, assetClass) : null;
+    // The newest closed bar: with no feed hold the last bar is often still
+    // forming, and `usableInput` drops it from today's volume, so the
+    // baseline is measured through the same closed minute.
+    const lastClosed = (lastTf ? closedShortBars(sessionBars.bars, lastTf, assetClass, now.getTime()).at(-1) : undefined) ?? last;
     // Completed sessions only, keyed as the alert replay keys them
     // (lib/scanner/priorClose.ts): a crypto daily bar is the UTC day.
     const crypto = assetClass === "crypto";
@@ -1286,7 +1290,7 @@ async function buildInput(
       // actually received, against the same session the bars came from.
       volumeBaseline: volumeBaseline(
         baselineBars,
-        etParts(new Date(last.t)).minutes,
+        etParts(new Date(lastClosed.t)).minutes,
         sessionBars.sessionDate,
         2,
         assetClass === "us_equity",

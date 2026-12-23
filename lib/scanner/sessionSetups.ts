@@ -56,7 +56,8 @@ import { chooseSweepBasis } from "@/lib/scan/universeSweep";
 import { barSession, etDateKey, etParts } from "@/lib/market/session";
 import { isEarlyClose } from "@/lib/market/calendar";
 import { readStopBreach } from "@/lib/gann/stopBreach";
-import { CONTRACTUAL_EQUITY_DELAY_MS, sessionCloseAt } from "@/lib/data/timeliness";
+import { sessionCloseAt } from "@/lib/data/timeliness";
+import { feedDelayMs } from "@/lib/data/latency";
 
 /** 1:00 PM New York, an early close's last minute of trading, in minutes from midnight. */
 const EARLY_CLOSE_ET_MINUTES = 13 * 60;
@@ -264,12 +265,15 @@ const LATE_FEED_MARGIN_MS = 5 * 60_000;
  * `timeliness.ts#sessionCloseAt`) and the feed's contractual delay has passed,
  * with `LATE_FEED_MARGIN_MS` for a feed that runs a minute or so past it: a
  * stop broken at 3:50 PM is read the same evening, not the next morning.
- * Oldest first. Pure.
+ * The delay is the feed policy's (`feedDelayMs`: 0 on the verified real-time
+ * feed, owner 2026-12-23), never a fixed 15 minutes. Oldest first. Pure given
+ * `delayMs`.
  */
 export function closedBreachBars(
   bars: readonly { t: string; h: number; l: number; c: number }[],
   nowMs: number,
   kind: BreachBars["kind"] = "crypto",
+  delayMs: number = feedDelayMs("us_equity", true),
 ): { h: number; l: number; c: number }[] {
   const buckets = new Map<number, { h: number; l: number; c: number; last: number }>();
   for (const b of bars) {
@@ -298,7 +302,7 @@ export function closedBreachBars(
   const sessionOver = (start: number): boolean => {
     if (kind === "crypto") return false;
     const close = sessionCloseAt(etDateKey(new Date(start))).getTime();
-    return start + BREACH_BAR_MS >= close && nowMs >= close + CONTRACTUAL_EQUITY_DELAY_MS + LATE_FEED_MARGIN_MS;
+    return start + BREACH_BAR_MS >= close && nowMs >= close + delayMs + LATE_FEED_MARGIN_MS;
   };
   return [...buckets.entries()]
     .filter(([start]) => start + BREACH_BAR_MS <= lastPrint || sessionOver(start))

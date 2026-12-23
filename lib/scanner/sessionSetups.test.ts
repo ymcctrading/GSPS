@@ -162,6 +162,13 @@ describe("the sweep's stop test", () => {
     expect(closedBreachBars([at("2026-10-28T15:00:00Z", 1, 0.5)], Date.parse("2026-10-28T20:21:00Z"), "equity")).toHaveLength(0);
   });
 
+  it("waits only the margin on a feed with no delay (owner, 2026-12-23)", () => {
+    const early = [at("2026-11-27T17:50:00Z", 93, 90, 92)];
+    // 1 PM close (18:00 UTC) plus the 5-minute margin, no 15-minute delay
+    expect(closedBreachBars(early, Date.parse("2026-11-27T18:04:00Z"), "equity", 0)).toHaveLength(0);
+    expect(closedBreachBars(early, Date.parse("2026-11-27T18:06:00Z"), "equity", 0)).toEqual([{ h: 93, l: 90, c: 92 }]);
+  });
+
   it("ends an early close's session at 1 PM", () => {
     // 2026-11-27, the day after Thanksgiving: 1:30 PM New York is after the close.
     const bars = [at("2026-11-27T18:30:00Z", 1, 0.5)];
