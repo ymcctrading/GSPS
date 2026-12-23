@@ -24,6 +24,8 @@ import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
 import { capRefusal, capShares, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
+import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
+import { getUserTier } from "@/lib/tiers";
 
 export type ExecutionMode = "paper" | "live";
 export type AutomationMode = "system_plan" | "guided_custom";
@@ -121,6 +123,13 @@ export async function activateAutomationProfile(
   const eligibility = checkPlanEligibleForAutomation(plan);
   if (!eligibility.eligible) {
     return { ok: false, error: eligibility.blockReasons.join(" ") };
+  }
+
+  // Only a strategy on the registry, on paper, is ever automated. A short is
+  // left to its own study hold below, which logs it on the activation.
+  if (!isStudyOnlyShort(plan.direction)) {
+    const refusal = await planRefusal(supabase, userId, plan, args.executionMode);
+    if (refusal) return { ok: false, error: refusal };
   }
 
   const { data, error } = await supabase
@@ -292,6 +301,14 @@ export async function authorizeAutomatedOrder(
     return { authorized: false, reason: order.error };
   }
 
+  // The registry again, at the order itself: an activation made before a
+  // strategy was taken off the list, or made live, places nothing.
+  const refusal = await planRefusal(supabase, userId, plan, profile.execution_mode);
+  if (refusal) {
+    if (options.retry !== true) await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: refusal });
+    return { authorized: false, reason: refusal };
+  }
+
   // A retry of a resting entry (the portfolio manager's later passes) logs a
   // refusal only when it differs from the last one, so a plan waiting all
   // session for its reaction doesn't log the same sentence every pass.
@@ -313,6 +330,11 @@ export async function authorizeAutomatedOrder(
     orderId: result.orderId ?? null,
   });
   return { authorized: true, orderId: result.orderId ?? undefined };
+}
+
+/** Why the strategy registry refuses this plan to an auto-trader, or null. */
+async function planRefusal(supabase: SupabaseClient, userId: string, plan: TradePlan, mode: ExecutionMode): Promise<string | null> {
+  return autoTradeRefusal({ strategy: planStrategy(plan.direction), tier: await getUserTier(supabase, userId), mode });
 }
 
 /** The reason on this profile's latest refused placement, or null. */

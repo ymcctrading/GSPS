@@ -195,12 +195,11 @@ function EligiblePlanRow({ plan }: { plan: EligiblePlanSummary }) {
           </div>
           {executionMode === "live" && (
             <p className="rounded border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn">
-              Live mode submits a real broker order once activated. Execution mode cannot be
-              changed after activation.
+              Automated trading runs on paper only for now. Choose Paper to activate this plan.
             </p>
           )}
           {error && <p className="text-xs text-bear">{error}</p>}
-          <Button size="sm" onClick={activate} disabled={submitting}>
+          <Button size="sm" onClick={activate} disabled={submitting || executionMode === "live"}>
             {submitting ? "Activating…" : `Activate ${executionMode}`}
           </Button>
         </div>
