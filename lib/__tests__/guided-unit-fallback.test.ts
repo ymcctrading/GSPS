@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-const winningRun = vi.hoisted(() => ({ value: null as null | { consecutiveWins: number; streakProfitUsd: number } }));
+const winningRun = vi.hoisted(() => ({ value: null as null | { consecutiveWins: number; streakProfitUsd: number; paperStartingCapital: number } }));
 vi.mock("@/lib/brokers/simulator", async () => {
   const actual = await vi.importActual<typeof import("@/lib/brokers/simulator")>("@/lib/brokers/simulator");
   return {
@@ -27,7 +27,7 @@ describe("Guided sizing capital when the run of wins can't be read", () => {
     expect(a.riskCapital).toBe(STARTING_CASH);
   });
   it("with the run readable, doubles the unit once profits equal the starting capital", async () => {
-    winningRun.value = { consecutiveWins: 0, streakProfitUsd: 0 };
+    winningRun.value = { consecutiveWins: 0, streakProfitUsd: 0, paperStartingCapital: 100_000 };
     const a = await readGuidedAccount({} as SupabaseClient, "u1");
     expect(a.riskCapital).toBe(2 * STARTING_CASH);
   });

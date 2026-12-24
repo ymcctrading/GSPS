@@ -5,7 +5,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { createServiceClient } from "@/lib/supabase/server";
 import { getEntitlementPolicy, type EntitlementPolicy } from "@/lib/entitlements/policy";
 import { TIER_META } from "@/lib/tiers";
-import { PRACTICE_STARTING_CASH, PRACTICE_TIERS, listPracticeAccounts, type PracticeTier } from "@/lib/demo/practice";
+import { DEFAULT_STARTING_CASH } from "@/lib/portfolio/startingCash";
+import { TIER_PAPER_FIGURES } from "@/lib/demo/tierFigures";
+import { PRACTICE_TIERS, listPracticeAccounts, type PracticeTier } from "@/lib/demo/practice";
 
 export const metadata = {
   title: "Practice accounts — GSPS",
@@ -26,6 +28,7 @@ export const dynamic = "force-dynamic";
 
 interface PracticeRecord {
   cash: number | null;
+  startingCash: number;
   /** Latest equity mark (cash plus open positions at market), when recorded. */
   equity: { value: number; at: string } | null;
   closed: number;
@@ -43,7 +46,7 @@ async function readRecords(): Promise<Map<string, PracticeRecord>> {
     await Promise.all(
       accounts.map(async ({ userId, tier }) => {
         const [cashRes, tradesRes, openRes, markRes] = await Promise.all([
-          service.from("paper_accounts").select("cash").eq("user_id", userId).maybeSingle(),
+          service.from("paper_accounts").select("cash, starting_cash").eq("user_id", userId).maybeSingle(),
           // Every closed trade: a pending row is still open.
           service.from("trade_logs").select("outcome, profit_loss_dollars").eq("user_id", userId).eq("mode", "paper").not("outcome", "is", null).neq("outcome", "pending"),
           service.from("positions").select("id", { count: "exact", head: true }).eq("user_id", userId),
@@ -58,6 +61,7 @@ async function readRecords(): Promise<Map<string, PracticeRecord>> {
         const mark = markRes.data as { equity: number | string; recorded_at: string } | null;
         const trades = (tradesRes.data ?? []) as { outcome: string; profit_loss_dollars: number | string | null }[];
         out.set(tier.slug, {
+          startingCash: Number((cashRes.data as { starting_cash?: number | string } | null)?.starting_cash ?? DEFAULT_STARTING_CASH),
           cash: cashRes.data ? Number((cashRes.data as { cash: number | string }).cash) : null,
           equity: mark ? { value: Number(mark.equity), at: mark.recorded_at } : null,
           closed: trades.length,
@@ -117,7 +121,7 @@ function PracticeCard({ practice, record }: { practice: PracticeTier; record: Pr
                 {record.closed} closed trade{record.closed === 1 ? "" : "s"}: {record.wins} won, {record.losses} lost
                 {record.closed - record.wins - record.losses > 0 ? `, ${record.closed - record.wins - record.losses} even` : ""}
               </li>
-              <li>Realised P&amp;L {usd(record.realized)} on {usd(PRACTICE_STARTING_CASH)} to start</li>
+              <li>Realised P&amp;L {usd(record.realized)} on {usd(record.startingCash)} to start</li>
               <li>{record.open} open position{record.open === 1 ? "" : "s"}</li>
               {record.open === 0 && record.cash !== null ? (
                 <li>Account value {usd(record.cash)}</li>
@@ -131,7 +135,7 @@ function PracticeCard({ practice, record }: { practice: PracticeTier; record: Pr
               )}
             </ul>
           ) : (
-            <p className="mt-1 text-muted">Not opened yet: it starts with {usd(PRACTICE_STARTING_CASH)} of paper money the first time someone opens it.</p>
+            <p className="mt-1 text-muted">Not opened yet: it starts with {usd(TIER_PAPER_FIGURES[practice.tier].startingCash)} of paper money the first time someone opens it.</p>
           )}
         </div>
         <form action="/api/demo/open" method="post" className="mt-auto">

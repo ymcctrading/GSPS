@@ -59,6 +59,7 @@ import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { getInstrumentReference } from "@/lib/data/instrumentReference";
 import { etDateKey } from "@/lib/market/session";
 import { readPyramidAdd, readStoredLots, wholeLineStop, type PyramidLot } from "@/lib/gann/pyramid";
+import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
 import { OrderSchema, placeSimulatedOrder } from "@/lib/trade/place-order";
 import { readGannRulePrefs } from "@/lib/trade/away-notice";
 import { awayReminderDue, restReminderDue } from "@/lib/gann/traderPrefs";
@@ -343,6 +344,13 @@ async function addToLine(
   if (!parsed.success) {
     await release();
     run.errors.push(`${symbol}: the add couldn't be expressed as an order (${parsed.error.message}).`);
+    return;
+  }
+  // An add is new risk, so the day's loss limit holds it (lib/risk/dailyLossLimit.ts).
+  const dayHold = await dailyLossHold(supabase, line.user_id);
+  if (dayHold) {
+    await release();
+    run.notes.push(`${symbol}: pyramid add of ${addQty} not placed. ${dayHold.reason}`);
     return;
   }
   const placed = await placeSimulatedOrder(supabase, line.user_id, parsed.data, { automated: true });

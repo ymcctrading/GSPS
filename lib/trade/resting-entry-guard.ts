@@ -39,6 +39,7 @@ import { isProtectiveOrder } from "@/lib/trade/kill-switch";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { capitalRuleRefusal, riskTenthRefusal, type CapitalRuleRefusal } from "@/lib/risk/gannCapital";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
+import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
 import { readProfitCeiling } from "@/lib/risk/profitPeak";
 
 /**
@@ -48,10 +49,10 @@ import { readProfitCeiling } from "@/lib/risk/profitPeak";
  */
 export function paperTradingUnit(
   equity: number,
-  run: { consecutiveWins: number; streakProfitUsd: number } | null,
+  run: { consecutiveWins: number; streakProfitUsd: number; paperStartingCapital?: number } | null,
 ): number {
   const e = Math.max(equity, 0);
-  return run ? gannRiskCapital({ equity: e, startingCapital: STARTING_CASH, ...run }).capital : Math.min(e, STARTING_CASH);
+  return run ? gannRiskCapital({ equity: e, startingCapital: run.paperStartingCapital ?? STARTING_CASH, ...run }).capital : Math.min(e, STARTING_CASH);
 }
 
 export async function restingEntryRefusal(
@@ -64,6 +65,12 @@ export async function restingEntryRefusal(
   const open = await listOpenPositions(supabase, userId);
   const held = open.find((p) => p.symbol.toUpperCase() === symbol);
   if (isProtectiveOrder(held?.side ?? null, order.side, order.qty, held?.qty ?? 0)) return null;
+
+  // The day's loss limit holds a resting entry too (the tier practice accounts
+  // only; every other account's policy is null). A profile that can't be read
+  // is not treated as one of them, since a refusal here cancels the order.
+  const dayHold = await dailyLossHold(supabase, userId);
+  if (dayHold && dayHold.code === "limit") return { code: "daily_loss_limit", error: dayHold.reason };
 
   const account = await getOrCreateAccount(supabase, userId);
   // A short is owed back, so it counts against the account (paperEquity).

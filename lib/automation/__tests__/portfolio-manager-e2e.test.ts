@@ -310,6 +310,11 @@ function fakeSupabase(
         const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: prefs ? { prefs } : null, error: null }) };
         return q;
       }
+      if (name === "profiles") {
+        // A member's own account: no daily loss limit applies.
+        const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: { is_demo: false, tier: "SYSTEM_MASTERY" }, error: null }) };
+        return q;
+      }
       throw new Error(`unexpected table ${name}`);
     },
   } as unknown as SupabaseClient;
