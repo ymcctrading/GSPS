@@ -27,6 +27,7 @@ import { readProfitCeiling } from "@/lib/risk/profitPeak";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { assessEligibility } from "@/lib/guided/eligibility";
 import { sizeGuidedTrade, type SizedTrade } from "@/lib/guided/sizing";
+import { readFixedTierRisk } from "@/lib/risk/tierRisk";
 import { capitalPerShare, maxOpenStocksFor } from "@/lib/risk/gannCapital";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { exitSentence, reasonLine, riskRewardSentence, trendSummary } from "@/lib/guided/copy";
@@ -53,6 +54,8 @@ export interface GuidedAccount {
   riskCapital: number;
   /** A tenth of the profits after large profits (A-RISK-07, `profitRiskCeiling`); null below them. */
   profitCeiling: number | null;
+  /** Novice and Pro's fixed dollars at risk on one trade (`lib/risk/tierRisk.ts`); null on a percent tier. */
+  fixedRiskUsd: number | null;
   /** One of the owner's accounts: the stock count is his test allowance. */
   ownerTest?: boolean;
 }
@@ -98,6 +101,7 @@ export async function readGuidedAccount(
     equity,
     riskCapital,
     profitCeiling: await readProfitCeiling(supabase, userId, "paper", equity),
+    fixedRiskUsd: await readFixedTierRisk(supabase, userId, "paper", equity),
     // No margin is modelled — a simulated cash account can only buy what it holds.
     buyingPower: account.cash,
     openSymbols,
@@ -419,6 +423,7 @@ function collectBatch(params: {
       takeProfit1: levels.takeProfit1,
       masterProfit: levels.masterProfit,
       riskPct: caps.riskPct,
+      fixedRiskUsd: account.fixedRiskUsd,
       riskCapital: account.riskCapital,
       profitCeiling: account.profitCeiling,
       capitalHeldUsd: committed,

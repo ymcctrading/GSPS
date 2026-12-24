@@ -40,9 +40,12 @@ export interface AutomationProfileSummary {
 export function GspsPlanAutomation({
   eligiblePlans,
   profiles,
+  defaultRiskUsd,
 }: {
   eligiblePlans: EligiblePlanSummary[];
   profiles: AutomationProfileSummary[];
+  /** The plan's default risk on one trade (`lib/risk/tierRisk.ts`); null when it couldn't be read. */
+  defaultRiskUsd: number | null;
 }) {
   const automatedPlanIds = new Set(profiles.map((p) => p.plan_id));
   const openPlans = eligiblePlans.filter((p) => !automatedPlanIds.has(p.planId));
@@ -68,7 +71,7 @@ export function GspsPlanAutomation({
           ) : (
             <div className="flex flex-col gap-3">
               {openPlans.map((plan) => (
-                <EligiblePlanRow key={plan.planId} plan={plan} />
+                <EligiblePlanRow key={plan.planId} plan={plan} defaultRiskUsd={defaultRiskUsd} />
               ))}
             </div>
           )}
@@ -91,9 +94,9 @@ export function GspsPlanAutomation({
   );
 }
 
-function EligiblePlanRow({ plan }: { plan: EligiblePlanSummary }) {
+function EligiblePlanRow({ plan, defaultRiskUsd }: { plan: EligiblePlanSummary; defaultRiskUsd: number | null }) {
   const [expanded, setExpanded] = useState(false);
-  const [allocatedDollarRisk, setAllocatedDollarRisk] = useState("500");
+  const [allocatedDollarRisk, setAllocatedDollarRisk] = useState(defaultRiskUsd == null ? "" : String(defaultRiskUsd));
   const [executionMode, setExecutionMode] = useState<"paper" | "live">("paper");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

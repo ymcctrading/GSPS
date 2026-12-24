@@ -20,6 +20,7 @@ const base = {
   masterProfit: 125,
   riskPct: 1,
   capitalHeldUsd: 0,
+  fixedRiskUsd: null,
 };
 
 describe("sizeGuidedTrade", () => {

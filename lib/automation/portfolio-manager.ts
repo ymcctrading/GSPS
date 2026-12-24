@@ -57,7 +57,7 @@ import { restsWithoutCrossing } from "@/lib/gann/entryKind";
 import { levelBeforeThreePoints } from "@/lib/gann/pointScale";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { awayReminderDue, resolveGannRulePrefs, restReminderDue } from "@/lib/gann/traderPrefs";
-import { maxRiskForTrade } from "@/lib/risk/gannCapital";
+import { readFixedTierRisk, tierRiskBudget } from "@/lib/risk/tierRisk";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { openSimOptions, watchSimOptions, type OptionPassResult } from "@/lib/trade/sim-option-trader";
 import { chooseSizeRung } from "@/lib/automation/sizeLadder";
@@ -172,18 +172,29 @@ const RISK_PCT: Record<RiskProfile, number> = {
 
 /** Below this, a sized position would round to zero shares on most tickers — not worth activating. An engineering figure. */
 const MIN_ALLOCATED_DOLLAR_RISK = 25;
+/** The minimum never reaches a smaller account, where $25 is more than 1% (owner's approved plan, 2026-12-23). */
+const MIN_ALLOCATION_CAPITAL = 2_500;
 
 /**
- * The dollars one activation may risk: the dial's percent of the trading
- * capital, raised to the minimum allocation, and never more than a tenth of
- * that capital (never-failing rule 1, W006 p.46; ref: SRC-007 pp.29-30,
+ * The dollars one activation may risk. On a tier with a fixed dollar risk
+ * (`lib/risk/tierRisk.ts`) the dial can only lower it: Passive is half,
+ * Moderate and Aggressive the whole amount. Otherwise it is the dial's percent
+ * of the trading capital, raised to the minimum allocation from $2,500 of
+ * capital up. Never more than a tenth of that capital (never-failing rule 1, W006 p.46; ref: SRC-007 pp.29-30,
  * `lib/risk/gannCapital.ts`). The tenth is applied last, so the minimum can't
  * lift a small account past it. Placement checks the same tenth again
  * (`lib/trade/place-order.ts`).
  */
-export function allocatedDollarRiskFor(capital: number, riskProfile: RiskProfile, profitCeiling: number | null = null): number {
-  const dial = Math.max(MIN_ALLOCATED_DOLLAR_RISK, Math.round(capital * RISK_PCT[riskProfile]));
-  return Math.min(dial, maxRiskForTrade(capital, profitCeiling));
+export function allocatedDollarRiskFor(
+  capital: number,
+  riskProfile: RiskProfile,
+  profitCeiling: number | null = null,
+  fixedRiskUsd: number | null = null,
+): number {
+  const budget = tierRiskBudget({ fixedRiskUsd, capital, pct: RISK_PCT[riskProfile] * 100, profitCeiling });
+  if (fixedRiskUsd != null || capital < MIN_ALLOCATION_CAPITAL) return budget;
+  // A tenth of $2,500 is ten times the minimum, so only the profit ceiling can sit under it.
+  return Math.min(Math.max(MIN_ALLOCATED_DOLLAR_RISK, Math.round(budget)), profitCeiling ?? Infinity);
 }
 
 export interface PortfolioManagerRunResult {
@@ -401,6 +412,7 @@ async function runForProfile(
   // A-RISK-07: after large profits, a tenth of the profits at most, still
   // after a loss, read on the equity before the unit (lib/risk/profitPeak.ts).
   const profitCeiling = await readProfitCeiling(supabase, profile.user_id, executionMode === "live" ? "live" : "paper", equityBasis);
+  const fixedRiskUsd = await readFixedTierRisk(supabase, profile.user_id, executionMode, equityBasis);
   equityBasis =
     executionMode === "live"
       ? run
@@ -410,7 +422,7 @@ async function runForProfile(
         ? gannRiskCapital({ equity: equityBasis, startingCapital: run.paperStartingCapital, ...run }).capital
         : Math.min(equityBasis, STARTING_CASH);
 
-  const allocatedDollarRisk = allocatedDollarRiskFor(equityBasis, profile.risk_profile, profitCeiling);
+  const allocatedDollarRisk = allocatedDollarRiskFor(equityBasis, profile.risk_profile, profitCeiling, fixedRiskUsd);
   if (!(allocatedDollarRisk > 0)) {
     result.plansSkipped += candidates.length;
     if (candidates.length > 0) {
