@@ -27,6 +27,7 @@ import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
 import { capRefusal, capShares, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
 import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
 import { getUserTier } from "@/lib/tiers";
+import { readFixedTierRisk } from "@/lib/risk/tierRisk";
 
 export type ExecutionMode = "paper" | "live";
 export type AutomationMode = "system_plan" | "guided_custom";
@@ -301,7 +302,11 @@ export async function authorizeAutomatedOrder(
   if (capErr) return { authorized: false, reason: `Could not read the per-trade limit: ${capErr.message}` };
   const cap = readTradeDollarCap((capRow as { max_trade_dollars?: unknown } | null)?.max_trade_dollars);
 
-  const order = deriveOrderInputFromPlan(plan, profile, cap);
+  // The tier's fixed risk per trade holds whatever amount was asked for; on a
+  // percent tier the one-tenth ceiling at placement does (lib/risk/tierRisk.ts).
+  const fixedRiskUsd = await readFixedTierRisk(supabase, userId, profile.execution_mode);
+
+  const order = deriveOrderInputFromPlan(plan, profile, cap, fixedRiskUsd);
   if (!order.ok) {
     // A short held for study (lib/trade/short-study.ts) is logged once, not on
     // every later pass of a resting plan.
@@ -368,6 +373,7 @@ export function deriveOrderInputFromPlan(
   plan: TradePlan,
   profile: Pick<AutomationProfileRow, "configuration" | "execution_mode">,
   cap: number | null = null,
+  fixedRiskUsd: number | null = null,
 ): { ok: true; input: OrderInput } | { ok: false; error: string } {
   // Stock shorts are for study only (owner, 2026-12-08; lib/trade/short-study.ts).
   if (isStudyOnlyShort(plan.direction)) return { ok: false, error: SHORT_STUDY_HOLD };
@@ -376,7 +382,8 @@ export function deriveOrderInputFromPlan(
 
   // Slack for floating point, so a risk sized as qty x riskPerShare
   // (the size ladder, lib/automation/sizeLadder.ts) buys qty, not qty - 1.
-  const sized = Math.floor(profile.configuration.allocatedDollarRisk / riskPerShare + 1e-9);
+  const dollarRisk = Math.min(profile.configuration.allocatedDollarRisk, fixedRiskUsd ?? Infinity);
+  const sized = Math.floor(dollarRisk / riskPerShare + 1e-9);
   if (sized < 1) {
     return { ok: false, error: "Allocated risk is too small to size at least one share against this plan." };
   }

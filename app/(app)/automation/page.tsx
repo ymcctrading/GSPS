@@ -15,6 +15,7 @@ import {
 } from "@/components/automation/gsps-plan-automation";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { matchesDirectionalBias } from "@/lib/automation/portfolio-manager";
+import { readDefaultTradeRiskUsd } from "@/lib/automation/defaultRisk";
 import { loadDeployments, type Deployment } from "@/lib/automation/deployments";
 import { formatUsd } from "@/lib/utils";
 import { liveEngineStatusFor } from "@/lib/automation/liveEngineStatus";
@@ -102,7 +103,7 @@ async function GspsAutomationSection({
     );
   }
 
-  const [plansResult, profilesResult] = await Promise.all([
+  const [plansResult, profilesResult, defaultRiskUsd] = await Promise.all([
     supabase
       .from("trade_plans")
       .select("plan_id, instrument, direction, state, entry_trigger, invalidation, take_profit_1")
@@ -115,6 +116,7 @@ async function GspsAutomationSection({
       .select("profile_id, plan_id, automation_mode, execution_mode, status, configuration")
       .eq("user_id", userId)
       .order("created_at", { ascending: false }),
+    readDefaultTradeRiskUsd(supabase, userId).catch(() => null),
   ]);
 
   const eligiblePlans: EligiblePlanSummary[] = (plansResult.data ?? []).map((row) => ({
@@ -128,7 +130,7 @@ async function GspsAutomationSection({
   }));
   const profiles = (profilesResult.data ?? []) as AutomationProfileSummary[];
 
-  return <GspsPlanAutomation eligiblePlans={eligiblePlans} profiles={profiles} />;
+  return <GspsPlanAutomation eligiblePlans={eligiblePlans} profiles={profiles} defaultRiskUsd={defaultRiskUsd} />;
 }
 
 interface CritiquedTrade {

@@ -28,6 +28,8 @@ interface GuidedResponse {
   nearMiss?: NearMiss | null;
   standAside?: boolean;
   caps?: { riskPct: number };
+  /** The dollars one trade may risk where the plan fixes them; null where the percent is the rule. */
+  riskPerTradeUsd?: number | null;
   usage?: { openMarkets: string[] };
   error?: string;
 }
@@ -174,7 +176,11 @@ export function GuidedMode() {
 
       {data?.caps && data.usage && (
         <p className="text-sm text-muted">
-          Risking {data.caps.riskPct}% of your paper equity per trade · {data.usage.openMarkets.length} of{" "}
+          Risking{" "}
+          {data.riskPerTradeUsd != null
+            ? `up to ${formatUsd(data.riskPerTradeUsd)}`
+            : `${data.caps.riskPct}% of your paper equity`}{" "}
+          per trade · {data.usage.openMarkets.length} of{" "}
           {MAX_OPEN_STOCKS} stocks open.
         </p>
       )}

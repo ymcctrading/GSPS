@@ -31,6 +31,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { killSwitchRefusal } from "@/lib/trade/kill-switch";
+import { tierRiskBudget } from "@/lib/risk/tierRisk";
 import { readCapUsage } from "@/lib/guided/caps";
 import { GUIDED_DISCLOSURE, LIVE_BROKERAGE_BLOCK, resolveGuidedCaps } from "@/lib/guided/config";
 import { getGuidedPolicy } from "@/lib/guided/policy";
@@ -96,12 +97,25 @@ export async function GET() {
 
     const account = await readGuidedAccount(supabase, user.id);
     const usage = readCapUsage(account.openSymbols, account.ownerTest === true);
+    // What one trade may risk: the tier's fixed dollars, or null where the percent is the rule.
+    const riskPerTradeUsd =
+      account.fixedRiskUsd == null
+        ? null
+        : tierRiskBudget({
+            fixedRiskUsd: account.fixedRiskUsd,
+            capital: Math.min(account.riskCapital, account.equity),
+            pct: caps.riskPct,
+            profitCeiling: account.profitCeiling,
+          });
+    // The ledger's percent is what the size was really built on.
+    const loggedRiskPct = riskPerTradeUsd != null && account.equity > 0 ? (riskPerTradeUsd / account.equity) * 100 : caps.riskPct;
     if (usage.blockedReason) {
       return NextResponse.json({
         enabled: false,
         blockedReason: usage.blockedReason,
         disclosure: GUIDED_DISCLOSURE,
         caps,
+        riskPerTradeUsd,
         usage,
         recommendations: [],
         nearMiss: null,
@@ -125,6 +139,7 @@ export async function GET() {
         blockedReason: "Daily guided scan limit reached for your plan.",
         disclosure: GUIDED_DISCLOSURE,
         caps,
+        riskPerTradeUsd,
         usage,
         recommendations: [],
         nearMiss: null,
@@ -156,7 +171,7 @@ export async function GET() {
         protectProfits: (await readGannRulePrefs(supabase, user.id))?.protectProfits === true,
       });
 
-      const logged = await logRecommendations(supabase, user.id, recommendations, caps.riskPct, account.equity);
+      const logged = await logRecommendations(supabase, user.id, recommendations, loggedRiskPct, account.equity);
 
       // A completed scan that recommended nothing is still a completed scan --
       // the reservation is finalized either way, never released for that reason.
@@ -167,6 +182,7 @@ export async function GET() {
         blockedReason: null,
         disclosure: GUIDED_DISCLOSURE,
         caps,
+        riskPerTradeUsd,
         usage,
         recommendations: logged,
         // Standing aside is a valid output: a scan that found nothing is not an

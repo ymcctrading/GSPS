@@ -10,23 +10,22 @@ import { MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
 
 type Draft = Record<keyof GuidedCaps, string>;
 
-const FIELDS: {
-  key: keyof GuidedCaps;
-  label: string;
-  hint: string;
-  step: string;
-  min: number;
-  max: number;
-}[] = [
-  {
-    key: "riskPct",
-    label: "Risk per trade (% of equity)",
-    hint: "Sets the share count: this much of your paper equity, divided by the distance from entry to stop.",
-    step: "0.25",
-    min: MIN_RISK_PCT,
-    max: MAX_RISK_PCT,
-  },
-];
+const PERCENT_FIELD = {
+  label: "Risk per trade (% of equity)",
+  hint: "Sets the share count: this much of your paper equity, divided by the distance from entry to stop.",
+  step: "0.25",
+  min: MIN_RISK_PCT,
+  max: MAX_RISK_PCT,
+};
+
+/** On a plan with a fixed dollar risk the same setting is shown in dollars: 1% stands for the whole amount. */
+const dollarField = (fixedRiskUsd: number) => ({
+  label: "Risk per trade ($)",
+  hint: `Sets the share count: this many dollars, divided by the distance from entry to stop. Your plan's most is $${fixedRiskUsd}; you can set it lower.`,
+  step: "0.25",
+  min: fixedRiskUsd * MIN_RISK_PCT,
+  max: fixedRiskUsd,
+});
 
 /**
  * The Guided Mode caps, editable.
@@ -38,6 +37,7 @@ const FIELDS: {
  */
 export function GuidedCapsForm() {
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [fixedRiskUsd, setFixedRiskUsd] = useState<number | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -46,16 +46,18 @@ export function GuidedCapsForm() {
     let cancelled = false;
     fetchWithTimeout("/api/settings/guided")
       .then((res) => res.json())
-      .then((body: { caps?: GuidedCaps }) => {
+      .then((body: { caps?: GuidedCaps; fixedRiskUsd?: number | null }) => {
         if (cancelled) return;
-        setDraft(toDraft(body.caps ?? DEFAULT_GUIDED_CAPS));
+        const fixed = body.fixedRiskUsd ?? null;
+        setFixedRiskUsd(fixed);
+        setDraft(toDraft(body.caps ?? DEFAULT_GUIDED_CAPS, fixed));
       })
       .catch(() => {
         if (cancelled) return;
         // Fall back to the defaults so the form is still usable, but flag it
         // — these may not be the limits actually saved for this account.
         setLoadError(true);
-        setDraft(toDraft(DEFAULT_GUIDED_CAPS));
+        setDraft(toDraft(DEFAULT_GUIDED_CAPS, null));
       });
     return () => {
       cancelled = true;
@@ -71,7 +73,7 @@ export function GuidedCapsForm() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          riskPct: Number(draft.riskPct),
+          riskPct: Number(draft.riskPct) / (fixedRiskUsd ?? 1),
         }),
       });
       const body = await res.json();
@@ -79,7 +81,7 @@ export function GuidedCapsForm() {
         setFeedback({ ok: false, text: body.error ?? `HTTP ${res.status}` });
         return;
       }
-      setDraft(toDraft(body.caps as GuidedCaps));
+      setDraft(toDraft(body.caps as GuidedCaps, fixedRiskUsd));
       setFeedback({ ok: true, text: "Saved. New recommendations use these limits." });
     } catch (err) {
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -87,6 +89,8 @@ export function GuidedCapsForm() {
       setSaving(false);
     }
   }
+
+  const field = fixedRiskUsd == null ? PERCENT_FIELD : dollarField(fixedRiskUsd);
 
   return (
     <Card data-tour="settings-caps">
@@ -109,21 +113,19 @@ export function GuidedCapsForm() {
               </p>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
-              {FIELDS.map((f) => (
-                <label key={f.key} className="flex flex-col gap-1.5 text-sm">
-                  <span className="font-medium">{f.label}</span>
-                  <Input
-                    type="number"
-                    inputMode="decimal"
-                    step={f.step}
-                    min={f.min}
-                    max={f.max}
-                    value={draft[f.key]}
-                    onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
-                  />
-                  <span className="text-xs text-muted">{f.hint}</span>
-                </label>
-              ))}
+              <label className="flex flex-col gap-1.5 text-sm">
+                <span className="font-medium">{field.label}</span>
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  step={field.step}
+                  min={field.min}
+                  max={field.max}
+                  value={draft.riskPct}
+                  onChange={(e) => setDraft({ riskPct: e.target.value })}
+                />
+                <span className="text-xs text-muted">{field.hint}</span>
+              </label>
             </div>
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-background px-4 py-3 text-sm">
               <span className="font-medium">Capital rules</span>
@@ -139,7 +141,7 @@ export function GuidedCapsForm() {
               </Button>
               <Button
                 variant="outline"
-                onClick={() => setDraft(toDraft(DEFAULT_GUIDED_CAPS))}
+                onClick={() => setDraft(toDraft(DEFAULT_GUIDED_CAPS, fixedRiskUsd))}
                 disabled={saving}
               >
                 Reset to defaults
@@ -157,6 +159,8 @@ export function GuidedCapsForm() {
   );
 }
 
-function toDraft(caps: GuidedCaps): Draft {
-  return { riskPct: String(caps.riskPct) };
+/** The setting as the field shows it: a percent, or its dollars (to the cent) on a fixed-dollar plan. */
+function toDraft(caps: GuidedCaps, fixedRiskUsd: number | null): Draft {
+  const shown = fixedRiskUsd == null ? caps.riskPct : Math.round(caps.riskPct * fixedRiskUsd * 100) / 100;
+  return { riskPct: String(shown) };
 }

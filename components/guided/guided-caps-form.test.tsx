@@ -46,4 +46,23 @@ describe("GuidedCapsForm", () => {
       expect(JSON.parse(putCall![1].body as string)).toEqual({ riskPct: 0.5 });
     });
   });
+
+  it("shows a fixed-dollar plan in dollars and saves the lower amount as its share", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ caps: { riskPct: 1 }, fixedRiskUsd: 25 }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<GuidedCapsForm />);
+    const input = await screen.findByDisplayValue("25");
+    expect(screen.getByText("Risk per trade ($)")).toBeInTheDocument();
+    expect(input).toHaveAttribute("max", "25");
+    await user.clear(input);
+    await user.type(input, "10");
+    fetchMock.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ caps: { riskPct: 0.4 } }) });
+    await user.click(screen.getByRole("button", { name: /Save limits/ }));
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(([, opts]) => opts?.method === "PUT");
+      expect(JSON.parse(putCall![1].body as string)).toEqual({ riskPct: 0.4 });
+    });
+    expect(await screen.findByDisplayValue("10")).toBeInTheDocument();
+  });
 });

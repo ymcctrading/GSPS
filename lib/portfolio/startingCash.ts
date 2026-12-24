@@ -18,11 +18,22 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const DEFAULT_STARTING_CASH = 100_000;
 
 export async function readPaperStartingCash(supabase: SupabaseClient, userId: string): Promise<number> {
+  return (await readPaperStartingCashOrNull(supabase, userId)) ?? DEFAULT_STARTING_CASH;
+}
+
+/**
+ * The same figure, or null when it can't be read, for a rule the shared figure
+ * could oversize (`lib/risk/tierRisk.ts`). An account not opened yet will open
+ * with the shared figure, so that is its answer, not null.
+ */
+export async function readPaperStartingCashOrNull(supabase: SupabaseClient, userId: string): Promise<number | null> {
   try {
     const { data, error } = await supabase.from("paper_accounts").select("starting_cash").eq("user_id", userId).maybeSingle();
-    const value = Number((data as { starting_cash?: number | string } | null)?.starting_cash);
-    return !error && Number.isFinite(value) && value > 0 ? value : DEFAULT_STARTING_CASH;
+    if (error) return null;
+    if (!data) return DEFAULT_STARTING_CASH;
+    const value = Number((data as { starting_cash?: number | string }).starting_cash);
+    return Number.isFinite(value) && value > 0 ? value : null;
   } catch {
-    return DEFAULT_STARTING_CASH;
+    return null;
   }
 }

@@ -32,6 +32,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 // Entry confirmation on closed bars (owner decision 4, and automation under
 // the same rules as every other path) reads live bars. This file tests the
 // plumbing after it, so it reports a confirmed entry unless a test says not.
+const account = { tier: "SYSTEM_MASTERY" };
 const confirmNow = vi.hoisted(() => ({ ready: true, calls: [] as unknown[] }));
 vi.mock("@/lib/lifecycle/confirmNow", () => ({
   readEntryConfirmationNow: vi.fn(async (args: unknown) => {
@@ -306,9 +307,14 @@ function fakeSupabase(
         return q;
       }
       if (name === "profiles") {
-        // The tier the strategy registry asks for, and a member's own account: no daily loss limit.
-        const row = () => Promise.resolve({ data: { is_demo: false, tier: "SYSTEM_MASTERY" }, error: null });
+        // The tier the strategy registry and the risk per trade ask for, and a
+        // member's own account: no daily loss limit applies.
+        const row = () => Promise.resolve({ data: { is_demo: false, tier: account.tier }, error: null });
         const q = { select: () => q, eq: () => q, single: row, maybeSingle: row };
+        return q;
+      }
+      if (name === "paper_accounts") {
+        const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: { starting_cash: 100_000 }, error: null }) };
         return q;
       }
       if (name === "settings") {
@@ -604,6 +610,35 @@ describe("Automated Portfolio Manager — real end-to-end pipeline (paper)", () 
       expect(orders).toHaveLength(1);
     } finally {
       confirmNow.ready = true;
+    }
+  });
+
+  it("holds a fixed-dollar tier to its amount from the dial to the order (lib/risk/tierRisk.ts)", async () => {
+    account.tier = "PRACTICE";
+    try {
+      const { client, orders, automationProfiles } = fakeSupabase({
+        user_id: "user-1",
+        is_automation_enabled: true,
+        risk_profile: "AGGRESSIVE",
+        directional_bias: "BOTH",
+        volatility_trigger_type: "DOLLAR_AMOUNT",
+        volatility_trigger_value: 1,
+        execution_mode: "paper",
+      });
+      await createArmedPlan(client, "user-1");
+      vi.mocked(isTriggered).mockReturnValue(true);
+
+      const result = await runAutonomousPortfolioManager(client);
+
+      expect(result.errors).toEqual([]);
+      const allocated = (automationProfiles[0].configuration as { allocatedDollarRisk: number }).allocatedDollarRisk;
+      expect(allocated).toBeGreaterThan(0);
+      expect(allocated).toBeLessThanOrEqual(25);
+      expect(orders).toHaveLength(1);
+      // $3 a share between the entry and the stop.
+      expect(Number(orders[0].qty) * 3).toBeLessThanOrEqual(25);
+    } finally {
+      account.tier = "SYSTEM_MASTERY";
     }
   });
 

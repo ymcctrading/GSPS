@@ -10,7 +10,9 @@
  *
  * Five ceilings apply, and the smallest wins:
  *
- *   1. Risk cap        — riskPct of equity ÷ the entry-to-stop distance.
+ *   1. Risk cap        — the tier's risk per trade (`lib/risk/tierRisk.ts`:
+ *                        fixed dollars, or riskPct of equity) ÷ the
+ *                        entry-to-stop distance.
  *   2. One tenth       — never more than a tenth of the trading capital at
  *                        risk on one trade (never-failing rule 1, W006 p.46;
  *                        ref: SRC-007 pp.29-30, `lib/risk/gannCapital.ts`).
@@ -37,7 +39,8 @@
  */
 
 import { MIN_GUIDED_QTY } from "@/lib/guided/config";
-import { maxRiskForTrade, maxSharesForCapital } from "@/lib/risk/gannCapital";
+import { maxSharesForCapital } from "@/lib/risk/gannCapital";
+import { tierRiskBudget } from "@/lib/risk/tierRisk";
 import { planProtocolExit, SCALE_OUT_PCT } from "@/lib/trade/protocol-exit";
 
 export interface SizingInputs {
@@ -57,6 +60,8 @@ export interface SizingInputs {
   masterProfit: number;
   /** Percent of equity to risk on this trade. */
   riskPct: number;
+  /** Novice and Pro's fixed dollars (`fixedTierRiskUsd`), of which `riskPct` 1 is the whole; null sizes by percent. */
+  fixedRiskUsd: number | null;
   /**
    * The capital `riskPct` applies to: Gann's trading unit (`gannRiskCapital`,
    * A-RISK-04), which stays at the starting capital until profits equal it.
@@ -106,7 +111,7 @@ export interface SizedTrade {
 export function sizeGuidedTrade(input: SizingInputs): SizedTrade {
   const {
     side, equity, buyingPower, entry, stopLoss, takeProfit1, masterProfit,
-    riskPct, riskCapital = equity, profitCeiling = null, capitalHeldUsd, wholeUnitsOnly = true,
+    riskPct, fixedRiskUsd, riskCapital = equity, profitCeiling = null, capitalHeldUsd, wholeUnitsOnly = true,
     minGuidedQty = MIN_GUIDED_QTY,
   } = input;
 
@@ -133,12 +138,12 @@ export function sizeGuidedTrade(input: SizingInputs): SizedTrade {
     return empty("Your paper account has no equity to size a trade against.");
   }
 
-  const riskBudget = Math.min(riskCapital, equity) * (riskPct / 100);
-  // Never-failing rule 1: a tenth of the trading capital at most, whatever riskPct says.
+  // The tier's risk per trade, held to never-failing rule 1: a tenth of the
+  // trading capital at most, whatever riskPct says.
   // Unfloored, so a fractional unit is rounded once, below.
   // A-RISK-07: after large profits, a tenth of the profits at most too.
-  const byTenth = maxRiskForTrade(Math.min(riskCapital, equity), profitCeiling) / riskPerShare;
-  const byRisk = Math.min(riskBudget / riskPerShare, byTenth);
+  const byRisk =
+    tierRiskBudget({ fixedRiskUsd, capital: Math.min(riskCapital, equity), pct: riskPct, profitCeiling }) / riskPerShare;
 
   const byCapital = maxSharesForCapital(equity - capitalHeldUsd, entry);
 

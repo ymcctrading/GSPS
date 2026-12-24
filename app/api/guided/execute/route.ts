@@ -159,6 +159,7 @@ export async function POST(req: NextRequest) {
     takeProfit1: agreed.takeProfit1,
     masterProfit: agreed.masterProfit,
     riskPct: caps.riskPct,
+    fixedRiskUsd: account.fixedRiskUsd,
     riskCapital: account.riskCapital,
     profitCeiling: account.profitCeiling,
     capitalHeldUsd: usage.capitalHeldUsd,

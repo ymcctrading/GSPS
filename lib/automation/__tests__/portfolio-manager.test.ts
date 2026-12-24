@@ -50,9 +50,9 @@ describe("allocatedDollarRiskFor: never more than a tenth of the capital (never-
   it("sizes from the dial's percent of the trading capital", () => {
     expect(allocatedDollarRiskFor(100_000, "MODERATE")).toBe(1_000);
   });
-  it("holds the minimum allocation under a tenth of a small account", () => {
-    // The $25 floor would risk an eighth of $200; a tenth is $20.
-    expect(allocatedDollarRiskFor(200, "PASSIVE")).toBeCloseTo(20, 9);
+  it("sizes a small account by the dial alone, not the minimum allocation", () => {
+    // Until build 2 the $25 minimum reached it, cut only to a tenth ($20).
+    expect(allocatedDollarRiskFor(200, "PASSIVE")).toBeCloseTo(1, 9);
   });
   it("allocates nothing with no capital", () => {
     expect(allocatedDollarRiskFor(0, "AGGRESSIVE")).toBe(0);

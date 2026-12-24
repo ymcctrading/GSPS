@@ -353,7 +353,7 @@ describe("the frozen snapshot holds together", () => {
     // longer happens.
     const equity = 100_000;
     const sized = sizeGuidedTrade({
-      side: "buy", equity, buyingPower: equity, ...SNAPSHOT_PLAN, riskPct: DEFAULT_RISK_PCT, capitalHeldUsd: 0,
+      side: "buy", equity, buyingPower: equity, ...SNAPSHOT_PLAN, riskPct: DEFAULT_RISK_PCT, fixedRiskUsd: null, capitalHeldUsd: 0,
     });
     expect(sized.qty).toBe(SNAPSHOT_GUIDED.qty);
     expect(sized.qty).toBe(SNAPSHOT_GUIDED.qtyAllowedByRiskCap);
