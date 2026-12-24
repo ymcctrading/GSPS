@@ -704,6 +704,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
               ...(scaleOut === false ? { scaleOut } : {}),
               ...(reactionEntry ? { reactionEntry } : {}),
               ...(sessionPlans ? { sessionPlans } : {}),
+              ...(options.feedDelayMs !== undefined ? { feedDelayMs: options.feedDelayMs } : {}),
               dailyBars: daily,
             })
           : replay(symbol, bars, { ...options, ...replaySeriesOptions(series, market, universeStrength), instrument }),

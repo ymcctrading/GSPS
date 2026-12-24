@@ -18,6 +18,8 @@ const EARLY_CLOSE_MINUTES = 13 * 60;
  * plus 5 minutes for a feed that runs a little past it (an engineering figure;
  * the stock feed has run about 16 minutes late). Read at the close itself, the
  * walk missed the last half hour and called a plan that reacted there expired.
+ * Kept at 20 minutes now that live data has no delay (2026-12-23): it only
+ * says when to read the finished session, never where a trade fills.
  */
 export const SESSION_SETTLE_MINUTES = CONTRACTUAL_EQUITY_DELAY_MS / 60_000 + 5;
 

@@ -68,6 +68,21 @@ describe("judgeDailySetup", () => {
     expect(j.r).toBeCloseTo((110 - 100.5) / (100.5 - 95));
   });
 
+  it("fills at the next bar's open once live data has no delay (from 2026-12-23), and keeps the delay on earlier days", () => {
+    const fillOn = (day: string) =>
+      judgeDailySetup(
+        long,
+        [
+          bar(`${day}T14:45:00Z`, 103, 103, 99.5, 101),
+          bar(`${day}T15:00:00Z`, 101, 101.5, 100.2, 100.8),
+          bar(`${day}T15:15:00Z`, 100.5, 111, 100, 110),
+        ],
+        104,
+      ).fill;
+    expect(fillOn("2026-12-24")).toBe(101);
+    expect(fillOn("2026-12-22")).toBe(100.5);
+  });
+
   it("counts the stop when one bar reaches both", () => {
     const bars = [bar(at("13:30"), 101, 101, 99, 100), bar(at("13:45"), 100, 100.5, 99.8, 100.2), bar(at("14:00"), 100, 111, 94, 100)];
     expect(judgeDailySetup(long, bars, 102).outcome).toBe("stop_first");
