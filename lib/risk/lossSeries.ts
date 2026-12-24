@@ -21,11 +21,14 @@
  * be “locked out” or prevented from practice trades. And the live trades
  * should only give a warning. Never restrict." Until 2026-12-16 a series
  * refused new entries; now `paused` means only that the study window is open,
- * and every accepted entry in it carries `note` as a warning. The one place a
- * series still ends something is the automated reversal chain
- * (`lib/automation/service.ts`), which the replay ends the same way
- * (`LOSS_SERIES_LENGTH` in `lib/backtest/replay.ts`); a trader's own entries
- * and the manager's fresh entries are never held by it.
+ * and every accepted entry in it carries `note` as a warning. A trader's own
+ * entries are never held by it.
+ *
+ * Auto-traders are (owner, 2026-12-23: "Block auto-traders, warn people",
+ * "pause after 3 straight losses"): while `paused` they open nothing new
+ * (`lib/risk/autoEntryHold.ts`), over the same window the warning runs. The
+ * replay ends a reversal chain on the same count (`LOSS_SERIES_LENGTH`) and
+ * holds no fresh entry, since it has no account whose losses could pause it.
  *
  * Engineering choices, labelled as such:
  * - "A series" is three consecutive closed losing trades, the upper end of
@@ -79,7 +82,7 @@ export interface LossSeriesReading {
   losses: SeriesTrade[];
   /** ET date (YYYY-MM-DD) the warning window ends, while it is open. */
   resumesOn: string | null;
-  /** The study window is open: entries carry `note` as a warning (never a block, owner 2026-12-16). */
+  /** The study window is open: a person's entries carry `note` as a warning, and auto-traders open nothing. */
   paused: boolean;
   note: string | null;
 }
@@ -113,7 +116,7 @@ export function tradingDayAfter(from: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function shortDate(key: string): string {
+export function shortDate(key: string): string {
   return new Date(`${key}T12:00:00Z`).toLocaleDateString("en-US", {
     weekday: "short",
     month: "short",
@@ -161,7 +164,7 @@ export function readLossSeries(closedNewestFirst: ClosedTrade[], now: Date = new
     resumesOn,
     paused,
     note: paused && resumesOn
-      ? `Warning: ${consecutiveLosses} losing trades in a row, the latest: ${losses.map(describeLoss).join("; ")}. Consider stopping to review what changed before your next entry (this warning shows through ${shortDate(tradingDayAfter(seriesCompletedOn, 1))}). Nothing is blocked: orders still go through.`
+      ? `Warning: ${consecutiveLosses} losing trades in a row, the latest: ${losses.map(describeLoss).join("; ")}. Consider stopping to review what changed before your next entry (this warning shows through ${shortDate(tradingDayAfter(seriesCompletedOn, 1))}). Your own orders still go through; any automated trading opens nothing new until ${shortDate(resumesOn)}.`
       : null,
   };
 }

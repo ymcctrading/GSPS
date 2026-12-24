@@ -650,7 +650,7 @@ export async function evaluateRestingOrders(
 ): Promise<{ filled: number; invalidated: number; refused: number; error: string | null }> {
   const { data, error } = await supabase
     .from("orders")
-    .select("id, symbol, side, qty, order_type, limit_price, stop_price, take_profit, master_profit, asset_class, created_at")
+    .select("id, symbol, side, qty, order_type, limit_price, stop_price, take_profit, master_profit, asset_class, created_at, source_plan_id")
     .eq("user_id", userId)
     .eq("mode", "paper")
     .eq("status", "new")
@@ -761,6 +761,7 @@ export async function evaluateRestingOrders(
         qty: Number(row.qty),
         stop: invalidatable.stop_price,
         price: market,
+        automated: row.source_plan_id != null,
       });
       if (refusal) {
         const { data: cancelled } = await ledgerWriter(supabase)

@@ -113,8 +113,9 @@ ceilings apply and the smallest wins:
 4. **Minimum size** — at least 2 shares, so the staged exit can follow.
 
 At most 3 markets may be open at once (A-RISK-08); a fourth is skipped. The
-three-loss pause (`lib/risk/lossSeries.ts`) is checked where the order is
-placed. The same capital rules are checked by `lib/trade/place-order.ts` on
+three-loss pause (`lib/risk/lossSeries.ts`) and the 2% daily loss limit
+(`lib/risk/dailyLossLimit.ts`) warn on an order a person places and stop an
+auto-trader (`lib/risk/autoEntryHold.ts`). The same capital rules are checked by `lib/trade/place-order.ts` on
 every paper and live entry, so the ticket, Guided, the demo and automation
 all meet them.
 

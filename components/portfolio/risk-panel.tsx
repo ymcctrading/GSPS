@@ -57,6 +57,7 @@ interface RiskData {
   } | null;
   positions: RiskRow[];
   lossSeries: { consecutiveLosses: number; paused: boolean; note: string | null } | null;
+  dailyLoss: { netUsd: number; limitUsd: number; note: string | null } | null;
   drawdown30dPct: number | null;
 }
 
@@ -96,6 +97,7 @@ export function RiskPanel({ refreshKey }: { refreshKey?: unknown }) {
   }, [refreshKey]);
 
   const holds: string[] = [];
+  if (data?.dailyLoss?.note) holds.push(data.dailyLoss.note);
   if (data?.lossSeries?.paused && data.lossSeries.note) holds.push(data.lossSeries.note);
 
   return (
@@ -193,7 +195,12 @@ export function RiskPanel({ refreshKey }: { refreshKey?: unknown }) {
               <Badge variant={data.lossSeries?.paused ? "warn" : "muted"}>
                 {data.lossSeries == null
                   ? "Losing streak: unread"
-                  : `Losses in a row: ${data.lossSeries.consecutiveLosses} (three bring a warning)`}
+                  : `Losses in a row: ${data.lossSeries.consecutiveLosses} (three warn you and pause automated trading)`}
+              </Badge>
+              <Badge variant={data.dailyLoss?.note ? "warn" : "muted"}>
+                {data.dailyLoss == null
+                  ? "Today's closed trades: unread"
+                  : `Today's closed trades: ${formatUsd(data.dailyLoss.netUsd)} (daily loss limit ${formatUsd(data.dailyLoss.limitUsd, 0)})`}
               </Badge>
               <Badge variant="muted">
                 {data.drawdown30dPct == null

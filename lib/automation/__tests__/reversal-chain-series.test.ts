@@ -3,7 +3,9 @@
  * replay ends it (`walkReversals`, `LOSS_SERIES_LENGTH`), now that placement
  * only warns on a series (owner, 2026-12-16: "Paper trading should never be
  * “locked out” or prevented from practice trades. And the live trades should
- * only give a warning. Never restrict."). A fresh automated entry is not held.
+ * only give a warning. Never restrict."). A fresh automated paper entry is held
+ * by the pause every auto-trader asks for (registry-gate.test.ts), not by the
+ * chain's own end.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -98,7 +100,7 @@ describe("the automated reversal chain and a series of losses", () => {
     expect(r.reason ?? "").not.toMatch(/Reversal chain ended/);
   });
 
-  it("never holds a fresh automated entry for a series", async () => {
+  it("never reads a fresh automated entry as a chain", async () => {
     h.plan = planWith("scan-AAPL-2026-12-16");
     // Past the chain's end the stub plan has no levels to price, so the call
     // may stop later; all that matters here is that the series didn't stop it.

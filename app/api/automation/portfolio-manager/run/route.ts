@@ -20,7 +20,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
 import { findPracticeUserId } from "@/lib/demo/practice";
 import { finishTierRun, recordAllTierTrades, startTierRun, type TierRun } from "@/lib/demo/tierRecords";
-import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
+import { autoEntryHold } from "@/lib/risk/autoEntryHold";
 import { runAutonomousPortfolioManager, type PortfolioManagerRunResult } from "@/lib/automation/portfolio-manager";
 import { manageAllSimulatedExits } from "@/lib/trade/exit-manager-sim";
 import { evaluateAllRestingOrders } from "@/lib/brokers/simulator";
@@ -58,7 +58,7 @@ async function finishManagerRun(
   const orders = (data ?? []) as { status: string }[];
   // Filled, or still working; a rejected or canceled order is not a trade.
   const placed = orders.filter((o) => o.status === "filled" || o.status === "new");
-  const hold = await dailyLossHold(supabase, userId).catch(() => null);
+  const hold = await autoEntryHold(supabase, userId).catch(() => null);
   await finishTierRun(supabase, run, {
     outcome: error ? "error" : placed.length > 0 ? "traded" : hold ? "blocked" : "no_trade",
     reason: error?.message ?? hold?.reason ?? null,

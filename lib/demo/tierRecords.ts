@@ -27,6 +27,7 @@ import { TIER_PAPER_FIGURES } from "@/lib/demo/tierFigures";
 import { DEFAULT_GUIDED_POLICY, resolveGuidedCaps } from "@/lib/guided/config";
 import { barSession, etDateKey, etParts } from "@/lib/market/session";
 import { DAILY_LOSS_LIMIT_PCT } from "@/lib/risk/dailyLossLimit";
+import { LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
 import type { PlatformTier } from "@/lib/tiers";
 import { EXECUTION_TIMEFRAME } from "@/lib/timeframe";
 import { DEFAULT_COST_PER_SHARE_USD } from "@/lib/trade/friction";
@@ -72,6 +73,7 @@ async function readTierRules(service: SupabaseClient, userId: string, tier: Plat
     startingCash: num((account.data as { starting_cash?: unknown } | null)?.starting_cash),
     figures: TIER_PAPER_FIGURES[tier],
     dailyLossLimitPct: DAILY_LOSS_LIMIT_PCT,
+    pauseAfterLosses: LOSS_SERIES_LENGTH,
   };
 }
 
