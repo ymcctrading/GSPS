@@ -32,6 +32,7 @@ import { getUniversePolicy } from "@/lib/universe/policy";
 import { killSwitchRefusal } from "@/lib/trade/kill-switch";
 import { placeSimulatedOrder } from "@/lib/trade/place-order";
 import { ownEntryDayLossWarning, withDayLossWarning } from "@/lib/risk/autoEntryHold";
+import { ownEntryPositionWarning } from "@/lib/risk/autoPositionLimit";
 import { readCapUsage } from "@/lib/guided/caps";
 import { sizeIsTradeable, stillMatches } from "@/lib/guided/eligibility";
 import { sizeGuidedTrade } from "@/lib/guided/sizing";
@@ -219,8 +220,12 @@ export async function POST(req: NextRequest) {
 
   // The agreed levels, with the kind of buying point the fresh scan priced
   // them from (it matched those levels to the cent above).
-  // A person tapped this, so the day's loss limit warns and never blocks.
-  const dayLossWarning = await ownEntryDayLossWarning(supabase, user.id, { symbol: rec.symbol, side, qty: rec.qty, mode: "paper" });
+  // A person tapped this, so the day's loss limit and the tier's position guide warn and never block.
+  const own = { symbol: rec.symbol, side, qty: rec.qty, mode: "paper" as const };
+  const [dayLossWarning, positionWarning] = await Promise.all([
+    ownEntryDayLossWarning(supabase, user.id, own),
+    ownEntryPositionWarning(supabase, user.id, own),
+  ]);
   const placed = await placeSimulatedOrder(
     supabase,
     user.id,
@@ -260,7 +265,7 @@ export async function POST(req: NextRequest) {
     .eq("user_id", user.id);
 
   return NextResponse.json({
-    ...withDayLossWarning(placed.status, placed.body, dayLossWarning),
+    ...withDayLossWarning(placed.status, withDayLossWarning(placed.status, placed.body, dayLossWarning), positionWarning),
     // Where the user goes next is Portfolio, with the position and its real
     // bracket levels — not back to a "recommend the next trade" screen.
     next: "/portfolio",

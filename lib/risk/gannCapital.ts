@@ -84,7 +84,7 @@ export interface CapitalRuleInput {
 }
 
 export interface CapitalRuleRefusal {
-  code: "capital_per_share" | "max_open_symbols" | "risk_one_tenth" | "risk_tenth_of_profits" | "daily_loss_limit" | "loss_series_pause";
+  code: "capital_per_share" | "max_open_symbols" | "risk_one_tenth" | "risk_tenth_of_profits" | "daily_loss_limit" | "loss_series_pause" | "auto_position_limit";
   error: string;
 }
 
