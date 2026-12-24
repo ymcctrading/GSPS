@@ -305,14 +305,15 @@ function fakeSupabase(
         const q = { select: () => q, eq: () => q, in: () => q, order: () => Promise.resolve({ data: monitors, error: null }) };
         return q;
       }
+      if (name === "profiles") {
+        // The tier the strategy registry asks for, and a member's own account: no daily loss limit.
+        const row = () => Promise.resolve({ data: { is_demo: false, tier: "SYSTEM_MASTERY" }, error: null });
+        const q = { select: () => q, eq: () => q, single: row, maybeSingle: row };
+        return q;
+      }
       if (name === "settings") {
         // No stored preferences unless a test passes some: rule defaults apply.
         const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: prefs ? { prefs } : null, error: null }) };
-        return q;
-      }
-      if (name === "profiles") {
-        // A member's own account: no daily loss limit applies.
-        const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: { is_demo: false, tier: "SYSTEM_MASTERY" }, error: null }) };
         return q;
       }
       throw new Error(`unexpected table ${name}`);

@@ -39,6 +39,11 @@
  * - Not inside the trader's away window (A-EXIT-05) or Gann's rest window
  *   (M-K4): the manager opens nothing new in either, and an add is new risk.
  *
+ * Off since 2026-12-23 (owner's approved strategy registry): adding to a
+ * winner failed its pre-registered test, so `lib/automation/strategyRegistry.ts`
+ * lists it as not available and no add is placed. The mechanism stays, tested,
+ * for when it is approved. The Portfolio's suggestion to a person is unchanged.
+ *
  * Engineering choices, labelled: the claim (`add_claimed_at`, released after
  * `CLAIM_MINUTES`) that keeps two overlapping passes from buying one lot
  * twice; the add's TP1, which no exit reads under Q14 but placement requires,
@@ -66,6 +71,7 @@ import { awayReminderDue, restReminderDue } from "@/lib/gann/traderPrefs";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { ledgerWriter } from "@/lib/supabase/ledger";
 import { capRefusal, capShares, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
+import { autoTradeRefusal } from "@/lib/automation/strategyRegistry";
 import type { Bar } from "@/lib/types";
 
 /** A claim older than this is a pass that died mid-add, and is taken over. */
@@ -164,6 +170,16 @@ export async function placeAutomatedPyramidAdds(
   now: Date = new Date(),
 ): Promise<PyramidAddRun> {
   const run: PyramidAddRun = { lines: 0, placed: 0, notes: [], errors: [] };
+
+  // Adding to a winner is on the strategy registry as not available (its
+  // pre-registered test failed), so no add is placed until it is. Asked for
+  // the top tier, the only one that carries automation: refused there, it is
+  // refused everywhere. Lines already added to keep their lots, stop and exits.
+  const refusal = autoTradeRefusal({ strategy: "addToWinner", tier: "SYSTEM_MASTERY", mode: "paper" });
+  if (refusal) {
+    run.notes.push(refusal);
+    return run;
+  }
 
   const { data: profiles, error: profilesError } = await supabase
     .from("user_automation_profiles")

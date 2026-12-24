@@ -18,6 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { STRATEGY_REGISTRY } from "@/lib/automation/strategyRegistry";
 import { STORED_STRATEGY_VERSION } from "@/lib/backtest/publicVersion";
 import { fetchSnapshot } from "@/lib/data/alpaca";
 import { getMarketDataProvider } from "@/lib/data/provider";
@@ -61,6 +62,8 @@ async function readTierRules(service: SupabaseClient, userId: string, tier: Plat
   return {
     tier,
     strategyVersion: STORED_STRATEGY_VERSION,
+    // Which strategies may be traded, each with its code's own hash.
+    strategies: STRATEGY_REGISTRY,
     executionTimeframe: EXECUTION_TIMEFRAME,
     exitRule: LIVE_EXIT_RULE,
     guidedPolicy: DEFAULT_GUIDED_POLICY,

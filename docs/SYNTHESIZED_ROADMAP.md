@@ -291,7 +291,11 @@ against the method:
    (`lib/automation/pyramid-adds.ts`, migration 0111): the portfolio manager
    adds the method's 100/50/30/20/10 lots to the lines it opened and merges each add
    into the line's one exit row, as the replay walks one position. Live adds
-   wait for the end of the proving period and a live broker.
+   wait for the end of the proving period and a live broker. **Off since
+   2026-12-23:** the owner's approved strategy registry
+   (`lib/automation/strategyRegistry.ts`) lists adding to a winner as not
+   available to auto-traders, because its pre-registered test failed. The code
+   stays, tested, and no automated add is placed.
 4. **Risk dashboard.** Built 2026-10-21 (the Risk card on the Portfolio page,
    `lib/risk/dashboard.ts`, `/api/risk/dashboard`): the method's capital rules (30
    points a share, a tenth at risk, five stocks), open risk to each stop the
@@ -392,7 +396,7 @@ Cloud Run workflows stay in place as fallbacks.
 |---|---|---|---|
 | 1 | Prove the edge | Walk-forward, stress windows, regime splits and Monte Carlo are built (`lib/backtest/robustness.ts`, `monteCarlo.ts`). No six-year run exists on the current `STRATEGY_VERSION` (2026-11-11-two-sided-doubt); the last is 2026-10-29's. That run started 2026-12-08 in the "Finish the free roadmap work" thread (local, no Actions minutes). The bar-shuffle permutation test is PR #698 (open, in review); the indicator-combination test runs in the "Synthesize autonomous Claude trader posts" thread | Report to the owner, without a verdict (Part 0, item 5), framed by item 7: how early, how much of the move, exits against heavy selling, profit by day, week and month; then cutoffs by score band, Monte Carlo, walk-forward and regime splits |
 | 2 | Markets beyond US equities | Crypto (12 pairs) and the commodity and currency funds are built (#454); one instrument spec (`lib/instruments/spec.ts`). A forex practice-account client exists (`lib/data/oanda.ts`), reachable only through `/api/forex`; it is not wired to the instrument spec or the scan, and needs a free practice account the owner opens. Futures data and a futures broker cost money (Part 6) | Free design and wiring only, after item 1 (rule 15) |
-| 3 | Advanced orders | Done 2026-10-22 | Live pyramid adds wait for the proving period |
+| 3 | Advanced orders | Done 2026-10-22 | Automated pyramid adds are off since 2026-12-23 (strategy registry) |
 | 4 | Risk dashboard | Done 2026-10-21 | |
 | 5 | Performance replay UI | Done 2026-10-22 | |
 | 6 | Expanded indicator library | Done 2026-10-23 | |
@@ -508,7 +512,7 @@ replays, running). The paid items stay parked (Part 6).
 |---|---|---|---|
 | 1 | Prove the edge | Running | method-rules thread: six-year daily slices on the current version (GitHub "Universe backtest (manual)"). Walk-forward, stress windows and regime splits are built (2026-10-28, `lib/backtest/robustness.ts`) and run locally on a finished run's `trades.csv` (`npm run backtest:robustness`); since 2026-10-29 the universe runner's summary carries them per cell beside the Monte Carlo (`monteCarlo.ts`), so the next run reports both. Reading them on the current version's run is next |
 | 2 | Markets beyond US equities | Crypto built; forex and futures parked | One plan and one instrument spec for every market (#405, #411). Forex and futures need a bars feed and a broker (Part 6) |
-| 3 | Advanced orders | **Done** 2026-10-22 | Live pyramid adds wait for the proving period |
+| 3 | Advanced orders | **Done** 2026-10-22 | Automated pyramid adds are off since 2026-12-23 (strategy registry) |
 | 4 | Risk dashboard | **Done** 2026-10-21 | |
 | 5 | Performance replay UI | **Done** 2026-10-22 | Forward-test faults fixed; its fill rate is with the method-rules thread |
 | 6 | Expanded indicator library | **Done** 2026-10-23 | |
