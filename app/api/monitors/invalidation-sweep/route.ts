@@ -32,8 +32,10 @@
  * at 1,000 rows). A run retires at most MAX_RETIREMENTS_PER_RUN, one at a time,
  * EXECUTE before WATCH; `remaining` in the response is what the next run takes.
  *
- * It sends no notice: `evaluateMonitor` only reports `notify`, and nothing
- * here acts on it.
+ * A member is told when the setup had been read by a scan in the last
+ * NOTICE_MAX_AGE_MS, with the same notice the scan sends (`notifyBrokenSetup`):
+ * retiring it here means the next scan sees no transition and sends none. A
+ * setup no scan has read since is retired quietly; its break is old news.
  *
  * Same bearer-secret auth pattern as every other cron-invoked route in this
  * codebase (see app/api/market-scan/route.ts).
@@ -48,6 +50,9 @@ import { MARKET_DATA_UNAVAILABLE, syntheticDataRefusal } from "@/lib/data/feed-m
 import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { isInvalidatedByStop } from "@/lib/trade/invalidate-pending";
 import { evaluateMonitor } from "@/lib/entitlements/monitor-store";
+import { getEnabledChannels, type DeliveryChannel } from "@/lib/entitlements/delivery";
+import { notifyBrokenSetup } from "@/lib/entitlements/scan-fanout";
+import { equitySession } from "@/lib/market/session";
 import { readAllRows } from "@/lib/supabase/readAllRows";
 import type { MonitorState } from "@/lib/entitlements/monitor";
 import { isCronAuthorized } from "@/lib/cron-auth";
@@ -55,8 +60,11 @@ import type { AssetClass } from "@/lib/types";
 
 export const maxDuration = 60;
 
+/** Three days, so a setup scanned on Friday still counts on Monday. An engineering choice. */
+const NOTICE_MAX_AGE_MS = 72 * 3600_000;
+
 /**
- * Engineering choices, not market rules: each retirement is about three small
+ * Engineering choices, not market rules: each retirement is a few small
  * database calls, so these keep a backlog (or a day when many stops break at
  * once) from landing on the host as one burst. What is left waits for the next
  * run, half an hour later.
@@ -75,7 +83,10 @@ interface OpenMonitor {
   state: MonitorState;
   direction: string | null;
   stop_loss: number | null;
+  last_evaluated_at: string | null;
 }
+
+const MONITOR_COLUMNS = "id, profile_id, symbol, state, direction, stop_loss, last_evaluated_at";
 
 interface StopPlan {
   direction: string;
@@ -99,6 +110,16 @@ interface LatestScanResultRow {
  * constant exists only to satisfy `evaluateMonitor`'s signature.
  */
 const CAPACITY_UNUSED = "unlimited" as const;
+
+/** True when no evaluation has touched the monitor since `listed` was read. */
+function isSameReading(listed: OpenMonitor, current: OpenMonitor): boolean {
+  return (
+    current.state === listed.state &&
+    current.direction === listed.direction &&
+    current.stop_loss === listed.stop_loss &&
+    current.last_evaluated_at === listed.last_evaluated_at
+  );
+}
 
 async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = [];
@@ -126,6 +147,11 @@ export async function GET(req: NextRequest) {
   if (!isTradingDay(now)) {
     return NextResponse.json({ skipped: "non_trading_day" });
   }
+  // The schedule (13-21 UTC) is wider than the session in either season. A thin
+  // print before the open or after the close must not retire a plan.
+  if (equitySession(now) !== "regular") {
+    return NextResponse.json({ skipped: "outside_market_hours" });
+  }
 
   const service = createServiceClient();
 
@@ -134,7 +160,7 @@ export async function GET(req: NextRequest) {
     openMonitors = await readAllRows<OpenMonitor>((from, to) =>
       service
         .from("active_monitors")
-        .select("id, profile_id, symbol, state, direction, stop_loss")
+        .select(MONITOR_COLUMNS)
         .in("state", ["WATCH", "EXECUTE"])
         .order("id")
         .range(from, to),
@@ -174,7 +200,9 @@ export async function GET(req: NextRequest) {
   for (const monitor of openMonitors) {
     const source = monitor.direction != null ? monitor : latestByProfileSymbol.get(`${monitor.profile_id}:${monitor.symbol}`);
     if (!source || source.stop_loss == null || source.direction == null || source.direction === "none") continue;
-    planned.push({ monitor, plan: { direction: source.direction, stop_loss: Number(source.stop_loss) } });
+    const stop = Number(source.stop_loss);
+    if (!(stop > 0)) continue;
+    planned.push({ monitor, plan: { direction: source.direction, stop_loss: stop } });
   }
   const symbols = [...new Set(planned.map((p) => p.monitor.symbol))];
 
@@ -213,20 +241,37 @@ export async function GET(req: NextRequest) {
   const broken: OpenMonitor[] = [];
   for (const { monitor, plan } of planned) {
     const price = priceBySymbol.get(monitor.symbol);
-    if (price == null || !Number.isFinite(price)) continue;
+    if (price == null || !Number.isFinite(price) || price <= 0) continue;
     checked += 1;
     const side = plan.direction === "bearish" ? "sell" : "buy";
     if (isInvalidatedByStop({ side, stop_price: plan.stop_loss }, price)) broken.push(monitor);
   }
   broken.sort((a, b) => Number(b.state === "EXECUTE") - Number(a.state === "EXECUTE"));
 
+  const channelsByProfile = new Map<string, DeliveryChannel[]>();
+  const channelsFor = async (profileId: string): Promise<DeliveryChannel[]> => {
+    const known = channelsByProfile.get(profileId);
+    if (known) return known;
+    const channels = await getEnabledChannels(service, profileId).catch((err): DeliveryChannel[] => {
+      console.error(`invalidation-sweep: enabled channels not resolved — ${String(err)}`);
+      return [];
+    });
+    channelsByProfile.set(profileId, channels);
+    return channels;
+  };
+
   let invalidated = 0;
+  let notified = 0;
   let attempted = 0;
   const deadline = Date.now() + RETIRE_DEADLINE_MS;
   for (const monitor of broken) {
     if (invalidated >= MAX_RETIREMENTS_PER_RUN || Date.now() >= deadline) break;
     attempted += 1;
     try {
+      // A scan may have re-priced the plan since the list was read; its reading wins.
+      const { data: current } = await service.from("active_monitors").select(MONITOR_COLUMNS).eq("id", monitor.id).maybeSingle();
+      if (!current || !isSameReading(monitor, current as OpenMonitor)) continue;
+
       const result = await evaluateMonitor(service, {
         profileId: monitor.profile_id,
         symbol: monitor.symbol,
@@ -236,7 +281,18 @@ export async function GET(req: NextRequest) {
         maxActiveWatchMonitors: CAPACITY_UNUSED,
         now,
       });
-      if (result.outcome === "applied") invalidated += 1;
+      if (result.outcome !== "applied") continue;
+      invalidated += 1;
+      const readAt = monitor.last_evaluated_at ? Date.parse(monitor.last_evaluated_at) : NaN;
+      if (result.notify && result.transitionId && now.getTime() - readAt <= NOTICE_MAX_AGE_MS) {
+        await notifyBrokenSetup(service, {
+          profileId: monitor.profile_id,
+          transitionId: result.transitionId,
+          symbol: monitor.symbol,
+          channels: await channelsFor(monitor.profile_id),
+        });
+        notified += 1;
+      }
     } catch (err) {
       console.error(`invalidation-sweep: monitor evaluation failed for ${monitor.symbol}:`, err);
     }
@@ -251,6 +307,7 @@ export async function GET(req: NextRequest) {
     symbolsPriced: priceBySymbol.size,
     broken: broken.length,
     invalidated,
+    notified,
     remaining,
   });
 }
