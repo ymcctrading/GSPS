@@ -123,6 +123,17 @@ describe("walkShadowTrade (R-032: production's reaction entry and the method's e
     expect(r.fillPrice).toBeNull();
   });
 
+  it("fills a stock at the next bar's open once live data has no delay (from 2026-12-23), and keeps the delay on earlier days", () => {
+    const rows: [number, number, number, number][] = [
+      [101, 101.5, 99.8, 100.2],
+      [100.3, 100.5, 100.0, 100.3],
+      [100.4, 100.6, 95, 95.5],
+    ];
+    const fillOn = (day: string) => walkShadowTrade({ ...base, sessionBars: session(day, rows), sessionComplete: true, dailyBars: history(day) }).fillPrice;
+    expect(fillOn("2026-12-24")).toBe(100.3);
+    expect(fillOn("2026-12-22")).toBe(100.4);
+  });
+
   it("fills crypto at the next bar's open, with no feed delay", () => {
     const sessionBars = session("2026-08-25", [
       [101, 101.5, 99.8, 100.2],

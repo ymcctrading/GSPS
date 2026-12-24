@@ -92,8 +92,8 @@ INTENTIONAL EXCEPTION (with the reason), UNVERIFIED (not proven here).
 | Stop-breach and plan-expiry checks before arming | INTENTIONAL EXCEPTION | These read every bar received. A protective retirement should never wait on the delay, because it can only remove risk. |
 | Paper and live exit managers (stops, the method exits) | INTENTIONAL EXCEPTION | Protective. They act on the freshest data received, and the stop fills at the market quote. Delaying a stop would add risk. |
 | Daily replay | IMPLEMENTED, TESTED | `replay.ts` fills via `delayedFillIndex` (unchanged on daily bars). A stop before the fill refuses it (`delayedRefusals`). Re-buys and reversals wait the same way. |
-| Intraday replays (profile, alerts) | IMPLEMENTED, TESTED | `replayIntraday.ts`, `replayIntradayAlerts.ts` (evaluated at close + delay; fill at the first bar after) |
-| Forward test (shadow signals) | IMPLEMENTED, TESTED | `walkShadowTrade` fills via `delayedFillIndex` on the 15-minute bars, and a stop traded while the order waited refuses the fill (`retired`), as the replay does. Added 2026-10-28 (cross-surface check of #518); it had filled at the next bar's open. `lib/shadow/__tests__/evaluate.test.ts` |
+| Intraday replays (profile, alerts) | IMPLEMENTED, TESTED | `replayIntraday.ts`, `replayIntradayAlerts.ts` (evaluated at close + delay, none by default; fill at the first bar after) |
+| Forward test (shadow signals) | IMPLEMENTED, TESTED | `walkShadowTrade` fills via `delayedFillIndex` on the 15-minute bars, with the delay live had that day, and a stop traded while the order waited refuses the fill (`retired`), as the replay does. Added 2026-10-28 (cross-surface check of #518); it had filled at the next bar's open. `lib/shadow/__tests__/evaluate.test.ts` |
 | Resting stop-entry ("stop" rule) in the replay | INTENTIONAL EXCEPTION | Held by the broker, so it fills when price trades there, with no decision lag |
 | Bell (intraday) | IMPLEMENTED, TESTED | `recordIntradayBells`: freshness at each member's dispatch, suppress = no row |
 | Push (intraday) | IMPLEMENTED, TESTED | `notifySubscribedUsers`: freshness at each send; suppress = no send and no log; log stamped at dispatch |
@@ -105,7 +105,7 @@ INTENTIONAL EXCEPTION (with the reason), UNVERIFIED (not proven here).
 | Execute/Watch and invalidation deliveries (queued, retried) | IMPLEMENTED, TESTED | `dispatchNotificationDelivery` → `supersededHold` (the monitor moved on means skipped; an invalidation is never held). The Execute verdict itself already passed `applyDataLagHold`. |
 | Price alerts (bell, push, email) | IMPLEMENTED, TESTED | Wording states the equity delay. The alert fires on the latest received quote, which is the member's own threshold, not a platform decision. |
 | Evening report, trade-journal email, digests | INTENTIONAL EXCEPTION | They run after the close on completed sessions, so the delay has passed. Digests read bell rows, which carry the new wording. |
-| Evening recap's setup judgement | IMPLEMENTED, TESTED | `judgeDailySetup` fills a setup through `delayedFillIndex` on the session's 15-minute bars, and a stop traded while the order waited calls it off (`stop_while_waiting`), as the replay refuses it. Added 2026-10-28; it had filled at the next bar's open. An intraday signal is taken at the first bar after the member received it, which already carries the delay. `lib/reports/__tests__/eveningReport.test.ts` |
+| Evening recap's setup judgement | IMPLEMENTED, TESTED | `judgeDailySetup` fills a setup through `delayedFillIndex` on the session's 15-minute bars, with the delay live had that day, and a stop traded while the order waited calls it off (`stop_while_waiting`), as the replay refuses it. Added 2026-10-28; it had filled at the next bar's open. An intraday signal is taken at the first bar after the member received it, which already carries the delay. `lib/reports/__tests__/eveningReport.test.ts` |
 | Automation notices | IMPLEMENTED | Automation places through `confirmNow`, which is covered above. It sends no intraday notice of its own. |
 | Queue and retry expiry | IMPLEMENTED, TESTED | Intraday: no queue; each send is checked at its own clock. Deliveries: the existing 6-hour session limit plus `supersededHold`. |
 | Paper fill price of a person's market order | UNVERIFIED | Fills at the latest received quote, which is delayed for equities. It is a person's own order and was not changed here. |
@@ -121,8 +121,8 @@ INTENTIONAL EXCEPTION (with the reason), UNVERIFIED (not proven here).
    - The scan's alerts can carry an authorization, and notifications can be actionable.
 
 `MARKET_DATA_REALTIME=true` alone reads as declared but unverified, which means delayed.
-Historical replays keep the contract's delay (`replayFeedDelayMs`) whatever the
-environment, so old runs stay comparable. Real stale-data protection
+Replays model a fixed delay whatever the environment: none since 2026-12-23
+(`REPLAY_FEED_DELAY_MS`, below), 15 minutes before. Real stale-data protection
 (`staleUnderRealtime`, more than a bar old) stays after the transition.
 
 **Declared and verified (owner, 2026-12-08).** At 10:15 AM ET the free IEX feed's
@@ -147,8 +147,18 @@ the hold back on every surface at once. With the window open the feed also
 returns the still-forming bar: the chart shows it, and a surface that decides
 on 15-minute-or-shorter equity bars drops it first (`closedShortBars`; the
 intraday scan's `usableInput` already did). `lib/data/__tests__/barsQueryEnd.test.ts`
-fails if a hard-coded 16-minute window comes back. Replays keep the contract's
-delay (above) until the owner decides otherwise.
+fails if a hard-coded 16-minute window comes back.
+
+**Replays match live (owner, 2026-12-23: "Yes, and keep a delayed run to
+compare").** The swing, intraday-profile and intraday-alerts replays default to no
+delay: an order decided on a closed bar fills at the next bar's open. Live also
+waits 20 seconds for the bar to settle and for its job to run, so this is
+slightly optimistic. `feedDelayMs: 900000` in a cell's options reproduces the
+15-minute runs. A daily-bar replay is the same either way. The forward test and
+the evening recap record what a member could have done, so they keep the 15
+minutes until live's delay was lifted (1:43 PM ET on 2026-12-23) and use none
+after (`liveFeedDelayMsAt`). The forward test still reads a session 20 minutes
+after its close (`SESSION_SETTLE_MINUTES`), which moves no fill.
 
 ## Safeguards kept
 

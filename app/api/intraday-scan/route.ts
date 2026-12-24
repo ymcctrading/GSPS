@@ -980,6 +980,18 @@ async function applyMonitorsForUser(
         candidateState: "WATCH",
         evaluationId: executionId,
         maxActiveWatchMonitors,
+        // This check prices no swing plan. Without this a monitor it re-opens
+        // would keep its last plan's stop, already broken, and the stop sweep
+        // would retire it on that.
+        levels: {
+          direction: "none",
+          entry: null,
+          stopLoss: null,
+          takeProfit1: null,
+          masterProfit: null,
+          patternName: null,
+          outputState: null,
+        },
       });
     } catch (err) {
       console.error(`[intraday-scan] monitor evaluation failed for ${alert.symbol}:`, err);
