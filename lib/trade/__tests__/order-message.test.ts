@@ -115,6 +115,28 @@ describe(`"${NOT_SENT}" appears only where the code proves nothing was submitted
     expect(after.sort()).toEqual([...notProof].sort());
   });
 
+  it("every listed code is one the server really returns", () => {
+    const files = [
+      "app/api/orders/route.ts", "app/api/guided/execute/route.ts", "lib/trade/place-order.ts", "lib/trade/close-position.ts",
+      "lib/trade/order-lock.ts", "lib/trade/kill-switch.ts", "lib/trade/extended-hours.ts", "lib/trade/short-eligibility.ts",
+      "lib/trade/short-study.ts", "lib/risk/gannCapital.ts", "lib/gann/pyramid.ts", "lib/options/tierMode.ts",
+    ];
+    const returned = new Set(files.flatMap((f) => codesIn(readFileSync(f, "utf8"))));
+    expect([...proven].filter((code) => !returned.has(code))).toEqual([]);
+  });
+
+  it("closing a paper position refuses only before it sells, and Guided's own refusals come before its order", () => {
+    const close = readFileSync("lib/trade/close-position.ts", "utf8");
+    const sells = close.indexOf("await closePositionSim(");
+    expect(sells).toBeGreaterThan(0);
+    expect(codesIn(close.slice(0, sells))).toContain("market_closed");
+    expect(codesIn(close.slice(sells))).toEqual([]);
+    const guided = readFileSync("app/api/guided/execute/route.ts", "utf8");
+    const places = guided.indexOf("await placeSimulatedOrder(");
+    expect(places).toBeGreaterThan(0);
+    expect(codesIn(guided.slice(places))).toEqual([]);
+  });
+
   it("shows for the proven codes only, whatever the reply's own words", () => {
     for (const code of [...proven, ...notProof, "already_resolved", "other", ""]) {
       for (const status of [200, 409, 502]) {
