@@ -11,6 +11,7 @@ import { TIER_ORDER } from "@/lib/tiers";
 const h = vi.hoisted(() => ({
   plan: null as Record<string, unknown> | null,
   recommendations: [] as Record<string, unknown>[],
+  hold: null as { code: string; reason: string } | null,
   placed: vi.fn(async () => ({ status: 200, body: {}, orderId: "o1" })),
 }));
 
@@ -21,6 +22,10 @@ vi.mock("@/lib/entitlements/policy", async () => ({
 vi.mock("@/lib/lifecycle/store", async () => ({
   ...(await vi.importActual<object>("@/lib/lifecycle/store")),
   getTradePlan: async () => h.plan,
+}));
+vi.mock("@/lib/risk/autoEntryHold", async () => ({
+  ...(await vi.importActual<object>("@/lib/risk/autoEntryHold")),
+  autoEntryHold: async () => h.hold,
 }));
 vi.mock("@/lib/trade/place-order", async () => ({
   ...(await vi.importActual<object>("@/lib/trade/place-order")),
@@ -83,6 +88,7 @@ const activation = (executionMode: "paper" | "live") =>
 
 beforeEach(() => {
   h.placed.mockClear();
+  h.hold = null;
   h.plan = plan("bullish");
 });
 
@@ -92,6 +98,18 @@ describe("plan automation", () => {
     expect((await activateAutomationProfile(client, "u1", activation("paper"))).ok).toBe(true);
     expect(profiles).toHaveLength(1);
     expect(h.placed).toHaveBeenCalledTimes(1);
+  });
+
+  it("places nothing while the account is locked or paused, and logs why once", async () => {
+    const { client, events } = fake("paper");
+    h.hold = { code: "series", reason: "Paused after 3 losing trades in a row." };
+    for (let i = 0; i < 2; i++) {
+      expect(await authorizeAutomatedOrder(client, "u1", "p1", { retry: true })).toEqual({ authorized: false, reason: h.hold.reason });
+    }
+    expect(events).toEqual([expect.objectContaining({ kind: "order_blocked", detail: { reason: h.hold.reason } })]);
+    expect(h.placed).not.toHaveBeenCalled();
+    h.hold = null;
+    expect((await authorizeAutomatedOrder(client, "u1", "p1", { retry: true })).authorized).toBe(true);
   });
 
   it("refuses a live activation before anything is written", async () => {
@@ -140,9 +158,27 @@ describe("the tier practice accounts", () => {
     expect(run.skipped).toEqual([{ symbol: "MSFT", reasons: ["Short sale is not available to automated trading."] }]);
     expect(h.placed).toHaveBeenCalledTimes(1);
   });
+
+  it.each(TIER_ORDER)("%s opens nothing while locked or paused", async (tier) => {
+    h.recommendations = [rec("AAPL", "buy")];
+    h.hold = { code: "limit", reason: "Daily loss limit reached." };
+    expect(await runDemoAutoTrade(fake("paper").client, new Date(), tier)).toMatchObject({ ran: true, blockedReason: h.hold.reason, placed: [] });
+    expect(h.placed).not.toHaveBeenCalled();
+  });
 });
 
 describe("a new automated path", () => {
+  it("can't place without asking for the loss lock and pause; only a person's own button is excepted", () => {
+    const ungated = ["lib", "app"]
+      .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f}`))
+      .filter((f) => /\.tsx?$/.test(f) && !f.includes("__tests__") && f !== "lib/trade/place-order.ts")
+      .filter((f) => {
+        const src = readFileSync(f, "utf8");
+        return src.includes("placeSimulatedOrder(") && /automated: true/.test(src) && !src.includes("autoEntryHold(");
+      });
+    expect(ungated).toEqual(["app/api/guided/execute/route.ts"]);
+  });
+
   it("can't place without the registry: every automated caller asks it, or is a listed exception", () => {
     // A person's own button, and the owner's private option trader (see the registry's header).
     const exceptions = ["app/api/guided/execute/route.ts", "lib/trade/sim-option-trader.ts"];

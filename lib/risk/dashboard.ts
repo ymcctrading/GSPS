@@ -23,8 +23,9 @@
  *   `checkPositionLimits`): one position, the deployed total and open risk as
  *   percents of equity, and one symbol at a time. Open risk there is read
  *   from each position's opening stop, as placement reads it.
- * - The series of losses (`readLossSeries`: three in a row pause new entries
- *   that day and the next) and the drawdown from the account's own record
+ * - The series of losses (`readLossSeries`: three in a row warn a
+ *   person and pause auto-traders, that day and the next), the day's paper
+ *   result against its loss limit (`readDailyLoss`: the same split) and the drawdown from the account's own record
  *   (`paperDrawdownPct`, migration 0101).
  *
  * Paper only. The circuit breaker is the live account's (it is written from
@@ -58,6 +59,7 @@ import {
 } from "@/lib/risk/config";
 import { readWinningRun } from "@/lib/risk/dynamic-risk";
 import { readProfitCeiling } from "@/lib/risk/profitPeak";
+import { dailyLossNote, readDailyLoss } from "@/lib/risk/dailyLossLimit";
 import { readUserLossSeries, type LossSeriesReading } from "@/lib/risk/lossSeries";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { paperEquity, paperDrawdownPct } from "@/lib/portfolio/paper-equity";
@@ -275,6 +277,8 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
 export interface RiskDashboard extends RiskBookSummary {
   startingCapital: number;
   lossSeries: LossSeriesReading | null;
+  /** Today's closed paper result against the daily loss limit; null when it can't be read. */
+  dailyLoss: { netUsd: number; limitUsd: number; note: string | null } | null;
   /** High-water drawdown over the last 30 days, percent; null before the record covers it. */
   drawdown30dPct: number | null;
 }
@@ -349,9 +353,10 @@ export async function readRiskDashboard(
 
   const equityAtCost = paperEquity(account.cash, open.map((p) => ({ side: p.side, qty: p.qty, price: p.avg_entry_price })));
   const unit = paperTradingUnit(equityAtCost, run);
-  const [profitCeiling, lossSeries, drawdown30dPct] = await Promise.all([
+  const [profitCeiling, lossSeries, day, drawdown30dPct] = await Promise.all([
     readProfitCeiling(supabase, userId, "paper", Math.max(equityAtCost, 0)),
     readUserLossSeries(supabase, userId, now).catch(() => null),
+    readDailyLoss(supabase, userId, now).catch(() => "unreadable" as const),
     paperDrawdownPct(supabase, userId, new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)).catch(() => null),
   ]);
 
@@ -373,5 +378,6 @@ export async function readRiskDashboard(
     ownerTest: await isOwnerUserId(userId),
   });
 
-  return { ...summary, startingCapital: run?.paperStartingCapital ?? STARTING_CASH, lossSeries, drawdown30dPct };
+  const dailyLoss = day === "unreadable" || day.netUsd == null ? null : { netUsd: day.netUsd, limitUsd: day.limitUsd, note: dailyLossNote(day) };
+  return { ...summary, startingCapital: run?.paperStartingCapital ?? STARTING_CASH, lossSeries, dailyLoss, drawdown30dPct };
 }

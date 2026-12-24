@@ -15,6 +15,7 @@ import {
 import { evaluateTargets } from "@/lib/trade/targets";
 import { manageSimulatedExits } from "@/lib/trade/exit-manager-sim";
 import { OrderSchema, placeSimulatedOrder } from "@/lib/trade/place-order";
+import { ownEntryDayLossWarning, withDayLossWarning } from "@/lib/risk/autoEntryHold";
 import { agedOffOrderIds } from "@/lib/portfolio/prune";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { syncLiveAccount } from "@/lib/trade/live-sync";
@@ -36,8 +37,11 @@ export async function POST(req: NextRequest) {
   // Everything that actually happens to the money lives in
   // lib/trade/place-order.ts, so Guided Decision Mode submits through the same
   // path this ticket does rather than through a copy of it.
+  // The day's loss limit warns a person and never blocks them.
+  const dayLossWarning = await ownEntryDayLossWarning(supabase, user.id, parsed.data);
   const placed = await placeSimulatedOrder(supabase, user.id, parsed.data);
-  return NextResponse.json(placed.body, { status: placed.status });}
+  return NextResponse.json(withDayLossWarning(placed.status, placed.body, dayLossWarning), { status: placed.status });
+}
 
 
 /**

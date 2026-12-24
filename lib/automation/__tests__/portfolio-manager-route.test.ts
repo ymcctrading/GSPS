@@ -23,7 +23,7 @@ vi.mock("@/lib/automation/portfolio-manager", () => ({ runAutonomousPortfolioMan
 vi.mock("@/lib/portfolio/paper-equity", () => ({ markAllPaperEquity: step("marks", { error: null }) }));
 vi.mock("@/lib/brokers/paper-mirror", () => ({ runPaperMirror: step("paper mirror", { errors: [] }), runLiveMirror: step("live mirror", { errors: [] }) }));
 vi.mock("@/lib/demo/practice", () => ({ findPracticeUserId: () => Promise.resolve("ws") }));
-vi.mock("@/lib/risk/dailyLossLimit", () => ({ dailyLossHold: () => Promise.resolve(null) }));
+vi.mock("@/lib/risk/autoEntryHold", () => ({ autoEntryHold: () => Promise.resolve(null) }));
 vi.mock("@/lib/demo/tierRecords", () => ({
   startTierRun: step("open run", { id: 1 }),
   finishTierRun: state.finish,

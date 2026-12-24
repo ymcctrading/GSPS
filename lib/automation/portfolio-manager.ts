@@ -41,7 +41,7 @@ import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getOrCreateAccount, listOpenPositions, STARTING_CASH } from "@/lib/brokers/simulator";
 import { paperEquity } from "@/lib/portfolio/paper-equity";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
-import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
+import { autoEntryHold } from "@/lib/risk/autoEntryHold";
 import { readLiveAccountValue } from "@/lib/risk/live-account";
 import { activateAutomationProfile, authorizeAutomatedOrder } from "@/lib/automation/service";
 import {
@@ -472,12 +472,13 @@ async function runForProfile(
     return;
   }
 
-  // The day's loss limit (lib/risk/dailyLossLimit.ts): nothing new is
-  // activated once it is reached. Placement checks it again.
-  const dayHold = candidates.length > 0 && executionMode === "paper" ? await dailyLossHold(supabase, profile.user_id) : null;
-  if (dayHold) {
+  // The day's loss lock and the pause after three losses
+  // (lib/risk/autoEntryHold.ts): nothing new is activated while either holds.
+  // Placement checks it again, and the options pass below asks for itself.
+  const lossHold = candidates.length > 0 && executionMode === "paper" ? await autoEntryHold(supabase, profile.user_id) : null;
+  if (lossHold) {
     result.plansSkipped += candidates.length;
-    result.errors.push({ userId: profile.user_id, reason: dayHold.reason });
+    result.errors.push({ userId: profile.user_id, reason: lossHold.reason });
     return;
   }
 

@@ -21,6 +21,7 @@ const book = {
   novice: { maxPositionUsd: 25_000, deployedRoomUsd: 45_000, openRiskRoomUsd: 200, symbolsOpen: 2, maxSymbols: "unlimited" },
   positions: [row("AAPL", 900), row("MSFT", 12_000)],
   lossSeries: { consecutiveLosses: 0, paused: false, note: null },
+  dailyLoss: { netUsd: -2_100, limitUsd: 2_000, note: "Warning: past your daily loss limit." },
   drawdown30dPct: null,
 };
 
@@ -39,6 +40,13 @@ describe("RiskPanel", () => {
     const ok = await screen.findByText("$900.00");
     expect(ok.className).not.toMatch(/text-bear/);
     expect(screen.getByText("$12,000.00").className).toMatch(/text-bear/);
+  });
+
+  it("shows the day's result against its limit, and the warning once past it", async () => {
+    mockFetch();
+    render(<RiskPanel />);
+    expect(await screen.findByText("Warning: past your daily loss limit.")).toBeTruthy();
+    expect(screen.getByText(/Today's closed trades: -\$2,100\.00 \(daily loss limit \$2,000\)/)).toBeTruthy();
   });
 
   it("reads the book again when the refresh key moves", async () => {

@@ -16,8 +16,9 @@
  *   strike 3 points out of the money and never further, open interest of 100
  *   or more, a small spread. The same-day lane keeps today's expiration.
  * - **Entry gates.** `planEntryHold` (Monday to Thursday, not in the last 15
- *   minutes, two open at most, halted, floor; a loss streak only warns) and the away and
- *   rest windows the manager already holds.
+ *   minutes, two open at most, halted, floor), the account's loss lock and
+ *   three-loss pause (`lib/risk/autoEntryHold.ts`), and the away and rest
+ *   windows the manager already holds.
  * - **Exit watch.** Each pass: sold at +100% (+50% while the budget is small),
  *   at half its cost, back at its cost once it has been up 50%, when the
  *   stock breaks the plan's stop or reaches its TP1, and in the last 55
@@ -50,6 +51,7 @@ import type { ScanResult } from "@/lib/types";
 import { OPTION_PLAN, planEntryHold, readOptionPrefs, planExit, planTakeProfitGain, type PlanExitReason } from "@/lib/brokers/option-plan";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
+import { autoEntryHold } from "@/lib/risk/autoEntryHold";
 import { tradingDisabled } from "@/lib/trade/kill-switch";
 import { confirmEntry, placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 import { closePaperPosition } from "@/lib/trade/close-position";
@@ -264,7 +266,7 @@ function entryHold(now: number, open: number, profile: SimOptionProfile): string
     today: nyDate(now),
     marketOpen: marketOpenAt(now),
     halted: tradingDisabled(),
-    // The simulated book has no day-trade rule and no day-loss lock of its own here.
+    // The simulated book has no day-trade rule; its loss lock and pause are `lossHold`'s.
     equity: Math.max(MOMENTUM_EQUITY_FLOOR, 1_000),
     lastEquity: Math.max(MOMENTUM_EQUITY_FLOOR, 1_000),
     // The plan's gate caps at `OPTION_PLAN.maxOpen`; a profile that allows more shifts the count.
@@ -273,6 +275,11 @@ function entryHold(now: number, open: number, profile: SimOptionProfile): string
     lossStreakDate: null,
     sameDay: true,
   });
+}
+
+/** The account's loss lock or pause (`lib/risk/autoEntryHold.ts`), or null. Entries only; the exit watch never asks. */
+async function lossHold(supabase: SupabaseClient, userId: string, now: number): Promise<string | null> {
+  return (await autoEntryHold(supabase, userId, new Date(now)))?.reason ?? null;
 }
 
 /**
@@ -324,7 +331,7 @@ export async function openSimOptions(
 
   for (const c of ready) {
     if (carriedUnderlyings.has(c.instrument.toUpperCase())) continue;
-    const hold = entryHold(now, open, profile);
+    const hold = entryHold(now, open, profile) ?? (await lossHold(supabase, userId, now));
     if (hold) {
       out.held.push(`${c.instrument}: ${hold}`);
       await logOption(supabase, userId, "held", c.instrument, hold, now);
@@ -340,7 +347,7 @@ export async function openSimOptions(
   // The same-day lane: the most liquid funds, today's expiration.
   for (const symbol of SAME_DAY_ETFS) {
     if (carriedUnderlyings.has(symbol)) continue;
-    const hold = entryHold(now, open, profile);
+    const hold = entryHold(now, open, profile) ?? (await lossHold(supabase, userId, now));
     if (hold) {
       out.held.push(`${symbol}: ${hold}`);
       await logOption(supabase, userId, "held", symbol, hold, now);
@@ -542,7 +549,7 @@ export async function openSurgeOptions(
       out.held.push(`${symbol}: ${why}`);
       continue;
     }
-    const hold = entryHold(now, open, profile);
+    const hold = entryHold(now, open, profile) ?? (await lossHold(supabase, userId, now));
     if (hold) {
       out.held.push(`${symbol}: ${hold}`);
       await logOption(supabase, userId, "held", symbol, hold, now);

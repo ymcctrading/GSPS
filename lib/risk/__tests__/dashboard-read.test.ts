@@ -26,6 +26,10 @@ vi.mock("@/lib/risk/dynamic-risk", async (orig) => ({
 }));
 vi.mock("@/lib/risk/profitPeak", () => ({ readProfitCeiling: vi.fn(async () => null) }));
 vi.mock("@/lib/risk/lossSeries", () => ({ readUserLossSeries: vi.fn(async () => ({ consecutiveLosses: 0, paused: false, note: null })) }));
+vi.mock("@/lib/risk/dailyLossLimit", async (orig) => ({
+  ...(await orig<typeof import("@/lib/risk/dailyLossLimit")>()),
+  readDailyLoss: vi.fn(async () => ({ limitUsd: 2_000, netUsd: -2_100, reached: true })),
+}));
 vi.mock("@/lib/entitlements/policy", () => ({ getUserEntitlementPolicy: vi.fn(async () => tier) }));
 vi.mock("@/lib/portfolio/paper-equity", async (orig) => ({
   ...(await orig<typeof import("@/lib/portfolio/paper-equity")>()),
@@ -70,6 +74,11 @@ beforeEach(() => {
 });
 
 describe("readRiskDashboard", () => {
+  it("carries the day's result, its limit and the warning", async () => {
+    const d = await readRiskDashboard(client({ data: [], error: null }).supabase, "u1");
+    expect(d.dailyLoss).toMatchObject({ netUsd: -2_100, limitUsd: 2_000, note: expect.stringMatching(/daily loss limit of \$2,000\.00/) });
+  });
+
   it("reads only the member's working paper exit plans", async () => {
     const c = client({ data: [], error: null });
     await readRiskDashboard(c.supabase, "u1");

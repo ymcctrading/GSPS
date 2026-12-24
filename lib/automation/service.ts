@@ -20,7 +20,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getTradePlan } from "@/lib/lifecycle/store";
 import type { TradePlan } from "@/lib/lifecycle/types";
-import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
+import { autoEntryHold } from "@/lib/risk/autoEntryHold";
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
@@ -263,14 +263,10 @@ export async function authorizeAutomatedOrder(
   }
 
   // A reversal chain ends on a series of losses, as the replay ends it
-  // (`walkReversals`, `LOSS_SERIES_LENGTH` in `lib/backtest/replay.ts`). Until
-  // 2026-12-16 placement's series pause ended it; placement now only warns
-  // (owner: "Paper trading should never be “locked out” or prevented from
-  // practice trades. And the live trades should only give a warning. Never
-  // restrict."), so the chain's own end is kept here, on the automated
-  // reversal alone. A trader's entries and the manager's fresh entries are
-  // never held by a series. An unreadable series lets the reversal through,
-  // as placement's read did.
+  // (`walkReversals`, `LOSS_SERIES_LENGTH` in `lib/backtest/replay.ts`),
+  // paper or live, with its own reason. Every other automated paper entry is
+  // held by the same series just below; a trader's own entries never are
+  // (owner, 2026-12-16).
   if (isPivotSignal(plan.signalId)) {
     const series = await readUserLossSeries(supabase, userId).catch(() => null);
     if (series?.paused) {
@@ -282,11 +278,15 @@ export async function authorizeAutomatedOrder(
     }
   }
 
-  // The day's loss limit (lib/risk/dailyLossLimit.ts), paper entries only.
+  // The day's loss lock and the pause after three losses
+  // (lib/risk/autoEntryHold.ts), paper entries only. Logged once per reason,
+  // on whichever pass first meets it.
   if (profile.execution_mode === "paper") {
-    const hold = await dailyLossHold(supabase, userId);
+    const hold = await autoEntryHold(supabase, userId);
     if (hold) {
-      if (options.retry !== true) await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: hold.reason });
+      if (options.retry !== true || (await lastReason(supabase, profileId, "order_blocked")) !== hold.reason) {
+        await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: hold.reason });
+      }
       return { authorized: false, reason: hold.reason };
     }
   }

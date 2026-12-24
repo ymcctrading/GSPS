@@ -32,7 +32,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 // Entry confirmation on closed bars (owner decision 4, and automation under
 // the same rules as every other path) reads live bars. This file tests the
 // plumbing after it, so it reports a confirmed entry unless a test says not.
-const account = { tier: "SYSTEM_MASTERY" };
+const account = { tier: "SYSTEM_MASTERY", closes: [] as Record<string, unknown>[] };
 const confirmNow = vi.hoisted(() => ({ ready: true, calls: [] as unknown[] }));
 vi.mock("@/lib/lifecycle/confirmNow", () => ({
   readEntryConfirmationNow: vi.fn(async (args: unknown) => {
@@ -308,13 +308,24 @@ function fakeSupabase(
       }
       if (name === "profiles") {
         // The tier the strategy registry and the risk per trade ask for, and a
-        // member's own account: no daily loss limit applies.
+        // member's own account.
         const row = () => Promise.resolve({ data: { is_demo: false, tier: account.tier }, error: null });
         const q = { select: () => q, eq: () => q, single: row, maybeSingle: row };
         return q;
       }
       if (name === "paper_accounts") {
         const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: { starting_cash: 100_000 }, error: null }) };
+        return q;
+      }
+      if (name === "trade_logs") {
+        // The account's closed trades, newest first: the loss lock and pause read them.
+        const q: Record<string, unknown> = {};
+        for (const m of ["select", "eq", "in", "gte", "gt", "not", "order", "limit"]) q[m] = () => q;
+        q.then = (resolve: (v: unknown) => void) => resolve({ data: account.closes, error: null });
+        return q;
+      }
+      if (name === "loss_series_resets") {
+        const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }) };
         return q;
       }
       if (name === "settings") {
@@ -566,6 +577,27 @@ describe("Automated Portfolio Manager — real end-to-end pipeline (paper)", () 
       expect(orders).toHaveLength(0);
     } finally {
       confirmNow.ready = true;
+    }
+  });
+
+  it.each([
+    ["three straight losses", [-5, -5, -5], /Paused after 3 losing trades in a row/],
+    ["a 2% day", [-2_000], /Daily loss limit reached/],
+  ])("opens nothing new after %s, and says why", async (_name, losses, why) => {
+    const userId = "user-1";
+    account.closes = losses.map((usd, i) => ({ outcome: "loss", profit_loss_dollars: usd, symbol: "F", exit_timestamp: new Date(Date.now() - (i + 1) * 60_000).toISOString() }));
+    try {
+      const { client, orders, automationProfiles } = fakeSupabase({
+        user_id: userId, is_automation_enabled: true, risk_profile: "PASSIVE", directional_bias: "BOTH",
+        volatility_trigger_type: "DOLLAR_AMOUNT", volatility_trigger_value: 1, execution_mode: "paper",
+      });
+      await createArmedPlan(client, userId);
+      const result = await runAutonomousPortfolioManager(client);
+      expect(result.errors).toEqual([{ userId, reason: expect.stringMatching(why) }]);
+      expect(automationProfiles).toHaveLength(0);
+      expect(orders).toHaveLength(0);
+    } finally {
+      account.closes = [];
     }
   });
 

@@ -39,7 +39,7 @@ import { isProtectiveOrder } from "@/lib/trade/kill-switch";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { capitalRuleRefusal, riskTenthRefusal, type CapitalRuleRefusal } from "@/lib/risk/gannCapital";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
-import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
+import { autoEntryHold, isPracticeAccount } from "@/lib/risk/autoEntryHold";
 import { readProfitCeiling } from "@/lib/risk/profitPeak";
 
 /**
@@ -58,7 +58,7 @@ export function paperTradingUnit(
 export async function restingEntryRefusal(
   supabase: SupabaseClient,
   userId: string,
-  order: { symbol: string; side: "buy" | "sell"; qty: number; stop: number | null; price: number },
+  order: { symbol: string; side: "buy" | "sell"; qty: number; stop: number | null; price: number; automated?: boolean },
 ): Promise<CapitalRuleRefusal | null> {
   const symbol = order.symbol.toUpperCase();
   if (isOption(symbol)) return null;
@@ -66,11 +66,14 @@ export async function restingEntryRefusal(
   const held = open.find((p) => p.symbol.toUpperCase() === symbol);
   if (isProtectiveOrder(held?.side ?? null, order.side, order.qty, held?.qty ?? 0)) return null;
 
-  // The day's loss limit holds a resting entry too (the tier practice accounts
-  // only; every other account's policy is null). A profile that can't be read
-  // is not treated as one of them, since a refusal here cancels the order.
-  const dayHold = await dailyLossHold(supabase, userId);
-  if (dayHold && dayHold.code === "limit") return { code: "daily_loss_limit", error: dayHold.reason };
+  // The loss lock and pause hold an auto-trader's resting entry too: one from
+  // an automated plan, or any on a practice account. A person's own is never
+  // cancelled for them. An auto-trader's figures that can't be read refuse it
+  // too: a missed entry costs less than one opened while locked.
+  if (order.automated === true || (await isPracticeAccount(supabase, userId))) {
+    const hold = await autoEntryHold(supabase, userId);
+    if (hold) return { code: hold.code === "series" ? "loss_series_pause" : "daily_loss_limit", error: hold.reason };
+  }
 
   const account = await getOrCreateAccount(supabase, userId);
   // A short is owed back, so it counts against the account (paperEquity).

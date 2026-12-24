@@ -56,7 +56,7 @@ import {
 } from "@/lib/guided/service";
 import { readCapUsage } from "@/lib/guided/caps";
 import { resolveGuidedCaps } from "@/lib/guided/config";
-import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
+import { autoEntryHold } from "@/lib/risk/autoEntryHold";
 import { findPracticeUserId } from "@/lib/demo/practice";
 import type { PlatformTier } from "@/lib/tiers";
 import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
@@ -143,10 +143,10 @@ export async function runDemoAutoTrade(
     return { ran: true, tier, demoUserId, blockedReason: usage.blockedReason, placed: [], skipped: [] };
   }
 
-  // The day's loss limit (lib/risk/dailyLossLimit.ts): entries only.
-  const dayHold = await dailyLossHold(supabase, demoUserId, now);
-  if (dayHold) {
-    return { ran: true, tier, demoUserId, blockedReason: dayHold.reason, placed: [], skipped: [] };
+  // The day's loss lock and the pause after three losses (lib/risk/autoEntryHold.ts): entries only.
+  const lossHold = await autoEntryHold(supabase, demoUserId, now);
+  if (lossHold) {
+    return { ran: true, tier, demoUserId, blockedReason: lossHold.reason, placed: [], skipped: [] };
   }
 
   // Both scanner sources feed the same candidate list — the daily scanner's

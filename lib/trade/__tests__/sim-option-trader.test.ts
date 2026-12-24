@@ -10,6 +10,7 @@ const placeSimulatedOrder = vi.fn();
 const closePaperPosition = vi.fn();
 const pickOptionContract = vi.fn();
 const getTradePlan = vi.fn();
+const autoEntryHold = vi.fn();
 
 vi.mock("@/lib/auth/owner-id", () => ({ isOwnerUserId: (...a: unknown[]) => isOwnerUserId(...a) }));
 vi.mock("@/lib/brokers/simulator", () => ({
@@ -25,6 +26,7 @@ vi.mock("@/lib/trade/close-position", () => ({ closePaperPosition: (...a: unknow
 vi.mock("@/lib/trade/option-pick", () => ({ pickOptionContract: (...a: unknown[]) => pickOptionContract(...a) }));
 vi.mock("@/lib/lifecycle/store", () => ({ getTradePlan: (...a: unknown[]) => getTradePlan(...a) }));
 vi.mock("@/lib/scanTicker", () => ({ scanTicker: vi.fn() }));
+vi.mock("@/lib/risk/autoEntryHold", () => ({ autoEntryHold: (...a: unknown[]) => autoEntryHold(...a) }));
 vi.mock("@/lib/trade/kill-switch", () => ({ tradingDisabled: () => false }));
 vi.mock("@/lib/supabase/ledger", () => ({ ledgerWriter: (c: unknown) => c }));
 
@@ -84,7 +86,8 @@ const row = (o: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
-  for (const f of [isOwnerUserId, quotePrice, quoteOptionPrice, getOpenPosition, confirmEntry, placeSimulatedOrder, closePaperPosition, pickOptionContract, getTradePlan]) f.mockReset();
+  for (const f of [isOwnerUserId, quotePrice, quoteOptionPrice, getOpenPosition, confirmEntry, placeSimulatedOrder, closePaperPosition, pickOptionContract, getTradePlan, autoEntryHold]) f.mockReset();
+  autoEntryHold.mockResolvedValue(null);
   isOwnerUserId.mockResolvedValue(true);
   getOpenPosition.mockResolvedValue({ avg_entry_price: 2 });
   quotePrice.mockResolvedValue(200);
@@ -255,6 +258,25 @@ describe("openSimOptions", () => {
     expect(placeSimulatedOrder).not.toHaveBeenCalled();
   });
 
+  it("buys nothing in either lane while the account is locked or paused", async () => {
+    autoEntryHold.mockResolvedValue({ code: "limit", reason: "Daily loss limit reached." });
+    for (const plans of [[plan], []]) {
+      const { client } = stub({ sim_option_exits: [] });
+      const r = await openSimOptions(client, "u1", plans, scores(8), TUE_11AM);
+      expect(r.held).toEqual([expect.stringContaining("Daily loss limit reached.")]);
+    }
+    expect(autoEntryHold.mock.calls[0]).toEqual([expect.anything(), "u1", new Date(TUE_11AM)]);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("still sells while the account is locked or paused", async () => {
+    autoEntryHold.mockResolvedValue({ code: "series", reason: "Paused." });
+    quoteOptionPrice.mockResolvedValue(1);
+    const { client } = stub({ sim_option_exits: [row()] });
+    expect((await watchSimOptions(client, "u1", TUE_11AM)).closed).toHaveLength(1);
+    expect(autoEntryHold).not.toHaveBeenCalled();
+  });
+
   it("asks for a small spread and no delta floor, with the lenient budget", async () => {
     const { client } = stub({ sim_option_exits: [] });
     await openSimOptions(client, "u1", [plan], scores(8), TUE_11AM);
@@ -355,6 +377,14 @@ describe("the surge lane", () => {
     isOwnerUserId.mockResolvedValue(false);
     s = stub({ sim_option_exits: [] });
     expect((await openSurgeOptions(s.client, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), TUE_11AM, barsOf(minutes()))).opened).toHaveLength(0);
+    expect(placeSimulatedOrder).not.toHaveBeenCalled();
+  });
+
+  it("buys nothing on a surge while the account is locked or paused", async () => {
+    autoEntryHold.mockResolvedValue({ code: "series", reason: "Paused after 3 losing trades in a row." });
+    const { client } = stub({ sim_option_exits: [] });
+    const r = await openSurgeOptions(client, "u1", [surgePlan], new Map([["NVDA:bullish", 5]]), TUE_11AM, barsOf(minutes()));
+    expect(r.held).toEqual(["NVDA: Paused after 3 losing trades in a row."]);
     expect(placeSimulatedOrder).not.toHaveBeenCalled();
   });
 
