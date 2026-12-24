@@ -60,8 +60,8 @@ import type { AssetClass } from "@/lib/types";
 
 export const maxDuration = 60;
 
-/** Three days, so a setup scanned on Friday still counts on Monday. An engineering choice. */
-const NOTICE_MAX_AGE_MS = 72 * 3600_000;
+/** Five days, so the last scan before a holiday weekend still counts after it. An engineering choice. */
+const NOTICE_MAX_AGE_MS = 120 * 3600_000;
 
 /**
  * Engineering choices, not market rules: each retirement is a few small
@@ -269,7 +269,8 @@ export async function GET(req: NextRequest) {
     attempted += 1;
     try {
       // A scan may have re-priced the plan since the list was read; its reading wins.
-      const { data: current } = await service.from("active_monitors").select(MONITOR_COLUMNS).eq("id", monitor.id).maybeSingle();
+      const { data: current, error: rereadError } = await service.from("active_monitors").select(MONITOR_COLUMNS).eq("id", monitor.id).maybeSingle();
+      if (rereadError) throw new Error(rereadError.message);
       if (!current || !isSameReading(monitor, current as OpenMonitor)) continue;
 
       const result = await evaluateMonitor(service, {

@@ -165,9 +165,9 @@ describe("/api/monitors/invalidation-sweep", () => {
     expect(h.evaluate).not.toHaveBeenCalled();
   });
 
-  it("tells the member when a scan read the setup in the last three days, and retires an older one quietly", async () => {
+  it("tells the member when a scan read the setup in the last five days, and retires an older one quietly", async () => {
     h.prices.AAA = 90;
-    h.monitors = [monitor(1, { last_evaluated_at: "2026-12-21T20:30:00+00:00" }), monitor(2), monitor(3, { last_evaluated_at: null })];
+    h.monitors = [monitor(1, { last_evaluated_at: "2026-12-18T14:15:00+00:00" }), monitor(2), monitor(3, { last_evaluated_at: null })];
     const { body } = await run();
     expect(body).toMatchObject({ invalidated: 3, notified: 1 });
     expect(h.notify.mock.calls.map(([, args]) => args)).toEqual([{ profileId: "p1", transitionId: "t", symbol: "AAA", channels: ["push"] }]);
