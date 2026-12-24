@@ -14,16 +14,26 @@
  * anywhere, and check it against that monitor's own trade plan's stop —
  * exactly `lib/trade/invalidate-pending.ts`'s `isInvalidatedByStop`, the
  * same check `lib/dailyScans.ts` already applies to `daily_scans` rows at
- * read time. One price fetch per distinct tracked symbol, never a full
- * scanTicker pass over the universe. Twice an hour, market hours only, per
- * project owner direction (2026-09-17) — see
- * .github/workflows/monitor-invalidation-sweep.yml for the exact :15/:45
- * cadence.
+ * read time. Prices are read 100 symbols a request (`fetchLatestPrices`),
+ * never a full scanTicker pass over the universe. Twice an hour, market hours
+ * only, per project owner direction (2026-09-17) — see
+ * .github/workflows/monitor-invalidation-sweep.yml for the cadence.
  *
- * A monitor with no scan_results row to read a stop from (nothing this
- * profile has ever scanned that symbol through) is left alone — this route
- * only ever narrows WATCH/EXECUTE to INVALIDATED off a stop it can actually
- * check, never invents one.
+ * The stop is the monitor's own (`active_monitors.stop_loss` and `direction`,
+ * migration 0071), as in lib/dashboard/trackedExecute.ts. The profile's latest
+ * scan_results row is read only for a monitor written before that migration:
+ * only app/api/batch-scan writes that table, and until 2026-12-23 this route
+ * read every stop from it, so 26 of 3,954 open monitors had one to check. A
+ * monitor with no stop in either place is left alone — this route only ever
+ * narrows WATCH/EXECUTE to INVALIDATED off a stop it can actually check, never
+ * invents one.
+ *
+ * Every open monitor is read, page by page (`readAllRows`: the data API stops
+ * at 1,000 rows). A run retires at most MAX_RETIREMENTS_PER_RUN, one at a time,
+ * EXECUTE before WATCH; `remaining` in the response is what the next run takes.
+ *
+ * It sends no notice: `evaluateMonitor` only reports `notify`, and nothing
+ * here acts on it.
  *
  * Same bearer-secret auth pattern as every other cron-invoked route in this
  * codebase (see app/api/market-scan/route.ts).
@@ -38,10 +48,21 @@ import { MARKET_DATA_UNAVAILABLE, syntheticDataRefusal } from "@/lib/data/feed-m
 import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { isInvalidatedByStop } from "@/lib/trade/invalidate-pending";
 import { evaluateMonitor } from "@/lib/entitlements/monitor-store";
+import { readAllRows } from "@/lib/supabase/readAllRows";
 import type { MonitorState } from "@/lib/entitlements/monitor";
 import { isCronAuthorized } from "@/lib/cron-auth";
+import type { AssetClass } from "@/lib/types";
 
 export const maxDuration = 60;
+
+/**
+ * Engineering choices, not market rules: each retirement is about three small
+ * database calls, so these keep a backlog (or a day when many stops break at
+ * once) from landing on the host as one burst. What is left waits for the next
+ * run, half an hour later.
+ */
+const MAX_RETIREMENTS_PER_RUN = 200;
+const RETIRE_DEADLINE_MS = 30_000;
 
 function isAuthorized(authorizationHeader: string | null): boolean {
   return isCronAuthorized(authorizationHeader);
@@ -52,6 +73,13 @@ interface OpenMonitor {
   profile_id: string;
   symbol: string;
   state: MonitorState;
+  direction: string | null;
+  stop_loss: number | null;
+}
+
+interface StopPlan {
+  direction: string;
+  stop_loss: number;
 }
 
 interface LatestScanResultRow {
@@ -101,63 +129,103 @@ export async function GET(req: NextRequest) {
 
   const service = createServiceClient();
 
-  const { data: monitors, error: monitorsError } = await service
-    .from("active_monitors")
-    .select("id, profile_id, symbol, state")
-    .in("state", ["WATCH", "EXECUTE"]);
-  if (monitorsError || !monitors) {
-    console.error(`invalidation-sweep: could not list open monitors — ${monitorsError?.message}`);
+  let openMonitors: OpenMonitor[];
+  try {
+    openMonitors = await readAllRows<OpenMonitor>((from, to) =>
+      service
+        .from("active_monitors")
+        .select("id, profile_id, symbol, state, direction, stop_loss")
+        .in("state", ["WATCH", "EXECUTE"])
+        .order("id")
+        .range(from, to),
+    );
+  } catch (err) {
+    console.error(`invalidation-sweep: could not list open monitors — ${String(err)}`);
     return NextResponse.json({ error: "Could not list open monitors" }, { status: 503 });
   }
-  const openMonitors = monitors as OpenMonitor[];
   if (openMonitors.length === 0) {
-    return NextResponse.json({ checked: 0, invalidated: 0 });
+    return NextResponse.json({ open: 0, checked: 0, invalidated: 0 });
   }
 
-  const symbols = [...new Set(openMonitors.map((m) => m.symbol))];
-  const profileIds = [...new Set(openMonitors.map((m) => m.profile_id))];
-
-  // Each open monitor's own trade plan comes from that profile's most recent
-  // scan_results row for the symbol — the same source lib/dashboard/
-  // trackedExecute.ts already reads for the "tracked Execute setups" card.
-  const { data: resultRows } = await service
-    .from("scan_results")
-    .select("user_id, symbol, direction, stop_loss, created_at")
-    .in("user_id", profileIds)
-    .in("symbol", symbols)
-    .order("created_at", { ascending: false });
-
+  // Only a monitor written before migration 0071 has no direction of its own.
+  const olderMonitors = openMonitors.filter((m) => m.direction == null);
   const latestByProfileSymbol = new Map<string, LatestScanResultRow>();
-  for (const row of (resultRows ?? []) as LatestScanResultRow[]) {
-    const key = `${row.user_id}:${row.symbol}`;
-    if (!latestByProfileSymbol.has(key)) latestByProfileSymbol.set(key, row);
+  if (olderMonitors.length > 0) {
+    const resultRows = await readAllRows<LatestScanResultRow>((from, to) =>
+      service
+        .from("scan_results")
+        .select("user_id, symbol, direction, stop_loss, created_at")
+        .in("user_id", [...new Set(olderMonitors.map((m) => m.profile_id))])
+        .in("symbol", [...new Set(olderMonitors.map((m) => m.symbol))])
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+    ).catch((err): LatestScanResultRow[] => {
+      console.error(`invalidation-sweep: older monitors' stops not read, left for the next run — ${String(err)}`);
+      return [];
+    });
+    for (const row of resultRows) {
+      const key = `${row.user_id}:${row.symbol}`;
+      if (!latestByProfileSymbol.has(key)) latestByProfileSymbol.set(key, row);
+    }
   }
+
+  const planned: { monitor: OpenMonitor; plan: StopPlan }[] = [];
+  for (const monitor of openMonitors) {
+    const source = monitor.direction != null ? monitor : latestByProfileSymbol.get(`${monitor.profile_id}:${monitor.symbol}`);
+    if (!source || source.stop_loss == null || source.direction == null || source.direction === "none") continue;
+    planned.push({ monitor, plan: { direction: source.direction, stop_loss: Number(source.stop_loss) } });
+  }
+  const symbols = [...new Set(planned.map((p) => p.monitor.symbol))];
 
   const provider = getMarketDataProvider();
   if (syntheticDataRefusal("invalidate monitors from a quote", provider)) {
     return NextResponse.json({ error: MARKET_DATA_UNAVAILABLE, code: "synthetic_market_data" }, { status: 503 });
   }
-  const priceBySymbol = new Map<string, number | null>();
-  await mapWithConcurrency(symbols, 6, async (symbol) => {
-    try {
-      const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
-      priceBySymbol.set(symbol, await provider.fetchLatestPrice(symbol, assetClass));
-    } catch {
-      priceBySymbol.set(symbol, null);
+  const priceBySymbol = new Map<string, number>();
+  const byClass = new Map<AssetClass, string[]>();
+  for (const symbol of symbols) {
+    const assetClass: AssetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
+    byClass.set(assetClass, [...(byClass.get(assetClass) ?? []), symbol]);
+  }
+  for (const [assetClass, group] of byClass) {
+    if (provider.fetchLatestPrices) {
+      try {
+        for (const [symbol, price] of await provider.fetchLatestPrices(group, assetClass)) priceBySymbol.set(symbol, price);
+      } catch (err) {
+        // Not retried one symbol at a time: that would be hundreds of requests
+        // against a feed that has just refused one. The next run reads them.
+        console.error(`invalidation-sweep: ${assetClass} prices not read, left for the next run — ${String(err)}`);
+        continue;
+      }
     }
-  });
+    const missing = group.filter((symbol) => !priceBySymbol.has(symbol));
+    await mapWithConcurrency(missing, 6, async (symbol) => {
+      try {
+        priceBySymbol.set(symbol, await provider.fetchLatestPrice(symbol, assetClass));
+      } catch {
+        /* no price: the monitor waits for the next run */
+      }
+    });
+  }
 
-  let invalidated = 0;
-  for (const monitor of openMonitors) {
-    const plan = latestByProfileSymbol.get(`${monitor.profile_id}:${monitor.symbol}`);
-    if (!plan || plan.stop_loss == null) continue;
-
+  let checked = 0;
+  const broken: OpenMonitor[] = [];
+  for (const { monitor, plan } of planned) {
     const price = priceBySymbol.get(monitor.symbol);
     if (price == null || !Number.isFinite(price)) continue;
-
+    checked += 1;
     const side = plan.direction === "bearish" ? "sell" : "buy";
-    if (!isInvalidatedByStop({ side, stop_price: plan.stop_loss }, price)) continue;
+    if (isInvalidatedByStop({ side, stop_price: plan.stop_loss }, price)) broken.push(monitor);
+  }
+  broken.sort((a, b) => Number(b.state === "EXECUTE") - Number(a.state === "EXECUTE"));
 
+  let invalidated = 0;
+  let attempted = 0;
+  const deadline = Date.now() + RETIRE_DEADLINE_MS;
+  for (const monitor of broken) {
+    if (invalidated >= MAX_RETIREMENTS_PER_RUN || Date.now() >= deadline) break;
+    attempted += 1;
     try {
       const result = await evaluateMonitor(service, {
         profileId: monitor.profile_id,
@@ -174,5 +242,15 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ checked: openMonitors.length, symbolsPriced: symbols.length, invalidated });
+  const remaining = broken.length - attempted;
+  if (remaining > 0) console.warn(`invalidation-sweep: ${remaining} broken monitors left for the next run`);
+
+  return NextResponse.json({
+    open: openMonitors.length,
+    checked,
+    symbolsPriced: priceBySymbol.size,
+    broken: broken.length,
+    invalidated,
+    remaining,
+  });
 }
