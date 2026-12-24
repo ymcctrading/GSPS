@@ -374,14 +374,20 @@ begin
       and extract(dow from v_day)::integer in (select gsps_ops.cron_field_values(split_part(jobs.schedule, ' ', 5), 0, 6))
   ), missed as (
     select s.*,
+      -- A run that finished in error says why itself; the app may still have answered 200.
+      coalesce((select coalesce(r.reason, 'the run failed') from public.tier_paper_runs r
+         where r.tier = s.tier and r.engine = s.engine and r.outcome = 'error'
+           and r.started_at between s.expected_at - interval '1 minute' and s.expected_at + interval '10 minutes'
+         order by r.started_at desc limit 1),
       (select coalesce(c.not_called,
                        case when c.timed_out then 'the call timed out'
+                            when c.status_code between 200 and 299 then 'the app answered but the run never finished'
                             when c.status_code is not null then 'the app answered ' || c.status_code
                             else c.error_msg end)
          from gsps_ops.endpoint_calls c
          where c.path like s.path_like and position(c.path in s.command) > 0
            and c.called_at between s.expected_at - interval '1 minute' and s.expected_at + interval '3 minutes'
-         order by c.called_at limit 1) as why
+         order by c.called_at limit 1)) as why
     from slots s
     where s.expected_at + interval '10 minutes' < p_now
       and s.expected_at >= v_since
