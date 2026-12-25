@@ -18,7 +18,10 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
-import { runAutonomousPortfolioManager } from "@/lib/automation/portfolio-manager";
+import { findPracticeUserId } from "@/lib/demo/practice";
+import { finishTierRun, recordAllTierTrades, startTierRun, type TierRun } from "@/lib/demo/tierRecords";
+import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
+import { runAutonomousPortfolioManager, type PortfolioManagerRunResult } from "@/lib/automation/portfolio-manager";
 import { manageAllSimulatedExits } from "@/lib/trade/exit-manager-sim";
 import { evaluateAllRestingOrders } from "@/lib/brokers/simulator";
 import { isCronAuthorized } from "@/lib/cron-auth";
@@ -32,6 +35,37 @@ import { runLiveMirror, runPaperMirror } from "@/lib/brokers/paper-mirror";
 // the loop's fan-out if the member base grows enough to change that.
 export const maxDuration = 60;
 
+/** Closes the practice account's run with what this pass did on that account. */
+async function finishManagerRun(
+  supabase: ReturnType<typeof createServiceClient>,
+  run: TierRun,
+  userId: string | null,
+  startedAt: Date,
+  result: PortfolioManagerRunResult,
+): Promise<void> {
+  const failed = result.errors.find((e) => e.userId === "*");
+  if (failed || !userId) {
+    await finishTierRun(supabase, run, failed ? { outcome: "error", reason: failed.reason } : { outcome: "not_run", reason: "No practice account found." });
+    return;
+  }
+  const notes = result.errors.filter((e) => e.userId === userId).map(({ planId, reason }) => ({ planId, reason }));
+  const { data, error } = await supabase
+    .from("orders")
+    .select("id, symbol, side, qty, status")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .gte("created_at", startedAt.toISOString());
+  const orders = (data ?? []) as { status: string }[];
+  // Filled, or still working; a rejected or canceled order is not a trade.
+  const placed = orders.filter((o) => o.status === "filled" || o.status === "new");
+  const hold = await dailyLossHold(supabase, userId).catch(() => null);
+  await finishTierRun(supabase, run, {
+    outcome: error ? "error" : placed.length > 0 ? "traded" : hold ? "blocked" : "no_trade",
+    reason: error?.message ?? hold?.reason ?? null,
+    result: { orders, notes },
+  });
+}
+
 /** Cron entry point — same bearer-secret convention as /api/market-scan. */
 export async function GET(req: NextRequest) {
   if (!process.env.CRON_SECRET) {
@@ -43,6 +77,11 @@ export async function GET(req: NextRequest) {
   }
 
   const supabase = createServiceClient();
+  // The Wall Street practice account's run is kept (lib/demo/tierRecords.ts);
+  // one that dies on the way is left unfinished, and the run check reports it.
+  const practiceId = await findPracticeUserId(supabase, "SYSTEM_MASTERY").catch(() => null);
+  const startedAt = new Date();
+  const tierRun = await startTierRun(supabase, { tier: "SYSTEM_MASTERY", userId: practiceId, engine: "portfolio_manager", now: startedAt });
   // Exits first: a stop read this pass frees its capital and its market
   // before the manager looks for anything new to open.
   const exits = await manageAllSimulatedExits(supabase as unknown as Parameters<typeof manageAllSimulatedExits>[0]);
@@ -56,6 +95,7 @@ export async function GET(req: NextRequest) {
     (err: unknown) => ({ lines: 0, placed: 0, notes: [] as string[], errors: [String(err)] }),
   );
   const result = await runAutonomousPortfolioManager(supabase);
+  await finishManagerRun(supabase, tierRun, practiceId, startedAt, result);
   // Last, every paper account's equity is marked on the book as it now stands
   // (lib/portfolio/paper-equity.ts).
   const equityMarks = await markAllPaperEquity(supabase).catch((err: unknown) => ({
@@ -77,5 +117,8 @@ export async function GET(req: NextRequest) {
     (err: unknown) => ({ ran: false, placed: 0, held: [] as string[], errors: [String(err)] }),
   );
   if (liveMirror.errors.length > 0) console.error(`automation/portfolio-manager/run: live mirror — ${liveMirror.errors.join("; ")}`);
-  return NextResponse.json({ ...result, exits, resting, pyramid, equityMarks, paperMirror, liveMirror });
+  // Last, after both mirrors: the trades filled or closed this pass on all four
+  // tier accounts. It reads bars, and a slow feed must not hold a mirror back.
+  const tierRecords = await recordAllTierTrades(supabase);
+  return NextResponse.json({ ...result, exits, resting, pyramid, equityMarks, tierRecords, paperMirror, liveMirror });
 }

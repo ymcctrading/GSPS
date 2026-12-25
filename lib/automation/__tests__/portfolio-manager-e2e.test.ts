@@ -306,8 +306,9 @@ function fakeSupabase(
         return q;
       }
       if (name === "profiles") {
-        // The tier the strategy registry asks for (lib/automation/strategyRegistry.ts).
-        const q = { select: () => q, eq: () => q, single: () => Promise.resolve({ data: { tier: "SYSTEM_MASTERY" }, error: null }) };
+        // The tier the strategy registry asks for, and a member's own account: no daily loss limit.
+        const row = () => Promise.resolve({ data: { is_demo: false, tier: "SYSTEM_MASTERY" }, error: null });
+        const q = { select: () => q, eq: () => q, single: row, maybeSingle: row };
         return q;
       }
       if (name === "settings") {

@@ -91,7 +91,7 @@ export async function readGuidedAccount(
     positions.map((p, i) => ({ side: p.side, qty: p.qty, price: marks[i] })),
   );
   const riskCapital = run
-    ? gannRiskCapital({ equity, startingCapital: STARTING_CASH, ...run }).capital
+    ? gannRiskCapital({ equity, startingCapital: run.paperStartingCapital, ...run }).capital
     : Math.min(equity, STARTING_CASH);
 
   return {

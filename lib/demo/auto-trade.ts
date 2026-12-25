@@ -56,6 +56,7 @@ import {
 } from "@/lib/guided/service";
 import { readCapUsage } from "@/lib/guided/caps";
 import { resolveGuidedCaps } from "@/lib/guided/config";
+import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
 import { findPracticeUserId } from "@/lib/demo/practice";
 import type { PlatformTier } from "@/lib/tiers";
 import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
@@ -65,8 +66,12 @@ export interface DemoAutoTradeResult {
   tier: PlatformTier;
   reason?: string;
   demoUserId?: string;
-  placed: { symbol: string; side: "buy" | "sell"; qty: number; notionalUsd: number }[];
+  placed: { symbol: string; side: "buy" | "sell"; qty: number; notionalUsd: number; orderId: string | null }[];
   skipped: { symbol: string; reasons: string[] }[];
+  /** Recommendations placement turned down, with its own words. */
+  refused?: { symbol: string; reason: string }[];
+  /** The recommendation behind each placed order, for its record (`tierRecords.ts`). */
+  setups?: Map<string, { plannedEntry: number; signalAt: string; setup: unknown }>;
   blockedReason: string | null;
 }
 
@@ -138,6 +143,12 @@ export async function runDemoAutoTrade(
     return { ran: true, tier, demoUserId, blockedReason: usage.blockedReason, placed: [], skipped: [] };
   }
 
+  // The day's loss limit (lib/risk/dailyLossLimit.ts): entries only.
+  const dayHold = await dailyLossHold(supabase, demoUserId, now);
+  if (dayHold) {
+    return { ran: true, tier, demoUserId, blockedReason: dayHold.reason, placed: [], skipped: [] };
+  }
+
   // Both scanner sources feed the same candidate list — the daily scanner's
   // published shortlist and whatever the intraday scanner has flagged
   // recently. Neither list is trusted as-is: buildRecommendations re-scans
@@ -165,6 +176,8 @@ export async function runDemoAutoTrade(
   const toPlace = built.recommendations;
 
   const placed: DemoAutoTradeResult["placed"] = [];
+  const refused: { symbol: string; reason: string }[] = [];
+  const setups: NonNullable<DemoAutoTradeResult["setups"]> = new Map();
   const skipped = [...built.skipped];
   for (const rec of toPlace) {
     // Only a strategy on the registry, for this account's tier, on paper.
@@ -174,7 +187,18 @@ export async function runDemoAutoTrade(
       continue;
     }
     const result = await placeRecommendation(supabase, demoUserId, rec);
-    if (result) placed.push(result);
+    if ("refused" in result) {
+      refused.push({ symbol: rec.symbol, reason: result.refused });
+      continue;
+    }
+    placed.push(result);
+    if (result.orderId) {
+      setups.set(result.orderId, {
+        plannedEntry: rec.why.entry,
+        signalAt: now.toISOString(),
+        setup: { reason: rec.reason, riskUsd: rec.riskUsd, rewardUsd: rec.rewardUsd, boundBy: rec.boundBy, ...rec.why },
+      });
+    }
   }
 
   return {
@@ -184,6 +208,8 @@ export async function runDemoAutoTrade(
     blockedReason: null,
     placed,
     skipped,
+    refused,
+    setups,
   };
 }
 
@@ -192,7 +218,7 @@ export async function placeRecommendation(
   supabase: SupabaseClient,
   userId: string,
   rec: Recommendation,
-): Promise<DemoAutoTradeResult["placed"][number] | null> {
+): Promise<DemoAutoTradeResult["placed"][number] | { refused: string }> {
   // The same order Guided Mode places for this recommendation.
   const placed = await placeSimulatedOrder(
     supabase,
@@ -202,7 +228,7 @@ export async function placeRecommendation(
   );
   if (placed.status >= 400) {
     console.error(`demo auto-trade: ${rec.symbol} order refused — ${JSON.stringify(placed.body)}`);
-    return null;
+    return { refused: typeof placed.body.error === "string" ? placed.body.error : `Order refused (HTTP ${placed.status}).` };
   }
-  return { symbol: rec.symbol, side: rec.action, qty: rec.qty, notionalUsd: rec.notionalUsd };
+  return { symbol: rec.symbol, side: rec.action, qty: rec.qty, notionalUsd: rec.notionalUsd, orderId: placed.orderId ?? null };
 }

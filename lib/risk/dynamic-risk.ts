@@ -12,6 +12,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { readPaperStartingCash } from "@/lib/portfolio/startingCash";
 
 /**
  * Gann's trading unit (A-RISK-04, M-K3; owner, 2026-10-16, Q7). The capital a
@@ -77,11 +78,14 @@ export function gannRiskCapital(input: GannRiskCapitalInput): GannRiskCapital {
  * from `trade_logs` (paper and live closes, journal entries left out, as
  * `lossSeries.ts` reads them).
  * Null when it can't be read; callers then take no step-up.
+ * `paperStartingCapital` is what the paper account began with, carried here so
+ * every paper trading unit reads the account's own figure; live callers ignore
+ * it.
  */
 export async function readWinningRun(
   supabase: SupabaseClient,
   userId: string,
-): Promise<{ consecutiveWins: number; streakProfitUsd: number } | null> {
+): Promise<{ consecutiveWins: number; streakProfitUsd: number; paperStartingCapital: number } | null> {
   let data: unknown[] | null;
   try {
     const res = await supabase
@@ -106,5 +110,5 @@ export async function readWinningRun(
     consecutiveWins++;
     streakProfitUsd += Number(row.profit_loss_dollars ?? 0);
   }
-  return { consecutiveWins, streakProfitUsd };
+  return { consecutiveWins, streakProfitUsd, paperStartingCapital: await readPaperStartingCash(supabase, userId) };
 }

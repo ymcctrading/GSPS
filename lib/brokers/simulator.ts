@@ -46,12 +46,13 @@ import { isProtectiveOrder } from "@/lib/trade/kill-switch";
 import type { createClient } from "@/lib/supabase/server";
 import type { AssetClass } from "@/lib/types";
 import { ledgerWriter } from "@/lib/supabase/ledger";
+import { DEFAULT_STARTING_CASH } from "@/lib/portfolio/startingCash";
 import { profileColumnsFor } from "@/lib/trade/exit-profile-plan";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
 /** Every new simulated account starts with the same balance. */
-export const STARTING_CASH = 100_000;
+export const STARTING_CASH = DEFAULT_STARTING_CASH;
 
 export interface SimAccount {
   cash: number;

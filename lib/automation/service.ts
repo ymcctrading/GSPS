@@ -20,6 +20,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getTradePlan } from "@/lib/lifecycle/store";
 import type { TradePlan } from "@/lib/lifecycle/types";
+import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
@@ -277,6 +278,15 @@ export async function authorizeAutomatedOrder(
         await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason });
       }
       return { authorized: false, reason };
+    }
+  }
+
+  // The day's loss limit (lib/risk/dailyLossLimit.ts), paper entries only.
+  if (profile.execution_mode === "paper") {
+    const hold = await dailyLossHold(supabase, userId);
+    if (hold) {
+      if (options.retry !== true) await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: hold.reason });
+      return { authorized: false, reason: hold.reason };
     }
   }
 

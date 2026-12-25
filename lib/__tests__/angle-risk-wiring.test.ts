@@ -25,8 +25,8 @@ describe("review 24: wiring the mutation run found unasserted", () => {
 
   it("sizes the portfolio manager on the trading unit", () => {
     const pm = readFileSync("lib/automation/portfolio-manager.ts", "utf8");
-    // Paper: the unit from STARTING_CASH; live: from the first verified equity (A-RISK-04, 2026-10-22).
-    expect(pm).toMatch(/\? gannRiskCapital\(\{ equity: equityBasis, startingCapital: STARTING_CASH, \.\.\.run \}\)\.capital/);
+    // Paper: the unit from the account's own starting cash; live: from the first verified equity (A-RISK-04, 2026-10-22).
+    expect(pm).toMatch(/\? gannRiskCapital\(\{ equity: equityBasis, startingCapital: run\.paperStartingCapital, \.\.\.run \}\)\.capital/);
     expect(pm).toMatch(/gannRiskCapital\(\{ equity: equityBasis, startingCapital: liveStart \?\? 0,/);
     // With no readable run there is no step-up on paper (review 25, RK-7).
     expect(pm).toMatch(/: Math\.min\(equityBasis, STARTING_CASH\)/);
@@ -48,6 +48,6 @@ describe("review 24: wiring the mutation run found unasserted", () => {
     for (const m of ["from", "select", "eq", "in", "not", "order"]) q[m] = () => q;
     q.limit = async () => ({ data: rows, error: null });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(await readWinningRun(q as any, "u1")).toEqual({ consecutiveWins: 2, streakProfitUsd: 150 });
+    expect(await readWinningRun(q as any, "u1")).toMatchObject({ consecutiveWins: 2, streakProfitUsd: 150 });
   });
 });

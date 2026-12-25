@@ -5,7 +5,7 @@
  * trade risks at most a tenth of the profits that remain, so after a loss the
  * next one is smaller at once (`profitRiskCeiling`).
  *
- * - Paper: the starting capital is `STARTING_CASH`, and the peak is the highest
+ * - Paper: the starting capital is the account's own (`readPaperStartingCash`), and the peak is the highest
  *   running total of the paper account's own closed P&L in `trade_logs`
  *   (`mode = 'paper'`, migration 0107). Gann reads the tenth on the capital
  *   that made the profits, so live and journal closes are not in it (review
@@ -25,7 +25,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { STARTING_CASH } from "@/lib/brokers/simulator";
+import { readPaperStartingCash } from "@/lib/portfolio/startingCash";
 import { profitRiskCeiling } from "@/lib/risk/gannCapital";
 
 /** The highest running total of a series of closed P&L, never below zero. */
@@ -99,6 +99,6 @@ export async function readProfitCeiling(
     if (!record) return null;
     return profitRiskCeiling(equity, record.startingCapital, Math.max(record.peakEquity, equity) - record.startingCapital);
   }
-  const peak = await readPaperPeakProfits(supabase, userId);
-  return profitRiskCeiling(equity, STARTING_CASH, peak ?? 0);
+  const [peak, startingCapital] = await Promise.all([readPaperPeakProfits(supabase, userId), readPaperStartingCash(supabase, userId)]);
+  return profitRiskCeiling(equity, startingCapital, peak ?? 0);
 }

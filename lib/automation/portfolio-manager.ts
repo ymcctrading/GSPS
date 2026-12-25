@@ -41,6 +41,7 @@ import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getOrCreateAccount, listOpenPositions, STARTING_CASH } from "@/lib/brokers/simulator";
 import { paperEquity } from "@/lib/portfolio/paper-equity";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
+import { dailyLossHold } from "@/lib/risk/dailyLossLimit";
 import { readLiveAccountValue } from "@/lib/risk/live-account";
 import { activateAutomationProfile, authorizeAutomatedOrder } from "@/lib/automation/service";
 import {
@@ -406,7 +407,7 @@ async function runForProfile(
         ? gannRiskCapital({ equity: equityBasis, startingCapital: liveStart ?? 0, ...run }).capital
         : Math.min(equityBasis, liveStart ?? Infinity)
       : run
-        ? gannRiskCapital({ equity: equityBasis, startingCapital: STARTING_CASH, ...run }).capital
+        ? gannRiskCapital({ equity: equityBasis, startingCapital: run.paperStartingCapital, ...run }).capital
         : Math.min(equityBasis, STARTING_CASH);
 
   const allocatedDollarRisk = allocatedDollarRiskFor(equityBasis, profile.risk_profile, profitCeiling);
@@ -456,6 +457,15 @@ async function runForProfile(
       userId: profile.user_id,
       reason: `Skipped ${candidates.length} candidate(s): the twice-yearly rest runs ${rest.opens} to ${rest.closes}, so no new position is opened.`,
     });
+    return;
+  }
+
+  // The day's loss limit (lib/risk/dailyLossLimit.ts): nothing new is
+  // activated once it is reached. Placement checks it again.
+  const dayHold = candidates.length > 0 && executionMode === "paper" ? await dailyLossHold(supabase, profile.user_id) : null;
+  if (dayHold) {
+    result.plansSkipped += candidates.length;
+    result.errors.push({ userId: profile.user_id, reason: dayHold.reason });
     return;
   }
 
