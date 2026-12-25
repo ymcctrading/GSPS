@@ -6,7 +6,7 @@
 import type { UnifiedMarketData } from "./market-data";
 import { getCachedData, setCachedData, getCacheKey } from "./market-data";
 
-const OANDA_BASE = "https://api-fxpractice.oanda.com/v3";
+export const OANDA_BASE = "https://api-fxpractice.oanda.com/v3";
 
 interface OandaCandle {
   complete: boolean;
@@ -33,7 +33,7 @@ function oandaApiKey(): string {
   return key;
 }
 
-function oandaHeaders(): Record<string, string> {
+export function oandaHeaders(): Record<string, string> {
   return {
     Authorization: `Bearer ${oandaApiKey()}`,
     "Content-Type": "application/json",
@@ -43,10 +43,10 @@ function oandaHeaders(): Record<string, string> {
 
 /**
  * Normalize currency pair to Oanda format.
- * E.g., "EUR-USD", "eurusd" → "EUR_USD"
+ * E.g., "EUR-USD", "EUR/USD", "eurusd" → "EUR_USD"
  */
 export function normalizeOandaSymbol(symbol: string): string {
-  const normalized = symbol.toUpperCase().replace(/[-]/, "_");
+  const normalized = symbol.toUpperCase().replace(/[-/]/, "_");
   if (!normalized.includes("_")) {
     // Assume XXXYYY format, convert to XXX_YYY
     if (normalized.length === 6) {
