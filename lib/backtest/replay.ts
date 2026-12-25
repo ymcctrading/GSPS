@@ -1538,8 +1538,11 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     return tradedIntoBuyZone(closed, trigger.direction, trigger.reactionEntry);
   };
 
+  // The bars closed before the live candle, grown in place: a fresh copy for
+  // every bar took most of the time of a run years long.
+  const history: Bar[] = [];
   for (let i = warmupBars; i < bars.length - 1; i++) {
-    const history = bars.slice(0, i);
+    while (history.length < i) history.push(bars[history.length]);
     const live = bars[i]; // the candle a resting order may fill on
     const closedSession = sessionBars && closedBarRule;
     const date = closedSession ? history[history.length - 1].t.slice(0, 10) : live.t.slice(0, 10);

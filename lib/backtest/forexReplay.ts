@@ -41,40 +41,67 @@ export interface ForexSeries {
   days: ForexBar[];
 }
 
-/** Replay one pair under the live rules. Trades come back in prices and real times; R is after the quoted spread. */
-export function replayForex(
-  symbol: string,
-  series: ForexSeries,
-  options: Partial<Pick<ReplayOptions, "maxBarsHeld" | "warmupBars" | "weights">> = {},
-): ReplayResult {
+/** One pair as the replay reads it: in pips, on the session clock, with both sides of the spread. */
+export interface ForexInputs {
+  bars: Bar[];
+  bid: Bar[];
+  ask: Bar[];
+  dailyBars: Bar[];
+  weeklyBars: Bar[];
+  monthlyBars: Bar[];
+  /** A clock timestamp's real time. */
+  realTime: Map<string, string>;
+}
+
+export function forexInputs(symbol: string, series: ForexSeries): ForexInputs {
   if (!isForexPair(symbol)) throw new Error(`${symbol} is not a currency pair`);
   const clocked = sessionClock(series.bars);
-  const realTime = new Map(clocked.map((c) => [c.bar.t, c.realTime]));
   const side = (key: "bid" | "ask"): Bar[] => barsInPips(symbol, clocked.map(({ bar }) => ({ t: bar.t, v: bar.v, ...bar[key] })));
-  const months = barsInPips(symbol, rollForexDays(series.days, "1Month"));
+  return {
+    bars: barsInPips(symbol, clocked.map((c) => c.bar)),
+    bid: side("bid"),
+    ask: side("ask"),
+    dailyBars: barsInPips(symbol, series.days),
+    weeklyBars: barsInPips(symbol, rollForexDays(series.days, "1Week")),
+    monthlyBars: barsInPips(symbol, rollForexDays(series.days, "1Month")),
+    realTime: new Map(clocked.map((c) => [c.bar.t, c.realTime])),
+  };
+}
 
-  const result = replay(symbol, barsInPips(symbol, clocked.map((c) => c.bar)), {
+/** The live rules on one pair, in pips and on the session clock. R is after the quoted spread. */
+export function replayForexInputs(
+  symbol: string,
+  inputs: ForexInputs,
+  options: Partial<Pick<ReplayOptions, "maxBarsHeld" | "warmupBars" | "weights">> = {},
+): ReplayResult {
+  return replay(symbol, inputs.bars, {
     ...options,
     targetR: 1.5, // Read only without plan levels, which this run always uses.
     usePlanLevels: true,
     entryRule: "reaction",
     exitRule: LIVE_EXIT_RULE,
     costPerShare: 0, // The spread is in the fills.
-    quotes: { bid: side("bid"), ask: side("ask") },
-    dailyBars: barsInPips(symbol, series.days),
-    weeklyBars: barsInPips(symbol, rollForexDays(series.days, "1Week")),
-    monthlyBars: months,
-    longMonthlyBars: months,
-    yearCountMonthlyBars: months,
+    quotes: { bid: inputs.bid, ask: inputs.ask },
+    dailyBars: inputs.dailyBars,
+    weeklyBars: inputs.weeklyBars,
+    monthlyBars: inputs.monthlyBars,
+    longMonthlyBars: inputs.monthlyBars,
+    yearCountMonthlyBars: inputs.monthlyBars,
   });
+}
 
+/** The same run with the trades back in prices and real times. */
+export function replayForex(symbol: string, series: ForexSeries, options: Parameters<typeof replayForexInputs>[2] = {}): ReplayResult {
+  const inputs = forexInputs(symbol, series);
+  const result = replayForexInputs(symbol, inputs, options);
   const price = (n: number) => fromPips(symbol, n);
+  const real = (t: string) => inputs.realTime.get(t) ?? t;
   return {
     ...result,
     trades: result.trades.map((t) => ({
       ...t,
-      openedAt: realTime.get(t.openedAt) ?? t.openedAt,
-      ...(t.closedAt ? { closedAt: realTime.get(t.closedAt) ?? t.closedAt } : {}),
+      openedAt: real(t.openedAt),
+      ...(t.closedAt ? { closedAt: real(t.closedAt) } : {}),
       entry: price(t.entry),
       stop: price(t.stop),
       target: price(t.target),

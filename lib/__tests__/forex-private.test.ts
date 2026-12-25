@@ -9,14 +9,17 @@ import { describe, expect, it } from "vitest";
  */
 const READERS: string[] = [
   "app/(app)/currencies/page.tsx", // 404 to anyone but the owner
-  "lib/backtest/forexReplay.ts", // no importer yet
+  "lib/backtest/forexReplay.ts", // imported by the test alone
+  "lib/backtest/forexTest.ts", // imported by the script alone
   "lib/scan/forexScan.ts", // imported by the page alone
+  "scripts/forex-test.mjs", // writes only to the folder it is given, never the repository
 ];
 
 /** What is built on that history, and who may import each. */
 const BUILT_ON: Record<string, string[]> = {
   forexScan: ["app/(app)/currencies/page.tsx"],
-  forexReplay: [],
+  forexReplay: ["lib/backtest/forexTest.ts", "scripts/forex-test.mjs"],
+  forexTest: ["scripts/forex-test.mjs"],
   oandaAccount: ["app/(app)/currencies/page.tsx"],
 };
 
