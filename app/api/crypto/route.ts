@@ -6,9 +6,17 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { fetchBinanceData, fetchBinanceMultiple } from "@/lib/data/binance";
+import { redactCredentials } from "@/lib/data/redact";
+import { createClient } from "@/lib/supabase/server";
 import type { UnifiedMarketData } from "@/lib/data/market-data";
 
 export async function GET(req: NextRequest) {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+
   const { searchParams } = new URL(req.url);
   const symbolsParam = searchParams.get("symbols");
 
@@ -37,7 +45,8 @@ export async function GET(req: NextRequest) {
       source: "binance",
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 502 });
+    // Never the provider's own text: it can carry the request's key.
+    console.error(`crypto: ${redactCredentials(err instanceof Error ? err.message : String(err))}`);
+    return NextResponse.json({ error: "Market data is unavailable right now." }, { status: 502 });
   }
 }
