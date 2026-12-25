@@ -305,6 +305,11 @@ function fakeSupabase(
         const q = { select: () => q, eq: () => q, in: () => q, order: () => Promise.resolve({ data: monitors, error: null }) };
         return q;
       }
+      if (name === "profiles") {
+        // The tier the strategy registry asks for (lib/automation/strategyRegistry.ts).
+        const q = { select: () => q, eq: () => q, single: () => Promise.resolve({ data: { tier: "SYSTEM_MASTERY" }, error: null }) };
+        return q;
+      }
       if (name === "settings") {
         // No stored preferences unless a test passes some: rule defaults apply.
         const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: prefs ? { prefs } : null, error: null }) };

@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn, formatPct, formatUsd } from "@/lib/utils";
+import { sendOrder } from "@/lib/trade/order-message";
 import type { LiveAccountSnapshot } from "@/lib/portfolio/live-account";
 import { useTerms } from "@/components/vocabulary";
 import { longDate } from "@/lib/portfolio/long-date";
@@ -280,10 +281,9 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
   async function send() {
     setBusy(true);
     try {
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { message } = await sendOrder(
+        "/api/orders",
+        {
           symbol: symbol.trim().toUpperCase(),
           side: "buy",
           qty: q,
@@ -291,18 +291,13 @@ function LiveOrderForm({ cash, onDone }: { cash: number | null; onDone: (n: { to
           ...(lim != null ? { limitPrice: lim, entryMode: "advised" } : { entryMode: "now" }),
           ...(st != null && tp != null ? { attachLevels: { stopLoss: st, takeProfit: tp } } : {}),
           ...(extended ? { extendedHours: true } : {}),
-        }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) onDone({ tone: "bad", text: typeof body.error === "string" ? body.error : `The order failed (${res.status}).` });
-      else {
-        // A losing streak warns and never blocks (owner, 2026-12-16): show any warning.
-        const warning = typeof body.warning === "string" && body.warning ? ` ${body.warning}` : "";
-        onDone({ tone: "ok", text: `Live buy sent: ${q} ${symbol.trim().toUpperCase()}.${warning}` });
+        },
+        { mode: "live", symbol: symbol.trim(), qty: q },
+      );
+      onDone({ tone: message.ok ? "ok" : "bad", text: message.text });
+      if (message.kind === "sent" || message.kind === "incomplete") {
         setSymbol(""); setQty(""); setLimit(""); setStop(""); setTarget("");
       }
-    } catch (e) {
-      onDone({ tone: "bad", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
       setArmed(false);

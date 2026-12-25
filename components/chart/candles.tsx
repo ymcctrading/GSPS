@@ -21,6 +21,7 @@ import { ChartTradeWidget } from "@/components/trade/chart-trade-widget";
 import { CandleReadoutPanel } from "@/components/chart/candle-readout";
 import { buildReadout, indexAtTime, type ReadoutBar } from "@/lib/chart/readout";
 import { movedPastThreshold, resolveDrawGesture } from "@/lib/chart/drawGesture";
+import { etCrosshair, etTickMark } from "@/lib/chart/etTime";
 import type { Bar, Timeframe } from "@/lib/types";
 import {
   DEFAULT_VISIBLE_BARS,
@@ -424,6 +425,9 @@ export function CandleChart({
   const draggingRef = useRef(false);
   const dragFromRef = useRef<number | null>(null);
   const lastPriceRef = useRef<number | null>(null);
+  // The delay the server's bars window applied (`/api/bars`), null until read.
+  const [feedDelayMs, setFeedDelayMs] = useState<number | null>(null);
+  const [simulated, setSimulated] = useState(false);
   useEffect(() => void (toolRef.current = tool), [tool]);
   useEffect(() => void (pendingRef.current = pending), [pending]);
   useEffect(() => void (alertRef.current = alertPrice), [alertPrice]);
@@ -431,6 +435,9 @@ export function CandleChart({
   const crypto = isCryptoSym(symbol);
   const assetClass = crypto ? "crypto" : "us_equity";
   const intraday = INTRADAY_TFS.includes(timeframe);
+  // Read by the crosshair's time label, which is set once when the chart is made.
+  const intradayRef = useRef(intraday);
+  useEffect(() => void (intradayRef.current = intraday), [intraday]);
   // All timeframes poll live — the last bar's close updates independently of
   // the chart's display period.
   const live = status === "ready";
@@ -456,7 +463,16 @@ export function CandleChart({
         horzLines: { color: "rgba(148,163,184,0.12)" },
       },
       rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+      timeScale: {
+        borderVisible: false,
+        timeVisible: true,
+        secondsVisible: false,
+        // New York time, 12-hour clock, never the library's UTC default.
+        tickMarkFormatter: (time: Time, tickMarkType: number) => etTickMark(time, tickMarkType),
+      },
+      localization: {
+        timeFormatter: (time: Time) => etCrosshair(time, intradayRef.current),
+      },
       crosshair: { mode: 0 },
     });
 
@@ -524,8 +540,10 @@ export function CandleChart({
       if (!opts?.keepView) setStatus("loading");
       try {
         const res = await fetch(`/api/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}`);
-        const data = await parseJsonResponse<{ bars: Bar[] }>(res);
+        const data = await parseJsonResponse<{ bars: Bar[]; feedDelayMs?: number; source?: string }>(res);
         if (!seriesRef.current) return;
+        setSimulated(data.source === "synthetic");
+        setFeedDelayMs(typeof data.feedDelayMs === "number" ? data.feedDelayMs : null);
         const candles = data.bars.map((b) =>
           paint({
             time: (new Date(b.t).getTime() / 1000) as Time,
@@ -1830,9 +1848,13 @@ export function CandleChart({
         {alertPrice != null && <LegendItem color={ALERT_COLOR} dashed label="Price alert (drag the line, or type a price above)" />}
         {hasDrawings && <LegendItem color={DRAW_COLOR} label="Your drawings" />}
         <span className="text-muted/80">
-          {crypto
+          {simulated
+            ? "Simulated candles: no market feed is connected."
+            : crypto
             ? "Crypto: live, up-to-the-second."
-            : "Stocks: bars are ~15 min delayed on the free data feed; last price ticks live."}
+            : feedDelayMs === 0
+              ? "Stocks: live candles from one exchange's feed, so volume is that exchange's share and some minutes have no candle."
+              : `Stocks: candles are ~${Math.round((feedDelayMs ?? 15 * 60_000) / 60_000)} min delayed on the data feed; last price ticks live.`}
         </span>
       </div>
     </div>

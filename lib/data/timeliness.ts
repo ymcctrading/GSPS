@@ -102,6 +102,63 @@ export function resolveFeedPolicy(args: {
   };
 }
 
+/**
+ * The `end` of a bars request (owner, 2026-12-23: "Yes, everywhere", lifting
+ * the 16-minute hold). It reads the same feed policy every decision reads, so
+ * no surface keeps its own idea of the delay: no end (bars up to now) when the
+ * feed carries no delay (crypto, synthetic data, a verified real-time equity
+ * feed), otherwise the delay plus one minute before `now`, the window the
+ * delayed feed can serve. Before this, fifteen call sites asked for bars ending
+ * `now - 16 minutes` whatever the policy said.
+ */
+export function barsQueryEnd(args: {
+  assetClass: AssetClass;
+  isLive: boolean;
+  source?: string;
+  now?: number;
+  env?: Record<string, string | undefined>;
+}): Date | null {
+  const { contractualDelayMs } = resolveFeedPolicy(args);
+  if (!(contractualDelayMs > 0)) return null;
+  return new Date((args.now ?? Date.now()) - contractualDelayMs - 60_000);
+}
+
+/** The longest bar `closedShortBars` checks: a bar the old 16-minute window always saw closed. */
+export const SHORT_BAR_MAX_MS = 15 * 60_000;
+
+/**
+ * How long after its close a short bar counts as final (an engineering figure):
+ * the feed finished a minute about 3 seconds after it ended (2026-12-08), and a
+ * response read then can be reused for the bar cache's 15 seconds (`./http`).
+ */
+export const BAR_SETTLE_MS = 20_000;
+
+/**
+ * Drop a still-forming equity bar of 15 minutes or less, for a surface that
+ * decides on bars (a scan, a plan, levels), never for a chart that shows them.
+ * With the window ending 16 minutes back, such a bar always arrived closed;
+ * with no hold the feed also returns the bar still forming, and a decision is
+ * made on closed bars only. Longer bars, and crypto (never held), reach every
+ * surface as they did before. Bars oldest first; order kept.
+ *
+ * `requestedAt` is a clock read BEFORE the request was sent, and is required: a
+ * bar still forming when it was served can have closed by the time the response
+ * is handled, and its partial prices would then read as final.
+ */
+export function closedShortBars<T extends Bar>(
+  bars: readonly T[],
+  timeframe: Timeframe,
+  assetClass: AssetClass,
+  requestedAt: number,
+): T[] {
+  const interval = TF_INTERVAL_MS[timeframe];
+  if (assetClass === "crypto" || !(interval > 0) || interval > SHORT_BAR_MAX_MS) return [...bars];
+  return bars.filter((b) => {
+    const close = barCloseAt(b.t, timeframe, assetClass);
+    return close != null && close.getTime() + BAR_SETTLE_MS <= requestedAt;
+  });
+}
+
 /** A UTC instant for an ET wall-clock minute on an ET calendar date. Handles DST. */
 export function etInstant(dateKey: string, minutesEt: number): Date {
   const probe = new Date(`${dateKey}T12:00:00Z`);
@@ -299,13 +356,32 @@ export function timeframeForMinutes(minutes: number): Timeframe | null {
 }
 
 /**
- * The delay a historical run models for an instrument: the contract that held
- * when the data was received, never today's environment, so a run keeps its
- * delay model after a real-time feed is bought. Crypto 0, US equities and
- * commodities the 15-minute contract.
+ * The delay a replay models by default (owner, 2026-12-23: "Yes, and keep a
+ * delayed run to compare"): none, as live trading has none. A fixed figure,
+ * never today's environment, so a run doesn't change with where it is run. A
+ * comparison run states the old delay itself:
+ * `feedDelayMs: CONTRACTUAL_EQUITY_DELAY_MS`. From 2026-10-28 until then every
+ * replay of a US equity defaulted to those 15 minutes.
+ *
+ * With no delay an order decided on a closed bar fills at the next bar's open,
+ * the instant the first bar closes. Live waits `BAR_SETTLE_MS` and its job's
+ * schedule on top, so the model is slightly optimistic.
  */
-export function replayFeedDelayMs(assetClass: AssetClass): number {
-  return assetClass === "crypto" ? 0 : CONTRACTUAL_EQUITY_DELAY_MS;
+export const REPLAY_FEED_DELAY_MS = 0;
+
+/** When live bars stopped being held back: PR #758, checked live at 1:43 PM ET on 2026-12-23. */
+const LIVE_DELAY_LIFTED_AT = Date.parse("2026-12-23T18:43:29Z");
+
+/**
+ * The delay live trading had at `at`, for a record of what a member could have
+ * done that day (the forward test, the evening recap): the 15-minute contract
+ * for US equities until `LIVE_DELAY_LIFTED_AT`, none after. So lifting the
+ * delay never rewrites a day that had it. If live goes back to a delayed feed,
+ * this must change with it. An unknown time reads as delayed.
+ */
+export function liveFeedDelayMsAt(assetClass: AssetClass, at: Date | null): number {
+  if (assetClass === "crypto") return 0;
+  return at != null && at.getTime() >= LIVE_DELAY_LIFTED_AT ? 0 : CONTRACTUAL_EQUITY_DELAY_MS;
 }
 
 /**
@@ -323,15 +399,17 @@ export function delayedFillIndex(
 ): number {
   const next = signalIndex + 1;
   if (next >= bars.length) return -1;
-  if (!(args.delayMs > 0)) return next;
   const tf = timeframeForMinutes(args.intervalMinutes);
-  if (!tf) return -1;
-  const decision = replayDecisionAt(bars[signalIndex], tf, args.assetClass, args.delayMs);
-  let f = decision ? firstExecutableBarIndex(bars, decision, next) : -1;
+  let f = next;
+  if (args.delayMs > 0) {
+    if (!tf) return -1;
+    const decision = replayDecisionAt(bars[signalIndex], tf, args.assetClass, args.delayMs);
+    f = decision ? firstExecutableBarIndex(bars, decision, next) : -1;
+  }
   // A decision read on a regular-session bar that lands after the close fills
   // at the next regular session's open: a market order does not fill on a
-  // pre- or post-market bar (review of DATA-DELAY-001). Daily bars and crypto
-  // have no such hours.
+  // pre- or post-market bar, with or without a delay (review of
+  // DATA-DELAY-001). Daily bars and crypto have no such hours.
   if (f >= 0 && args.assetClass !== "crypto" && tf !== "1Day" && inRegularSession(bars[signalIndex].t)) {
     while (f < bars.length && !inRegularSession(bars[f].t)) f++;
     if (f >= bars.length) f = -1;

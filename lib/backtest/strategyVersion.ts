@@ -1110,4 +1110,21 @@
 // 826 large caps, production cell: buys +1,806R against +1,028R, better in
 // every year 2021-2026; the with-trend sales it no longer shows lost in every
 // year. Live setups and replay trades move.
-export const STRATEGY_VERSION = "2026-12-10-buy-when-both";
+// (was STRATEGY_VERSION "2026-12-10-buy-when-both")
+//
+// 2026-12-23-live-bars-no-hold (owner, 2026-12-23: "Yes, everywhere", lifting
+// the 16-minute hold on bars). Every live bars request ends where the feed
+// policy says (`barsQueryEnd`), and the scan's entry read includes the newest
+// closed 15-minute bar instead of leaving it out as possibly live
+// (`scanTicker.ts`), as the replay's always has. Live setups move; replay
+// trades don't (they kept the modelled delay).
+// (was STRATEGY_VERSION "2026-12-23-live-bars-no-hold")
+//
+// 2026-12-23-replays-no-delay (owner, 2026-12-23: "Yes, and keep a delayed run
+// to compare"). Replays fill with no feed delay, as live trading does
+// (`REPLAY_FEED_DELAY_MS`): an order decided on a closed bar fills at the next
+// bar's open, not one 15-minute bar later. `feedDelayMs` still models the old
+// 15 minutes for a comparison run. The forward test and the evening recap keep
+// the delay on the days live had it (`liveFeedDelayMsAt`). Replay trades on
+// intraday bars move; daily-bar replays and live setups don't.
+export const STRATEGY_VERSION = "2026-12-23-replays-no-delay";

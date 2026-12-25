@@ -14,6 +14,7 @@ import { MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
 import { GUIDED_DISCLOSURE } from "@/lib/guided/config";
 import type { Recommendation } from "@/lib/guided/service";
 import { useTradeRulePrefs } from "@/components/gann/use-gann-rule-prefs";
+import { sendOrder } from "@/lib/trade/order-message";
 
 interface GuidedResponse {
   enabled: boolean;
@@ -49,6 +50,7 @@ export function GuidedMode() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [placed, setPlaced] = useState<string | null>(null);
+  const [orderNotice, setOrderNotice] = useState<{ title: string; text: string } | null>(null);
 
   // Bumping this re-runs the request. The effect below owns every state change
   // the load produces, so nothing is set synchronously from inside it.
@@ -103,21 +105,30 @@ export function GuidedMode() {
     if (!rec.id) return;
     setBusyId(rec.id);
     setError(null);
+    setOrderNotice(null);
     try {
-      const res = await fetch("/api/guided/execute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: rec.id }),
-      });
-      const body: { error?: string; code?: string; warning?: string; order?: { status?: string }; standing?: { id: string }; message?: string } = await res.json();
-      if (!res.ok) {
-        setError(body.error ?? `HTTP ${res.status}`);
-        // Waiting on entry confirmation leaves the recommendation open, so its
-        // card stays: the person can tap again once the market confirms.
-        if (body.code === "awaiting_confirmation" || body.code === "confirmation_unavailable") {
-          setConfirming(null);
-          return;
-        }
+      const { reply, message } = await sendOrder(
+        "/api/guided/execute",
+        { id: rec.id },
+        { mode: "paper", symbol: rec.symbol, qty: rec.qty },
+      );
+      // The confirm step closes on every answer, so the message is in view.
+      setConfirming(null);
+      // Held as a standing order until the entry confirms (lib/trade/standing-orders.ts).
+      if (message.kind === "standing") {
+        setData((d) =>
+          d ? { ...d, recommendations: d.recommendations.filter((r) => r.id !== rec.id) } : d,
+        );
+        setOrderNotice({ title: "Order set", text: message.text });
+        setTimeout(() => router.push("/portfolio#standing-orders"), 6000);
+        return;
+      }
+      if (message.kind !== "sent") {
+        setOrderNotice({ title: message.kind === "not_sent" ? "That didn't go through" : "Order not confirmed", text: message.text });
+        // These leave the recommendation open, so its card stays: the person
+        // can tap again.
+        const code = reply.body?.code;
+        if (code === "awaiting_confirmation" || code === "confirmation_unavailable" || code === "standing_order_exists") return;
         // Anything else refused at submission has also been resolved
         // server-side, so the card on screen is stale.
         setData((d) =>
@@ -125,36 +136,13 @@ export function GuidedMode() {
         );
         return;
       }
-      setConfirming(null);
-      // Held as a standing order until the entry confirms (lib/trade/standing-orders.ts).
-      if (body.standing) {
-        setData((d) =>
-          d ? { ...d, recommendations: d.recommendations.filter((r) => r.id !== rec.id) } : d,
-        );
-        setPlaced(body.message ?? "Order set. It goes in once the entry confirms.");
-        setTimeout(() => router.push("/portfolio#standing-orders"), 6000);
-        return;
-      }
-      // A guided order goes in as a limit at the protocol's entry price, so it
-      // fills now only if the market is already there — otherwise it rests until
-      // price pulls back to it (the reaction buy). Saying "bought" for an order that has not
-      // filled is the precise kind of thing this mode must not do, so the
-      // wording comes from the status the server actually reported.
-      const filled = body.order?.status === "filled";
-      const opened = rec.action === "sell" ? "sold short" : "bought";
-      const message = filled
-        ? `${rec.qty} ${rec.symbol} ${opened}. Taking you to your portfolio…`
-        : `Order placed for ${rec.qty} ${rec.symbol}. It's waiting at the entry price and will fill if ${rec.symbol} pulls back to it — you'll find it in your portfolio.`;
       // A close-out reminder (the away or rest window) comes back on the order
       // itself; show it before moving on so it is read, not flashed.
-      const warning = typeof body.warning === "string" && body.warning ? body.warning : null;
-      setPlaced(warning ? `${message} ${warning}` : message);
+      setPlaced(message.text);
       // Straight to Portfolio with the new position and its real bracket
       // levels — not back to a screen offering the next trade.
-      if (warning) setTimeout(() => router.push("/portfolio"), 6000);
+      if (reply.body?.warning) setTimeout(() => router.push("/portfolio"), 6000);
       else router.push("/portfolio");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
     }
@@ -179,6 +167,7 @@ export function GuidedMode() {
   return (
     <div className="flex flex-col gap-4">
       {placed && <Notice title="Order placed">{placed}</Notice>}
+      {orderNotice && <Notice title={orderNotice.title}>{orderNotice.text}</Notice>}
       {error && <Notice title="That didn't go through">{error}</Notice>}
 
       {data?.caps && data.usage && (

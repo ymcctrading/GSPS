@@ -340,13 +340,13 @@ describe("replay entryRule: confirmed", () => {
     expect(r.trades).toHaveLength(0);
   });
 
-  it("fills at the open of the bar after the hold completes the sequence (no data delay)", () => {
+  it("by default fills at the open of the bar after the hold completes the sequence (no data delay, as live)", () => {
     const r = replay("TEST", session([touch, brk, retest, hold, next, quiet]), {
       targetR: 2,
       dailyBars: DAILY,
       entryRule: "confirmed",
-      feedDelayMs: 0,
     });
+    expect(r.feedDelayMs).toBe(0);
     expect(r.trades).toHaveLength(1);
     const t = r.trades[0];
     expect(t.entry).toBeCloseTo(next.o, 10);
@@ -365,6 +365,7 @@ describe("replay entryRule: confirmed", () => {
       targetR: 2,
       dailyBars: DAILY,
       entryRule: "confirmed",
+      feedDelayMs: 15 * 60_000,
     });
     expect(r.feedDelayMs).toBe(15 * 60_000);
     expect(r.trades).toHaveLength(1);
@@ -379,6 +380,7 @@ describe("replay entryRule: confirmed", () => {
       targetR: 2,
       dailyBars: DAILY,
       entryRule: "confirmed",
+      feedDelayMs: 15 * 60_000,
     });
     expect(r.trades).toHaveLength(0);
     expect(r.delayedRefusals).toBe(1);

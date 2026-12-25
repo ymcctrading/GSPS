@@ -1314,6 +1314,7 @@ async function main() {
                     ...(opts.scaleOut === false ? { scaleOut: false } : {}),
                     ...(opts.reactionEntry === true ? { reactionEntry: true } : {}),
                     ...(opts.sessionPlans === true ? { sessionPlans: true } : {}),
+                    ...(opts.feedDelayMs !== undefined ? { feedDelayMs: opts.feedDelayMs } : {}),
                     dailyBars: series.daily,
                   })
                 : replay(symbol, bars, { targetR: args.targetR, ...opts, ...run.replaySeriesOptions(series, market, universeStrength), instrument, ...membership }),

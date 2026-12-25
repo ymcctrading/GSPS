@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { formatUsd, cn } from "@/lib/utils";
+import { sendOrder } from "@/lib/trade/order-message";
 import type { OptionContract } from "@/lib/data/provider";
 import type { Moneyness } from "@/lib/options/contracts";
 import { readPremiumStop } from "@/lib/trade/premium-stop";
@@ -169,10 +170,9 @@ export function StrikeOrderModal({
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { message } = await sendOrder(
+        "/api/orders",
+        {
           symbol: contractSymbol,
           assetClass: "option",
           side: action,
@@ -191,19 +191,10 @@ export function StrikeOrderModal({
             theta: contract.theta,
             vega: contract.vega,
           },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ ok: false, text: data.error ?? `HTTP ${res.status}` });
-        return;
-      }
-      setFeedback({
-        ok: true,
-        text: `Paper order placed — ${data.order?.status ?? "accepted"}.${typeof data.warning === "string" && data.warning ? ` ${data.warning}` : ""}`,
-      });
-    } catch (err) {
-      setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
+        },
+        { mode: "paper", symbol: contractSymbol, qty: quantity, option: true },
+      );
+      setFeedback({ ok: message.kind === "sent", text: message.text });
     } finally {
       setSubmitting(false);
     }
