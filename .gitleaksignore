@@ -5,3 +5,6 @@ cad40c207344aea84860adc7fa77c6cc82c7b776:.github/workflows/deploy-cloud-run.yml:
 cad40c207344aea84860adc7fa77c6cc82c7b776:.github/workflows/deploy-cloud-run.yml:generic-api-key:104
 cad40c207344aea84860adc7fa77c6cc82c7b776:.github/workflows/deploy-cloud-run.yml:generic-api-key:127
 cad40c207344aea84860adc7fa77c6cc82c7b776:.github/workflows/deploy-cloud-run.yml:generic-api-key:128
+# An invented counting-pattern string in a test, never a key (PR #769). The
+# next commit assembles it so no literal looks like one.
+c8362840c59aeb13fe8a1d1b319f1b356d2f4272:lib/__tests__/market-data-routes-private.test.ts:generic-api-key:14
