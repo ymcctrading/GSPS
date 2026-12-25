@@ -5,7 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import {
   assetClassOf,
   evaluateRestingOrders,
@@ -18,6 +18,7 @@ import { OrderSchema, placeSimulatedOrder } from "@/lib/trade/place-order";
 import { agedOffOrderIds } from "@/lib/portfolio/prune";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { syncLiveAccount } from "@/lib/trade/live-sync";
+import { canStand, isAwaitingConfirmation, saveStandingOrder, standingSetMessage } from "@/lib/trade/standing-orders";
 
 export async function POST(req: NextRequest) {
   const supabase = await createClient();
@@ -37,7 +38,37 @@ export async function POST(req: NextRequest) {
   // lib/trade/place-order.ts, so Guided Decision Mode submits through the same
   // path this ticket does rather than through a copy of it.
   const placed = await placeSimulatedOrder(supabase, user.id, parsed.data);
-  return NextResponse.json(placed.body, { status: placed.status });}
+  // An entry that hasn't confirmed yet is held as a standing order and sent
+  // once a bar confirms it (owner, 2026-12-23; lib/trade/standing-orders.ts),
+  // instead of leaving the person with nothing placed. Paper only; written
+  // with the service role, only after this refusal (members can't insert rows).
+  if (isAwaitingConfirmation(placed) && canStand(parsed.data)) {
+    const saved = await saveStandingOrder(createServiceClient(), user.id, parsed.data, {
+      note: typeof placed.body.error === "string" ? placed.body.error : undefined,
+    });
+    if ("row" in saved && saved.existing) {
+      // One standing order per stock and side: this one is not kept.
+      return NextResponse.json(
+        {
+          error: `You already have a standing order for ${saved.row.symbol} waiting, so this one wasn't saved. Cancel that one in Portfolio to set a new one.`,
+          code: "standing_order_exists",
+        },
+        { status: 409 },
+      );
+    }
+    if ("row" in saved) {
+      return NextResponse.json(
+        {
+          standing: { id: saved.row.id, existing: false, expiresAt: saved.row.expires_at },
+          message: standingSetMessage(saved.row),
+        },
+        { status: 202 },
+      );
+    }
+    console.error(`[orders] standing order not saved for ${user.id}: ${saved.error}`);
+  }
+  return NextResponse.json(placed.body, { status: placed.status });
+}
 
 
 /**

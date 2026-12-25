@@ -812,6 +812,12 @@ export function OrderTicket({
         qty: Number(qty),
         option: assetType === "options",
       });
+      // Not confirmed yet: GSPS holds it as a standing order and sends it once
+      // a bar confirms (lib/trade/standing-orders.ts). Say so plainly.
+      if (message.kind === "standing") {
+        setFeedback({ ok: true, text: message.text });
+        return;
+      }
       if (message.kind !== "sent") {
         setFeedback({ ok: false, text: message.text, code: typeof reply.body?.code === "string" ? reply.body.code : undefined });
         return;
