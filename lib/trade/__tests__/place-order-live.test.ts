@@ -6,6 +6,7 @@ const readLiveAlpacaConnection = vi.fn();
 const getAccount = vi.fn();
 const getAsset = vi.fn();
 const placeOrder = vi.fn();
+const getOrderByClientId = vi.fn();
 const getPositions = vi.fn();
 const getOpenOrdersNested = vi.fn<(...args: unknown[]) => Promise<unknown[]>>(async () => []);
 const evaluateLiveCircuitBreaker = vi.fn();
@@ -35,6 +36,7 @@ vi.mock("@/lib/brokers/alpaca", () => ({
   getAsset: (...args: unknown[]) => getAsset(...args),
   envCreds: () => null,
   placeOrder: (...args: unknown[]) => placeOrder(...args),
+  getOrderByClientId: (...args: unknown[]) => getOrderByClientId(...args),
   getPositions: (...args: unknown[]) => getPositions(...args),
   getOpenOrdersNested: (...args: unknown[]) => getOpenOrdersNested(...args),
 }));
@@ -85,8 +87,17 @@ vi.mock("@/lib/entitlements/policy", async () => {
   return { ...actual, getUserEntitlementPolicy: vi.fn(async () => actual.getEntitlementPolicy(tier.value)) };
 });
 
-import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
+import { placeSimulatedOrder as place, type OrderInput } from "@/lib/trade/place-order";
+import { NOT_SENT, orderMessage } from "@/lib/trade/order-message";
 import { pinRegularSession } from "@/lib/__tests__/helpers/regular-session";
+
+/** Placement, checked on every call in this file: "No order has been sent" is never shown once the broker was called. */
+async function placeSimulatedOrder(...args: Parameters<typeof place>): ReturnType<typeof place> {
+  const result = await place(...args);
+  const { text } = orderMessage({ status: result.status, body: result.body }, { mode: "live", symbol: args[2].symbol, qty: args[2].qty });
+  if (placeOrder.mock.calls.length > 0) expect(text).not.toContain(NOT_SENT);
+  return result;
+}
 
 // The paper book keeps live's hours: pin the clock in the regular session.
 pinRegularSession();
@@ -338,7 +349,7 @@ describe("placeSimulatedOrder — live branch", () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
     getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
-    placeOrder.mockRejectedValue(new Error("insufficient buying power"));
+    placeOrder.mockRejectedValue(new Error('Alpaca trading /v2/orders failed (403): {"message":"insufficient buying power"}'));
 
     const result = await placeSimulatedOrder(stubSupabase(), "u1", { ...baseInput, referencePrice: 100 });
     expect(result.status).toBe(502);
@@ -347,6 +358,66 @@ describe("placeSimulatedOrder — live branch", () => {
       "u1",
       expect.objectContaining({ brokerStatus: "rejected" }),
     );
+    expect(getOrderByClientId).not.toHaveBeenCalled();
+  });
+
+  describe("client order ids and lost replies (owner, 2026-12-23)", () => {
+    const lost = [
+      "fetch failed",
+      "The operation was aborted due to timeout",
+      "Alpaca trading /v2/orders failed (504): gateway timeout",
+      "Alpaca trading /v2/orders failed (500): ",
+      "Alpaca trading /v2/orders failed (429): too many requests",
+      "Unexpected end of JSON input",
+      'Alpaca trading /v2/orders failed (422): {"message":"client_order_id must be unique"}',
+    ];
+    const input = { ...baseInput, referencePrice: 100 };
+    beforeEach(() => {
+      getOrderByClientId.mockReset().mockResolvedValue(null);
+      readLiveAlpacaConnection.mockResolvedValue(connection);
+      getAccount.mockResolvedValue({ equity: "100000", cash: "100000" });
+      evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+    afterEach(() => vi.mocked(console.error).mockRestore());
+    const sentId = (call = 0) => (placeOrder.mock.calls[call][1] as { clientOrderId: string }).clientOrderId;
+
+    it("gives every order its own id, within the broker's 128 characters", async () => {
+      placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+      await placeSimulatedOrder(stubSupabase(), "u1", input);
+      await placeSimulatedOrder(stubSupabase(), "u1", input);
+      expect(sentId(0)).toMatch(/^gsps-live-[0-9a-f-]{36}$/);
+      expect(sentId(1)).not.toBe(sentId(0));
+    });
+
+    it.each(lost)("looks the order up by its id and reports it when the broker has it: %s", async (message) => {
+      placeOrder.mockRejectedValue(new Error(message));
+      getOrderByClientId.mockResolvedValue({ id: "b9", status: "accepted" });
+      const result = await placeSimulatedOrder(stubSupabase(), "u1", input);
+      expect(getOrderByClientId).toHaveBeenCalledExactlyOnceWith(connection.creds, sentId());
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ brokerOrderId: "b9", orderId: "order-row-1", status: "accepted" });
+      expect(placeOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(lost)("says unconfirmed, never refused and never resent, when it isn't found: %s", async (message) => {
+      placeOrder.mockRejectedValue(new Error(message));
+      const result = await placeSimulatedOrder(stubSupabase(), "u1", input);
+      expect(result.status).toBe(502);
+      expect(result.body.code).toBe("live_order_unconfirmed");
+      expect(placeOrder).toHaveBeenCalledTimes(1);
+      expect(recordOrderExecution).toHaveBeenCalledWith(
+        "u1",
+        expect.objectContaining({ brokerStatus: "error", brokerErrorMsg: expect.stringContaining(sentId()) }),
+      );
+    });
+
+    it("says unconfirmed when the lookup fails too", async () => {
+      placeOrder.mockRejectedValue(new Error("fetch failed"));
+      getOrderByClientId.mockRejectedValue(new Error("fetch failed"));
+      const result = await placeSimulatedOrder(stubSupabase(), "u1", input);
+      expect(result.body.code).toBe("live_order_unconfirmed");
+    });
   });
   it("enforces the position-limit ceilings on a live entry, same as paper (F3.5)", async () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
