@@ -57,6 +57,7 @@ import {
 import { readCapUsage } from "@/lib/guided/caps";
 import { resolveGuidedCaps } from "@/lib/guided/config";
 import { autoEntryHold } from "@/lib/risk/autoEntryHold";
+import { autoPositionRefusal } from "@/lib/risk/autoPositionLimit";
 import { findPracticeUserId } from "@/lib/demo/practice";
 import type { PlatformTier } from "@/lib/tiers";
 import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
@@ -149,6 +150,12 @@ export async function runDemoAutoTrade(
     return { ran: true, tier, demoUserId, blockedReason: lossHold.reason, placed: [], skipped: [] };
   }
 
+  // Novice holds one position at a time and Pro two (lib/risk/autoPositionLimit.ts); a full account scans nothing.
+  const full = await autoPositionRefusal(supabase, demoUserId, null);
+  if (full) {
+    return { ran: true, tier, demoUserId, blockedReason: full, placed: [], skipped: [] };
+  }
+
   // Both scanner sources feed the same candidate list — the daily scanner's
   // published shortlist and whatever the intraday scanner has flagged
   // recently. Neither list is trusted as-is: buildRecommendations re-scans
@@ -184,6 +191,12 @@ export async function runDemoAutoTrade(
     const refusal = autoTradeRefusal({ strategy: planStrategy(rec.action === "buy" ? "bullish" : "bearish"), tier, mode: "paper" });
     if (refusal) {
       skipped.push({ symbol: rec.symbol, reasons: [refusal] });
+      continue;
+    }
+    // Read again before each order, so this pass counts what it has just placed.
+    const limit = await autoPositionRefusal(supabase, demoUserId, { symbol: rec.symbol, side: rec.action });
+    if (limit) {
+      skipped.push({ symbol: rec.symbol, reasons: [limit] });
       continue;
     }
     const result = await placeRecommendation(supabase, demoUserId, rec);

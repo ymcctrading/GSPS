@@ -40,6 +40,7 @@ import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { capitalRuleRefusal, riskTenthRefusal, type CapitalRuleRefusal } from "@/lib/risk/gannCapital";
 import { gannRiskCapital, readWinningRun } from "@/lib/risk/dynamic-risk";
 import { autoEntryHold, isPracticeAccount } from "@/lib/risk/autoEntryHold";
+import { autoPositionRefusal } from "@/lib/risk/autoPositionLimit";
 import { readProfitCeiling } from "@/lib/risk/profitPeak";
 
 /**
@@ -73,6 +74,9 @@ export async function restingEntryRefusal(
   if (order.automated === true || (await isPracticeAccount(supabase, userId))) {
     const hold = await autoEntryHold(supabase, userId);
     if (hold) return { code: hold.code === "series" ? "loss_series_pause" : "daily_loss_limit", error: hold.reason };
+    // The tier's position limit, on the book as it stands at the fill (lib/risk/autoPositionLimit.ts).
+    const limit = await autoPositionRefusal(supabase, userId, { symbol, side: order.side, atFill: true });
+    if (limit) return { code: "auto_position_limit", error: limit };
   }
 
   const account = await getOrCreateAccount(supabase, userId);

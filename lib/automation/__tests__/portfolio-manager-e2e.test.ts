@@ -301,6 +301,7 @@ function fakeSupabase(
       if (name === "automation_events") return automationEventsTable();
       if (name === "orders") return ordersTable();
       if (name === "protocol_exits") return protocolExitsTable();
+      if (name === "positions") return listTable([]);
       if (name === "active_monitors") {
         // The member's monitors and their Gann scores (none unless a test passes some).
         const q = { select: () => q, eq: () => q, in: () => q, order: () => Promise.resolve({ data: monitors, error: null }) };

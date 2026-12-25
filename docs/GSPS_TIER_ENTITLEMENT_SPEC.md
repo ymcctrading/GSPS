@@ -152,6 +152,8 @@ Implementation: `decideTransition` (`lib/entitlements/monitor.ts`) sets `notify:
 
 The one-correlated-group ceiling from the Novice Risk, Account & Cooldown Engine spec pack (`lib/risk/config.ts#MAX_CORRELATED_RISK_GROUPS`, stated "at $450") was enforced on every tier. Group membership is approximated by the symbol itself, so the cap held every account, Wall Street included, to one open symbol at a time, and refused a second with "Novice accounts at this equity level may hold only 1 at a time." The cap is now a tier entitlement (`maxCorrelatedRiskGroups`, `lib/entitlements/policy.ts`): 1 for Novice, unlimited above it. The single-position (25%), aggregate (65%) and total-open-risk (2%) ceilings in `lib/risk/position-limits.ts` still apply to every tier.
 
+**Changed 2026-12-25 (owner: "Warn, don't block"):** `maxCorrelatedRiskGroups` is unlimited on Novice too, so a member's own second position goes through with a warning. Novice's auto-trader stays at one position and Pro's at two (`lib/risk/autoPositionLimit.ts`). Novice's 25%, 65% and 2% ceilings still block.
+
 ## Practice accounts, one per tier (2026-10-22, project owner)
 
 "Each tier should have their own 'practice account' so that either level can

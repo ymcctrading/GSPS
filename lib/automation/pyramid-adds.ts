@@ -65,6 +65,7 @@ import { getInstrumentReference } from "@/lib/data/instrumentReference";
 import { etDateKey } from "@/lib/market/session";
 import { readPyramidAdd, readStoredLots, wholeLineStop, type PyramidLot } from "@/lib/gann/pyramid";
 import { autoEntryHold } from "@/lib/risk/autoEntryHold";
+import { autoPositionRefusal } from "@/lib/risk/autoPositionLimit";
 import { OrderSchema, placeSimulatedOrder } from "@/lib/trade/place-order";
 import { readGannRulePrefs } from "@/lib/trade/away-notice";
 import { awayReminderDue, restReminderDue } from "@/lib/gann/traderPrefs";
@@ -363,10 +364,13 @@ async function addToLine(
     return;
   }
   // An add is new risk, so the loss lock and pause hold it (lib/risk/autoEntryHold.ts).
-  const lossHold = await autoEntryHold(supabase, line.user_id);
-  if (lossHold) {
+  // Novice and Pro auto-traders never add (lib/risk/autoPositionLimit.ts).
+  const held =
+    (await autoEntryHold(supabase, line.user_id))?.reason ??
+    (await autoPositionRefusal(supabase, line.user_id, { symbol, side: long ? "buy" : "sell" }));
+  if (held) {
     await release();
-    run.notes.push(`${symbol}: pyramid add of ${addQty} not placed. ${lossHold.reason}`);
+    run.notes.push(`${symbol}: pyramid add of ${addQty} not placed. ${held}`);
     return;
   }
   const placed = await placeSimulatedOrder(supabase, line.user_id, parsed.data, { automated: true });

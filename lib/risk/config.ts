@@ -23,7 +23,7 @@ export const EXECUTION_SCORE_WEIGHTS = {
 } as const;
 
 /**
- * Position, allocation, and correlation ceilings. There is no daily count of
+ * Position and allocation ceilings. There is no daily count of
  * new positions (Q8, Gann sets none; R-019, 2026-10-21): the open-market
  * count is Gann's (`lib/risk/gannCapital.ts`, five stocks, three other
  * markets). `entry_pause` stays a state for stored rows and the enum in
@@ -33,7 +33,6 @@ export const MAX_TOTAL_OPEN_RISK_PCT = 2.0; // upper end of the 1.5-2.0% configu
 export const MIN_TOTAL_OPEN_RISK_PCT = 1.5;
 export const MAX_SINGLE_POSITION_ALLOCATION_PCT = 25; // upper end of 20-25%
 export const MAX_AGGREGATE_DEPLOYED_ALLOCATION_PCT = 65; // upper end of 50-65%
-export const MAX_CORRELATED_RISK_GROUPS = 1; // at low equity ("at $450")
 
 /** Circuit-breaker states, in ascending order of severity. */
 export type CircuitState =

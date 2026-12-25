@@ -186,7 +186,7 @@ function market(over: Partial<PyramidMarket> = {}): PyramidMarket {
 }
 
 function seed(
-  over: { line?: Row; order?: Row; profile?: Row | null } = {},
+  over: { line?: Row; order?: Row; profile?: Row | null; tier?: string } = {},
   onInsert?: (table: string, row: Row, tables: Record<string, Row[]>) => void,
 ) {
   const line: Row = {
@@ -214,6 +214,8 @@ function seed(
     ...over.line,
   };
   return fakeDb({
+    profiles: [{ id: "u1", tier: over.tier ?? "SYSTEM_MASTERY" }],
+    positions: [{ user_id: "u1", symbol: "AAPL", side: "long", qty: 100, mode: "paper", closed: false }],
     user_automation_profiles: over.profile === null ? [] : [{ user_id: "u1", is_automation_enabled: true, ...over.profile }],
     protocol_exits: [line],
     orders: [{ id: "order-1", user_id: "u1", source_plan_id: randomUUID(), intraday_sourced: false, ...over.order }],
@@ -367,6 +369,15 @@ describe("automated pyramid adds", () => {
     expect(tables.protocol_exits).toHaveLength(1);
     expect(tables.protocol_exits[0].add_claimed_at).toBeNull();
     expect(tables.protocol_exits[0].qty).toBe(100);
+  });
+
+  it.each(["PRACTICE", "STANDARD"])("never adds on %s, even with adds allowed by the registry", async (tier) => {
+    sim.quote = Math.round((trigger().trigger + 0.1) * 100) / 100;
+    const { client, tables } = seed({ tier });
+    const run = await placeAutomatedPyramidAdds(client, market(), NOW);
+    expect(run.placed).toBe(0);
+    expect(run.notes.join(" ")).toContain("doesn't add to a position");
+    expect(tables.protocol_exits.find((r) => r.id === "line-1")).toMatchObject({ qty: 100, add_claimed_at: null });
   });
 
   it("adds the third lot, 30 shares, to a line already carrying two", async () => {

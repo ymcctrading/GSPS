@@ -26,6 +26,7 @@ import { listPracticeAccounts } from "@/lib/demo/practice";
 import { TIER_PAPER_FIGURES } from "@/lib/demo/tierFigures";
 import { DEFAULT_GUIDED_POLICY, resolveGuidedCaps } from "@/lib/guided/config";
 import { barSession, etDateKey, etParts } from "@/lib/market/session";
+import { AUTO_MAX_POSITIONS } from "@/lib/risk/autoPositionLimit";
 import { DAILY_LOSS_LIMIT_PCT } from "@/lib/risk/dailyLossLimit";
 import { LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
 import type { PlatformTier } from "@/lib/tiers";
@@ -74,6 +75,7 @@ async function readTierRules(service: SupabaseClient, userId: string, tier: Plat
     figures: TIER_PAPER_FIGURES[tier],
     dailyLossLimitPct: DAILY_LOSS_LIMIT_PCT,
     pauseAfterLosses: LOSS_SERIES_LENGTH,
+    maxPositions: AUTO_MAX_POSITIONS[tier],
   };
 }
 

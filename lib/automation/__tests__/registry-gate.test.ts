@@ -11,6 +11,7 @@ import { TIER_ORDER } from "@/lib/tiers";
 const h = vi.hoisted(() => ({
   plan: null as Record<string, unknown> | null,
   recommendations: [] as Record<string, unknown>[],
+  limit: null as ((entry: { symbol: string } | null) => string | null) | null,
   hold: null as { code: string; reason: string } | null,
   placed: vi.fn(async () => ({ status: 200, body: {}, orderId: "o1" })),
 }));
@@ -26,6 +27,10 @@ vi.mock("@/lib/lifecycle/store", async () => ({
 vi.mock("@/lib/risk/autoEntryHold", async () => ({
   ...(await vi.importActual<object>("@/lib/risk/autoEntryHold")),
   autoEntryHold: async () => h.hold,
+}));
+vi.mock("@/lib/risk/autoPositionLimit", async () => ({
+  ...(await vi.importActual<object>("@/lib/risk/autoPositionLimit")),
+  autoPositionRefusal: async (_s: unknown, _u: string, entry: { symbol: string } | null) => h.limit?.(entry) ?? null,
 }));
 vi.mock("@/lib/trade/place-order", async () => ({
   ...(await vi.importActual<object>("@/lib/trade/place-order")),
@@ -89,6 +94,7 @@ const activation = (executionMode: "paper" | "live") =>
 beforeEach(() => {
   h.placed.mockClear();
   h.hold = null;
+  h.limit = null;
   h.plan = plan("bullish");
 });
 
@@ -110,6 +116,14 @@ describe("plan automation", () => {
     expect(h.placed).not.toHaveBeenCalled();
     h.hold = null;
     expect((await authorizeAutomatedOrder(client, "u1", "p1", { retry: true })).authorized).toBe(true);
+  });
+
+  it("places nothing past the tier's position limit, and logs why once", async () => {
+    const { client, events } = fake("paper");
+    h.limit = (entry) => (entry?.symbol === "AAPL" ? "Full." : null);
+    for (let i = 0; i < 2; i++) expect(await authorizeAutomatedOrder(client, "u1", "p1", { retry: true })).toEqual({ authorized: false, reason: "Full." });
+    expect(events).toEqual([expect.objectContaining({ kind: "order_blocked", detail: { reason: "Full." } })]);
+    expect(h.placed).not.toHaveBeenCalled();
   });
 
   it("refuses a live activation before anything is written", async () => {
@@ -167,6 +181,28 @@ describe("the tier practice accounts", () => {
   });
 });
 
+describe("the position limit on a tier account's pass", () => {
+  const buy = (symbol: string) => ({
+    symbol, action: "buy", qty: 1, currentPrice: 41, notionalUsd: 41,
+    why: { entry: 39.7, stopLoss: 37.74, takeProfit1: 44, masterProfit: 48 },
+  });
+
+  it("is read again before each order, so a pass counts what it just placed", async () => {
+    h.recommendations = [buy("AAPL"), buy("MSFT"), buy("F")];
+    h.limit = (entry) => (entry && h.placed.mock.calls.length >= 2 ? "Full." : null);
+    const run = await runDemoAutoTrade(fake("paper").client, new Date(), "STANDARD");
+    expect(run.placed.map((p) => p.symbol)).toEqual(["AAPL", "MSFT"]);
+    expect(run.skipped).toEqual([{ symbol: "F", reasons: ["Full."] }]);
+  });
+
+  it("stops a full account before it scans, and says why", async () => {
+    h.recommendations = [buy("AAPL")];
+    h.limit = (entry) => (entry ? null : "Full.");
+    expect(await runDemoAutoTrade(fake("paper").client, new Date(), "PRACTICE")).toMatchObject({ ran: true, blockedReason: "Full.", placed: [] });
+    expect(h.placed).not.toHaveBeenCalled();
+  });
+});
+
 describe("a new automated path", () => {
   it("can't place without asking for the loss lock and pause; only a person's own button is excepted", () => {
     const ungated = ["lib", "app"]
@@ -177,6 +213,17 @@ describe("a new automated path", () => {
         return src.includes("placeSimulatedOrder(") && /automated: true/.test(src) && !src.includes("autoEntryHold(");
       });
     expect(ungated).toEqual(["app/api/guided/execute/route.ts"]);
+  });
+
+  it("can't place without asking for the tier's position limit, or being a listed exception", () => {
+    const ungated = ["lib", "app"]
+      .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f}`))
+      .filter((f) => /\.tsx?$/.test(f) && !f.includes("__tests__") && f !== "lib/trade/place-order.ts")
+      .filter((f) => {
+        const src = readFileSync(f, "utf8");
+        return src.includes("placeSimulatedOrder(") && /automated: true/.test(src) && !src.includes("autoPositionRefusal(");
+      });
+    expect(ungated.sort()).toEqual(["app/api/guided/execute/route.ts", "lib/trade/sim-option-trader.ts"]);
   });
 
   it("can't place without the registry: every automated caller asks it, or is a listed exception", () => {

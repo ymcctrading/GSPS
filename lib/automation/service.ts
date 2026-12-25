@@ -21,6 +21,7 @@ import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { getTradePlan } from "@/lib/lifecycle/store";
 import type { TradePlan } from "@/lib/lifecycle/types";
 import { autoEntryHold } from "@/lib/risk/autoEntryHold";
+import { autoPositionRefusal } from "@/lib/risk/autoPositionLimit";
 import { placeSimulatedOrder, type OrderInput } from "@/lib/trade/place-order";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
@@ -317,8 +318,13 @@ export async function authorizeAutomatedOrder(
   }
 
   // The registry again, at the order itself: an activation made before a
-  // strategy was taken off the list, or made live, places nothing.
-  const refusal = await planRefusal(supabase, userId, plan, profile.execution_mode);
+  // strategy was taken off the list, or made live, places nothing. Then the
+  // tier's position limit, on paper (lib/risk/autoPositionLimit.ts).
+  const refusal =
+    (await planRefusal(supabase, userId, plan, profile.execution_mode)) ??
+    (profile.execution_mode === "paper"
+      ? await autoPositionRefusal(supabase, userId, { symbol: plan.instrument, side: order.input.side })
+      : null);
   if (refusal) {
     // Logged once, on whichever pass first meets it.
     if (options.retry !== true || (await lastReason(supabase, profileId, "order_blocked")) !== refusal) {
