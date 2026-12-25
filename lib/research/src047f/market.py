@@ -40,6 +40,7 @@ class Contract:
     last_trade: dt.date
     first_notice: dt.date | None = None
     bars: list | None = None
+    tick: float | None = None            # this month's own tick, where the exchange changed it; else the market's
 
     def __post_init__(self):
         for f in ("open", "high", "low", "close", "volume"):
@@ -115,7 +116,7 @@ class Ready:
             if len(n) > 63:
                 st[63:] = (c.close[63:] - c.close[:-63]) / n[63:]
         self.strength = np.where(np.isfinite(st), st, 0.0).tolist()
-        t = spec.tick
+        self.tick = t = spec.tick if c.tick is None else c.tick
         self.hi, self.lo, self.op = [], [], []
         self.e20, self.e55, self.x10, self.x20 = [], [], [], []
         for s in SIDES:

@@ -127,7 +127,7 @@ class Universe:
     def side_at(self, r: Ready, book, whipsaw, d):
         key = (r.spec.symbol, r.name, book, whipsaw)
         if key not in self._sides:
-            self._sides[key] = system_sides(r, book, whipsaw, r.spec.tick if self.slippage else 0.0)
+            self._sides[key] = system_sides(r, book, whipsaw, r.tick if self.slippage else 0.0)
         i = r.idx.get(d)
         return None if i is None else self._sides[key][i]
 
@@ -148,8 +148,8 @@ class Engine:
         self._id = 0
 
     # ---- size, caps, money ---------------------------------------------------------------------------------
-    def _tick(self, sym):
-        return self.u.m[sym].spec.tick if self.cfg.slippage else 0.0
+    def _tick(self, r):
+        return r.tick if self.cfg.slippage else 0.0
 
     def _cap(self, book, sym, side):
         spec = self.u.m[sym].spec
@@ -296,7 +296,7 @@ class Engine:
         self._id += 1
         p = Position(side=side, n=r.week_n[i], book=book, whipsaw=self.cfg.whipsaw, pos_id=self._id)
         self.pos[key], self.held[key] = p, r
-        self._pay(p.add(buy_fill(bar[1], level, self._tick(sym)), size, d), size)
+        self._pay(p.add(buy_fill(bar[1], level, self._tick(r)), size, d), size)
         return True
 
     def _adds(self, key, bar, d):
@@ -309,7 +309,7 @@ class Engine:
             if not size:
                 p.add_blocked = d
                 return False
-            u = p.add(buy_fill(bar[1], level, self._tick(sym)), size, d, reentry, level if reentry else None)
+            u = p.add(buy_fill(bar[1], level, self._tick(self.held[key])), size, d, reentry, level if reentry else None)
             self._pay(u, size)
             return True
 
@@ -332,7 +332,7 @@ class Engine:
                 if p is None:
                     continue
                 _, o, _, l = r.bars(i, p.side)[k]
-                for u, fill, why in bar_exits(p, o, l, r.exit_level(p.book, p.side, i), self._tick(key[1])):
+                for u, fill, why in bar_exits(p, o, l, r.exit_level(p.book, p.side, i), self._tick(r)):
                     self._close_unit(*key, p, u, fill, why, d)
                 self._drop_if_done(key)
                 if key not in self.pos:
@@ -358,7 +358,7 @@ class Engine:
                 p = self.pos.get(key)
                 if p is None:
                     continue
-                for u, fill, why in bar_worst_case(p, r.bars(i, p.side)[k][3], self._tick(key[1])):
+                for u, fill, why in bar_worst_case(p, r.bars(i, p.side)[k][3], self._tick(r)):
                     self._close_unit(*key, p, u, fill, why, d)
                 self._drop_if_done(key)
 
@@ -369,7 +369,7 @@ class Engine:
         i0, i1 = new.idx.get(p.entry_date), new.idx.get(d)
         if i0 is None or i1 is None or not np.isfinite(new.week_n[i0]):
             return False
-        return holds_from(new, p.book, p.whipsaw, p.side, i0, i1, True, self._tick(key[1]))
+        return holds_from(new, p.book, p.whipsaw, p.side, i0, i1, True, self._tick(new))
 
     def _roll_all(self, d):
         for key in list(self.pos):
@@ -380,13 +380,13 @@ class Engine:
             i = old.idx.get(d)
             new = self.u.m[key[1]].next_active(d, old)
             if i is not None and new is not None and self._would_hold(key, p, new, d):
-                sg, tick = SIDES[p.side], self._tick(key[1])
+                sg = SIDES[p.side]
                 a, b = sg * old.close[i], sg * new.close[new.idx[d]]
                 for u in p.units:
-                    move = (a - tick) - u.fill
+                    move = (a - self._tick(old)) - u.fill
                     self.banked += move * old.spec.point * u.size
                     u.realized += move
-                    u.fill = b + tick
+                    u.fill = b + self._tick(new)
                     self._pay(u, 2 * u.size)
                 p.shift(b - a)
                 self.held[key] = new
@@ -404,7 +404,7 @@ class Engine:
         if j is None:
             j = bisect_right(r.dates, d) - 1                   # no bar today: last known settlement
         for u in p.units:
-            self._close_unit(*key, p, u, SIDES[p.side] * r.close[j] - self._tick(key[1]), why, d)
+            self._close_unit(*key, p, u, SIDES[p.side] * r.close[j] - self._tick(r), why, d)
         p.units, p.pending = [], []
         self._drop_if_done(key)
 

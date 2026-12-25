@@ -405,3 +405,9 @@ def test_system_alone_matches_the_account_on_one_contract():
                     agree += (p.side if p else None) == side[i]
                     tot += 1
             assert agree / tot > 0.97, (seed, kw, agree, tot)
+
+
+def test_a_contract_can_have_its_own_tick():
+    m = Market(spec(), [contract("CLA", CRUDE + [(28.0, 28.5, 27.95, 28.4)])])
+    m.contracts[0].tick = 0.05                                          # breakout one 0.05 tick above 28.29, plus a tick
+    assert fills(walk(engine([m], system="S2", slippage=True), N0).pos[("S2", "CL")]) == [28.39]

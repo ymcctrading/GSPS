@@ -58,6 +58,6 @@ def until(markets: list, end: dt.date) -> list:
             k = sum(d <= end for d in c.dates)
             if k:
                 cs.append(Contract(c.name, c.dates[:k], c.open[:k], c.high[:k], c.low[:k], c.close[:k], c.volume[:k],
-                                   c.last_trade, c.first_notice, None if c.bars is None else c.bars[:k]))
+                                   c.last_trade, c.first_notice, None if c.bars is None else c.bars[:k], c.tick))
         out.append(Market(m.spec, cs))
     return out
