@@ -99,8 +99,9 @@ Not metered, because no API reachable here exposes them on a free plan
 100 GB of fast data transfer a month (dominated by page views, which the app
 can't count without a write per view; Hobby keeps an hour of logs and has no
 billing API).
-Twelve Data, Polygon and Oanda have keys set but no caller in the app
-(`/api/futures` and `/api/forex` are linked from nowhere), so they use nothing.
+Twelve Data and Polygon have keys set but no caller in the app
+(`/api/futures` is linked from nowhere), so they use nothing. Oanda is read
+only when the owner opens their currency page: about 40 requests a view.
 Finnhub's 60 a minute is spent only by the Company tab, a few calls a view.
 pg_cron has no job cap (34 active jobs, about 1,300 runs a day; its run
 history counts toward the database size).

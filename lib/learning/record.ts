@@ -144,7 +144,8 @@ export async function recordScanVerdict(
   result: ScanResult,
   options: RecordScanOptions,
 ): Promise<{ scanId: string } | null> {
-  if (result.error) return null;
+  // A currency scan is the owner's alone (lib/scan/forexScan.ts): never stored.
+  if (result.error || result.assetClass === "forex") return null;
 
   const scanId = options.scanId ?? crypto.randomUUID();
   const timestamp = new Date(result.scannedAt);

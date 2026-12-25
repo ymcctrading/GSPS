@@ -191,6 +191,11 @@ function periodStart(dateKey: string, timeframe: "1Week" | "1Month" | "1Year"): 
   return new Date(at - ((new Date(at).getUTCDay() + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
 }
 
+/** Weeks, months or years built from daily bars, the newest one perhaps still in progress. */
+export function rollForexDays(days: readonly ForexBar[], timeframe: "1Week" | "1Month" | "1Year"): ForexBar[] {
+  return rollUp(days, (d) => periodStart(d.t.slice(0, 10), timeframe));
+}
+
 /** How far before `start` to read, so the first bar returned is whole. */
 const LEAD_DAYS: Partial<Record<Timeframe, number>> = { "1Day": 4, "1Week": 11, "1Month": 35, "1Year": 370 };
 
@@ -220,7 +225,7 @@ export async function fetchForexBars(
       candles.filter((c) => !open.has(dateOf(c)) && fxDayClose(dateOf(c)).getTime() <= until),
       dateOf,
     );
-    bars = timeframe === "1Day" ? days : rollUp(days, (d) => periodStart(d.t.slice(0, 10), timeframe as "1Week" | "1Month" | "1Year"));
+    bars = timeframe === "1Day" ? days : rollForexDays(days, timeframe as "1Week" | "1Month" | "1Year");
   } else {
     bars = candles
       .filter((c) => c.complete && c.ms + TF_INTERVAL_MS[timeframe] <= until)

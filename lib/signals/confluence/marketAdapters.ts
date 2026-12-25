@@ -140,7 +140,7 @@ export interface RoutedMarketAdapter {
 
 /** Map GSPS's current AssetClass onto the addendum's market taxonomy and route it. */
 export function routeMarketAdapter(assetClass: AssetClass): RoutedMarketAdapter {
-  const market: SupportedMarket = assetClass === "crypto" ? "crypto" : "equities";
+  const market: SupportedMarket = assetClass === "crypto" || assetClass === "forex" ? assetClass : "equities";
   const entry = MARKET_ADAPTER_REGISTRY[market];
   return { market: entry.market, status: entry.status, note: entry.note };
 }

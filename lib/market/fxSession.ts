@@ -11,24 +11,15 @@
  * a live price checks the price's own age as well as `isFxOpen`.
  */
 
-import { etDateKey, etParts } from "@/lib/market/session";
+import { etDateKey, etParts, FX_TURN_MINUTES as TURN } from "@/lib/market/session";
 
-/** The day turns at 17:00 New York time (minutes since midnight). */
-const TURN = 17 * 60;
+export { isFxOpen } from "@/lib/market/session";
+
 const DAY_MS = 24 * 3600 * 1000;
 
 /** The calendar date `days` after a `YYYY-MM-DD` key. */
 export function addDays(dateKey: string, days: number): string {
   return new Date(Date.parse(`${dateKey}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
-}
-
-/** True between Sunday 17:00 and Friday 17:00 New York time. */
-export function isFxOpen(at: Date = new Date()): boolean {
-  const { minutes, weekday } = etParts(at);
-  if (weekday === 6) return false;
-  if (weekday === 0) return minutes >= TURN;
-  if (weekday === 5) return minutes < TURN;
-  return true;
 }
 
 /**

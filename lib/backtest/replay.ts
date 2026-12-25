@@ -66,7 +66,7 @@
 import type { UniverseStrength } from "@/lib/gann/universeStrength";
 import type { DailyTradeStyle } from "@/lib/trade/tradeStyle";
 import type { AssetClass, Bar, GannLevels, ScanDecision, SetupKind, StratPattern, Timeframe, TrendReading } from "@/lib/types";
-import { isCryptoSymbol } from "@/lib/data/alpaca";
+import { scanAssetClass } from "@/lib/instruments/spec";
 import { REPLAY_FEED_DELAY_MS, delayedFillIndex, seriesSpacingMinutes } from "@/lib/data/timeliness";
 import { computeStopWithLeeway, computeTradeLevels, gannEntrySource, gannTargetPool, type EntrySource } from "@/lib/strat/levels";
 import type { TradeLevels } from "@/lib/types";
@@ -166,7 +166,20 @@ export const CRYPTO_BARS_PER_SESSION = 96;
  */
 export const MIN_DAILY_BARS_FOR_SCORE = MIN_DAILY_BARS_FOR_SCAN;
 
+/** The two sides of the spread, bar for bar with the run's own bars. */
+export interface ReplayQuotes {
+  bid: Bar[];
+  ask: Bar[];
+}
+
 export interface ReplayOptions {
+  /**
+   * The bid and ask behind `bars`, for a market whose spread is recorded
+   * (currencies). Decisions read `bars` (the middle price); a long fills on the
+   * ask and its stop and exits on the bid, a short the reverse, so the spread
+   * is paid as quoted. Pass `costPerShare: 0` with it, or it is charged twice.
+   */
+  quotes?: ReplayQuotes;
   /**
    * How the buying points are read as one system (`EntryAlignment`,
    * `lib/scan/entrySelection.ts`). Absent, the live default
@@ -1151,7 +1164,7 @@ export function sessionContextAt(
   series: SessionSeries,
 ): { context: MacroContext; priorSessions: Bar[] } | null {
   const { dailyBars, monthlyBars, weeklyBars, instrument, marketDailyBars, marketMonthlyBars, longMonthlyBars, yearCountMonthlyBars, universeStrength } = series;
-  const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
+  const assetClass = scanAssetClass(symbol);
   const priorSessions = dailyBars.filter((b) => b.t.slice(0, 10) < date);
   if (priorSessions.length < MIN_DAILY_BARS_FOR_SCORE) return null;
   const priorMonthly = monthlyBars ? monthlyBars.filter((b) => b.t.slice(0, 7) < date.slice(0, 7)) : [];
@@ -1229,7 +1242,7 @@ export function readSessionRules(
   const entryOf = gannEntryOf(chart.bars, chart.older, context.macroTrends);
   const trigger = entryOf(side);
   if (!trigger) return none;
-  const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
+  const assetClass = scanAssetClass(symbol);
   const { decision, holdsFired } = scoreSetup({
     context,
     pattern: null,
@@ -1264,6 +1277,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     protectProfits = false,
     exitProfile,
     tradeStyle = "swing",
+    quotes,
     roundNumberHold = false,
     entryRule = "reaction",
     exitRule = LIVE_EXIT_RULE,
@@ -1308,7 +1322,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         profileWalkLegs(profile, { long, entry, stop, tp1: target, mtp: null, allTimeHigh: allTimeHighAt(filledAt) })
     : undefined;
 
-  const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
+  const assetClass = scanAssetClass(symbol);
   // The run's delay model: none, as live, never today's environment
   // (`REPLAY_FEED_DELAY_MS`), unless the caller states one.
   const feedDelayMs = options.feedDelayMs ?? REPLAY_FEED_DELAY_MS;
@@ -1317,10 +1331,19 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
   let delayedRefusals = 0;
   const fillAfter = (signal: number) =>
     delayedFillIndex(bars, signal, { assetClass, delayMs: feedDelayMs, intervalMinutes: seriesMinutes });
+  // Each side of the spread, where the run holds one: a long is bought on the ask and
+  // sold on the bid, a short the other way. Decisions stay on `bars`.
+  if (quotes) {
+    if (entryRule !== "reaction" || (exitRule !== "structure" && exitRule !== "structure-runner")) throw new Error("quotes need the reaction entry and the structure exits");
+    if (seriesMinutes === 0) throw new Error("quotes need intraday bars");
+    for (const side of [quotes.bid, quotes.ask]) {
+      if (side.length !== bars.length || side.some((b, i) => b.t !== bars[i].t)) throw new Error("quotes must match the bars one for one");
+    }
+  }
   // Ten sessions held on every asset (review finding F-06): ten equity
   // sessions are 260 candles, but 260 candles of a coin that trades all day
   // and night are under three days.
-  const maxBarsHeld = maxBarsHeldOption ?? (assetClass === "crypto" ? CRYPTO_BARS_PER_SESSION : BARS_PER_SESSION) * 10;
+  const maxBarsHeld = maxBarsHeldOption ?? (assetClass === "crypto" || assetClass === "forex" ? CRYPTO_BARS_PER_SESSION : BARS_PER_SESSION) * 10;
   const disabled = resolveDisableExits(disableExits, exitRule);
 
   const trades: ReplayTrade[] = [];
@@ -1749,7 +1772,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // (never-failing rule 9), both filled at this candle's open.
       const entry =
         entryRule === "reaction" || entryRule === "confirmed"
-          ? fillBar.o
+          ? openSide({ bars, quotes }, long)[f].o
           : long
             ? Math.max(trigger.triggerPrice, fillBar.o)
             : Math.min(trigger.triggerPrice, fillBar.o);
@@ -1920,7 +1943,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
 
       if ((exitRule === "structure" || exitRule === "structure-runner") && !outran) {
         const walked = walkGannExit({
-          bars, from: f, maxBarsHeld, long, entry, stop, dailyBars: dailyBars ?? [],
+          bars: closeSide({ bars, quotes }, long), from: f, maxBarsHeld, long, entry, stop, dailyBars: dailyBars ?? [],
           // A double or triple bottom, or a bottom that held, crosses nothing:
           // its exit is the stop 3 points under the low, as the live exit
           // reads it (`entryCrossedLevel`).
@@ -1968,7 +1991,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
         const rebuy = rebuyAfterStop ? rebuyPlanAt({ bars, dailyBars: dailyBars ?? [], caughtAt, side: long ? "long" : "short", cause: walked.reason, extreme: walked.best ?? entry, entryPrice: entry }) : null;
         if (reverseWhenCaught) {
           for (const r of walkReversals({
-            bars, dailyBars: dailyBars ?? [], caughtAt, side: long ? "long" : "short",
+            bars, quotes, dailyBars: dailyBars ?? [], caughtAt, side: long ? "long" : "short",
             cause: walked.reason, brokenLevel: walked.finalExit, extreme: walked.best ?? entry, maxBarsHeld,
             costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, sharesOn, coverAt: rebuy?.entry, disabled, style: tradeStyle, fillAfter,
             parentLost: dir * (walked.exit - entry) - costPerShare <= 0,
@@ -1981,7 +2004,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           }
         }
         if (rebuy) {
-          const r = walkRebuy({ bars, dailyBars: dailyBars ?? [], caughtAt, plan: rebuy, maxBarsHeld, costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, sharesOn, disabled, style: tradeStyle, fillAfter });
+          const r = walkRebuy({ bars, quotes, dailyBars: dailyBars ?? [], caughtAt, plan: rebuy, maxBarsHeld, costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, sharesOn, disabled, style: tradeStyle, fillAfter });
           if (r) {
             trades.push({
               symbol, pattern: null, setupKind, entryKind: trigger.kind, holdBasis: trigger.holdBasis,
@@ -2156,6 +2179,11 @@ export function combine(results: ReplayResult[]): ReplayResult {
  */
 export const MAX_REVERSALS = 20;
 
+type Quoted = { bars: Bar[]; quotes?: ReplayQuotes };
+/** The bars a position is opened on, and those it is closed on (`ReplayOptions.quotes`). */
+const openSide = ({ bars, quotes }: Quoted, long: boolean) => (!quotes ? bars : long ? quotes.ask : quotes.bid);
+const closeSide = ({ bars, quotes }: Quoted, long: boolean) => (!quotes ? bars : long ? quotes.bid : quotes.ask);
+
 export type ReversalTrade = Pick<
   ReplayTrade,
   "openedAt" | "closedAt" | "direction" | "entry" | "stop" | "target" | "atrMultiple" | "barsHeld" | "outcome" | "exitReason" | "exitPrice" | "rMultiple" | "reversal" | "rebuy"
@@ -2193,6 +2221,8 @@ export function rebuyPlanAt(input: {
  */
 export function walkRebuy(input: {
   bars: Bar[];
+  /** `ReplayOptions.quotes`. */
+  quotes?: ReplayQuotes;
   dailyBars: Bar[];
   caughtAt: number;
   plan: GannRebuy;
@@ -2228,12 +2258,12 @@ export function walkRebuy(input: {
     for (let j = k + 1; j < fill; j++) if (long ? bars[j].l <= plan.stop : bars[j].h >= plan.stop) return null;
     k = fill;
     const b = bars[k];
-    const entry = b.o;
+    const entry = openSide(input, long)[k].o;
     if (long ? entry <= plan.stop : entry >= plan.stop) return null;
     const risk = Math.abs(entry - plan.stop);
     const target = entry + dir * risk;
     const walked = walkGannExit({
-      bars, from: k, maxBarsHeld: input.maxBarsHeld, long, entry, stop: plan.stop, dailyBars: input.dailyBars,
+      bars: closeSide(input, long), from: k, maxBarsHeld: input.maxBarsHeld, long, entry, stop: plan.stop, dailyBars: input.dailyBars,
       crossedLevel: null,
       scaleOut: input.runner ? { price: target, fraction: RUNNER_SCALE_OUT } : undefined,
       ...(input.exitLegs ? input.exitLegs(entry, plan.stop, target, long, b.t) : {}),
@@ -2271,6 +2301,8 @@ export function walkRebuy(input: {
  */
 export function walkReversals(input: {
   bars: Bar[];
+  /** `ReplayOptions.quotes`. */
+  quotes?: ReplayQuotes;
   dailyBars: Bar[];
   /** Index of the candle the caught trade left on. */
   caughtAt: number;
@@ -2321,12 +2353,12 @@ export function walkReversals(input: {
       }
     }
     if (fillAt === -1) break;
-    const entry = bars[fillAt].o;
+    const entry = openSide(input, long)[fillAt].o;
     if (long ? entry <= plan.stop : entry >= plan.stop) break;
     const risk = Math.abs(entry - plan.stop);
     const target = entry + dir * risk;
     const walked = walkGannExit({
-      bars, from: fillAt, maxBarsHeld: input.maxBarsHeld, long, entry, stop: plan.stop, dailyBars,
+      bars: closeSide(input, long), from: fillAt, maxBarsHeld: input.maxBarsHeld, long, entry, stop: plan.stop, dailyBars,
       crossedLevel: null,
       scaleOut: input.runner ? { price: target, fraction: RUNNER_SCALE_OUT } : undefined,
       ...(input.exitLegs ? input.exitLegs(entry, plan.stop, target, long, bars[fillAt].t) : {}),

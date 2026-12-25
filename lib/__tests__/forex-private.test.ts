@@ -7,7 +7,18 @@ import { describe, expect, it } from "vitest";
  * read only by the files named here. Adding one means checking that everything
  * it shows, stores or sends stays behind `ownerOf` (`lib/auth/owner.ts`).
  */
-const READERS: string[] = [];
+const READERS: string[] = [
+  "app/(app)/currencies/page.tsx", // 404 to anyone but the owner
+  "lib/backtest/forexReplay.ts", // no importer yet
+  "lib/scan/forexScan.ts", // imported by the page alone
+];
+
+/** What is built on that history, and who may import each. */
+const BUILT_ON: Record<string, string[]> = {
+  forexScan: ["app/(app)/currencies/page.tsx"],
+  forexReplay: [],
+  oandaAccount: ["app/(app)/currencies/page.tsx"],
+};
 
 const ROOT = join(__dirname, "..", "..");
 function sources(dir: string): string[] {
@@ -18,12 +29,29 @@ function sources(dir: string): string[] {
   });
 }
 
+const FILES = ["app", "components", "lib", "scripts"]
+  .flatMap((d) => sources(join(ROOT, d)))
+  .map((p) => ({ path: relative(ROOT, p), text: readFileSync(p, "utf8") }));
+const importersOf = (module: string) =>
+  FILES.filter((f) => new RegExp(`["'][^"']*/${module}(\\.ts)?["']`).test(f.text))
+    .map((f) => f.path)
+    .sort();
+
 describe("currency history stays private", () => {
   it("is imported only by the listed owner-only files", () => {
-    const found = ["app", "components", "lib", "scripts"]
-      .flatMap((d) => sources(join(ROOT, d)))
-      .filter((p) => /["'][^"']*\/oandaCandles(\.ts)?["']/.test(readFileSync(p, "utf8")))
-      .map((p) => relative(ROOT, p));
-    expect(found.sort()).toEqual([...READERS].sort());
+    expect(importersOf("oandaCandles")).toEqual([...READERS].sort());
+  });
+
+  it.each(Object.entries(BUILT_ON))("%s is imported only where listed", (module, allowed) => {
+    expect(importersOf(module)).toEqual([...allowed].sort());
+  });
+
+  it("the page answers 404 to anyone but the owner before it reads a price", () => {
+    const page = FILES.find((f) => f.path === "app/(app)/currencies/page.tsx")!.text;
+    const body = page.slice(page.indexOf("export default"));
+    expect(body.indexOf("if (!ownerOf(user)) notFound();")).toBeGreaterThan(-1);
+    expect(body.indexOf("ownerOf(user)")).toBeLessThan(body.indexOf("readOandaAccount("));
+    expect(body.indexOf("ownerOf(user)")).toBeLessThan(body.indexOf("<Pair"));
+    expect(page).not.toContain("metadata");
   });
 });

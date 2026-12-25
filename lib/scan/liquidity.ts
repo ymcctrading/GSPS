@@ -75,6 +75,11 @@ export function meetsLiquidityFloor(
   read: LiquidityRead | null,
   assetClass: AssetClass,
 ): LiquidityVerdict {
+  // The scanned pairs are the most traded there are, and the feed counts price
+  // updates, not money, so there is no turnover to hold against a floor. The
+  // spread itself is charged in the size and in the replay's fills.
+  if (assetClass === "forex") return { ok: true, reason: null };
+
   if (read === null) {
     return { ok: false, reason: "Not enough recent price and volume history to judge whether this is tradeable." };
   }

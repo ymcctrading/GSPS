@@ -89,6 +89,7 @@ export function resolveFeedPolicy(args: {
 }): FeedPolicy {
   if (!args.isLive) return { entitlement: "unavailable", contractualDelayMs: 0, basis: "synthetic data, no market feed" };
   if (args.assetClass === "crypto") return { entitlement: "realtime", contractualDelayMs: 0, basis: "crypto feed, real-time" };
+  if (args.assetClass === "forex") return { entitlement: "realtime", contractualDelayMs: 0, basis: "currency feed, real-time" };
   const source = (args.source ?? "").toLowerCase();
   if (source !== "" && source !== "alpaca") {
     return { entitlement: "unknown", contractualDelayMs: CONTRACTUAL_EQUITY_DELAY_MS, basis: `unrecognised source "${source}", read as delayed` };
@@ -188,7 +189,7 @@ export function barCloseAt(barOpen: string, timeframe: Timeframe, assetClass: As
   const interval = TF_INTERVAL_MS[timeframe];
   if (!Number.isFinite(open) || !(interval > 0)) return null;
   const raw = open + interval;
-  if (assetClass === "crypto") return new Date(raw);
+  if (assetClass === "crypto" || assetClass === "forex") return new Date(raw);
   if (timeframe === "1Day") return sessionCloseAt(etDateKey(new Date(open)));
   if (interval < TF_INTERVAL_MS["1Day"]) {
     const key = etDateKey(new Date(open));
@@ -380,7 +381,7 @@ const LIVE_DELAY_LIFTED_AT = Date.parse("2026-12-23T18:43:29Z");
  * this must change with it. An unknown time reads as delayed.
  */
 export function liveFeedDelayMsAt(assetClass: AssetClass, at: Date | null): number {
-  if (assetClass === "crypto") return 0;
+  if (assetClass === "crypto" || assetClass === "forex") return 0;
   return at != null && at.getTime() >= LIVE_DELAY_LIFTED_AT ? 0 : CONTRACTUAL_EQUITY_DELAY_MS;
 }
 
@@ -409,8 +410,8 @@ export function delayedFillIndex(
   // A decision read on a regular-session bar that lands after the close fills
   // at the next regular session's open: a market order does not fill on a
   // pre- or post-market bar, with or without a delay (review of
-  // DATA-DELAY-001). Daily bars and crypto have no such hours.
-  if (f >= 0 && args.assetClass !== "crypto" && tf !== "1Day" && inRegularSession(bars[signalIndex].t)) {
+  // DATA-DELAY-001). Daily bars, crypto and currencies have no such hours.
+  if (f >= 0 && args.assetClass !== "crypto" && args.assetClass !== "forex" && tf !== "1Day" && inRegularSession(bars[signalIndex].t)) {
     while (f < bars.length && !inRegularSession(bars[f].t)) f++;
     if (f >= bars.length) f = -1;
   }
