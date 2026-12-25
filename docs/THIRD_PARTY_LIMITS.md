@@ -16,7 +16,7 @@ confirm you're still under its limit.
 | **Resend** (email) | Free | 100 a day, 3,000 a month | Sends refused until the window resets. | `email_daily_budget` keeps the daily ceilings under 100; the month holds at 99% (`lib/notifications/email-budget.ts`). |
 | **Supabase** | Free project tier | Row/storage/bandwidth caps per Supabase's Hobby project limits; project pauses after a period of inactivity. | Paused project = the whole app loses its database until manually resumed. | Check the Supabase dashboard for current usage before assuming headroom. |
 | **Binance** (crypto data) | Public API | Effectively unlimited for basic market data (public endpoint, no key). | N/A | No auth required; still subject to Binance's general IP rate limiting under heavy load. |
-| **Oanda** (forex data) | Practice/demo account | ~1200 requests/min | 429s from Oanda; endpoint returns an error to the caller. | `OANDA_API_KEY` required. Practice account, not live. |
+| **Oanda** (forex data) | Practice/demo account | 120 requests/second per IP (OANDA development guide, read as a search excerpt 2026-12-25); the history client holds itself to 600/min, 5,000 candles a request | 429s from Oanda; endpoint returns an error to the caller. | `OANDA_API_KEY` required. Practice account, not live. |
 | **Twelve Data** (futures/stocks) | Free tier | 800 requests/day | Requests start failing until the daily window resets. | `TWELVE_DATA_API_KEY` required. This is a *daily* cap, not per-minute — easy to blow through with polling. |
 | **Polygon.io** (stocks/crypto/options) | Free tier | 5 requests/min, 1000/month | 429s; monthly cap can be hit well before month-end. | `POLYGON_API_KEY` required. Used as a fallback for futures data. |
 | **Alpaca** (market data + trading) | Paper by default; live optional | ~200 requests/min (data API); order rate limits are separate and stricter | Requests throttled/rejected. | Live trading keys (`ALPACA_LIVE_API_KEY`/`SECRET`) hit real markets — see `SECURITY.md` for handling. |
@@ -99,8 +99,9 @@ Not metered, because no API reachable here exposes them on a free plan
 100 GB of fast data transfer a month (dominated by page views, which the app
 can't count without a write per view; Hobby keeps an hour of logs and has no
 billing API).
-Twelve Data, Polygon and Oanda have keys set but no caller in the app
-(`/api/futures` and `/api/forex` are linked from nowhere), so they use nothing.
+Twelve Data and Polygon have keys set but no caller in the app
+(`/api/futures` is linked from nowhere), so they use nothing. Oanda is read
+only when the owner opens their currency page: about 40 requests a view.
 Finnhub's 60 a minute is spent only by the Company tab, a few calls a view.
 pg_cron has no job cap (34 active jobs, about 1,300 runs a day; its run
 history counts toward the database size).
