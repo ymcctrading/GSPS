@@ -28,7 +28,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getUserTier, type PlatformTier } from "@/lib/tiers";
 import type { ExitProfileId } from "@/lib/trade/exit-profiles";
 import type { StrategyModeId } from "@/lib/strategies/types";
-import { MAX_CORRELATED_RISK_GROUPS } from "@/lib/risk/config";
 
 export type Limit = number | "unlimited";
 
@@ -162,12 +161,11 @@ export type EntitlementPolicy = {
   exitProfiles: { default: ExitProfileId; allowed: readonly ExitProfileId[] };
   /**
    * Distinct correlated risk groups an account may hold open at once
-   * (`lib/risk/position-limits.ts`), or `"unlimited"` for no cap. The spec
-   * pack's one-group rule is stated for a Novice account at low equity ("at
-   * $450", `lib/risk/config.ts#MAX_CORRELATED_RISK_GROUPS`). Until
-   * 2026-10-16 it was applied to every tier, and because group membership is
-   * approximated by the symbol itself, that limited every account, Wall
-   * Street included, to one open symbol at a time. Novice keeps the cap.
+   * (`lib/risk/position-limits.ts`), or `"unlimited"` for no cap. No tier
+   * has a cap since 2026-12-25: it held a Novice member to one open symbol,
+   * and the owner chose "Warn, don't block". A Novice or Pro member past the
+   * tier's guide is warned, and its auto-trader is still held to one or two
+   * (`lib/risk/autoPositionLimit.ts`).
    */
   maxCorrelatedRiskGroups: Limit;
   /**
@@ -224,7 +222,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     customScriptAuthoringEnabled: false,
     optionsPlanMode: "strict",
     exitProfiles: { default: "cautious", allowed: ["cautious", "goldilocks", "stepped"] },
-    maxCorrelatedRiskGroups: MAX_CORRELATED_RISK_GROUPS,
+    maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: true,
     maxActiveWatchMonitors: 15,
     maxAutomationWorkflows: 0,

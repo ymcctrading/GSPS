@@ -21,7 +21,7 @@
  *   Resting entries count as placement counts them.
  * - Novice's guard rails, where the tier has them (`percentRiskCeilings`,
  *   `checkPositionLimits`): one position, the deployed total and open risk as
- *   percents of equity, and one symbol at a time. Open risk there is read
+ *   percents of equity. Open risk there is read
  *   from each position's opening stop, as placement reads it.
  * - The series of losses (`readLossSeries`: three in a row warn a
  *   person and pause auto-traders, that day and the next), the day's paper

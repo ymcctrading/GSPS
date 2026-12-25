@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getEntitlementPolicy } from "@/lib/entitlements/policy";
 import { checkPositionLimits } from "@/lib/risk/position-limits";
 
 describe("checkPositionLimits", () => {
@@ -62,6 +63,24 @@ describe("checkPositionLimits", () => {
       maxCorrelatedRiskGroups: "unlimited",
     });
     expect(v.violations.some((m) => m.includes("correlated"))).toBe(false);
+  });
+
+  it("lets a Novice member open a second stock, and still holds the percent ceilings (owner, 2026-12-25)", () => {
+    const { maxCorrelatedRiskGroups, percentRiskCeilings } = getEntitlementPolicy("PRACTICE");
+    const novice = {
+      ...base,
+      equity: 2_500,
+      newPositionNotionalUsd: 600, // 24%
+      currentlyDeployedUsd: 600,
+      currentOpenRiskUsd: 25,
+      newPositionRiskUsd: 25,
+      openCorrelatedGroupsExcludingThis: 1,
+      maxCorrelatedRiskGroups,
+      percentRiskCeilings,
+    };
+    expect(checkPositionLimits(novice)).toEqual({ ok: true, violations: [] });
+    expect(checkPositionLimits({ ...novice, newPositionNotionalUsd: 700 }).ok).toBe(false);
+    expect(checkPositionLimits({ ...novice, newPositionRiskUsd: 26 }).ok).toBe(false);
   });
 
   it("allows adding to an already-open correlated group without opening a new one", () => {

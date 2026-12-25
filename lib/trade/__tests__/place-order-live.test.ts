@@ -370,8 +370,8 @@ describe("placeSimulatedOrder — live branch", () => {
     readLiveAlpacaConnection.mockResolvedValue(connection);
     getAccount.mockResolvedValue({ equity: "10000", cash: "10000" });
     evaluateLiveCircuitBreaker.mockResolvedValue({ decision: { newEntriesAllowed: true, state: "normal" } });
-    // Another symbol is already held, so the Novice one-correlated-group
-    // ceiling refuses a second; the working plan's 150 of planned risk plus
+    // Another symbol is already held, which no longer refuses a Novice member
+    // (a warning instead, owner 2026-12-25); the working plan's 150 of planned risk plus
     // this order's 51 passes the 2% (200) total-open-risk ceiling.
     getPositions.mockResolvedValue([{ symbol: "MSFT", market_value: "3000" }]);
 
@@ -390,7 +390,7 @@ describe("placeSimulatedOrder — live branch", () => {
     expect(result.status).toBe(409);
     const violations = (result.body as { violations: string[] }).violations;
     expect(violations.some((v) => v.includes("open risk"))).toBe(true);
-    expect(violations.some((v) => v.includes("correlated risk group"))).toBe(true);
+    expect(violations.some((v) => v.includes("correlated risk group"))).toBe(false);
     expect(placeOrder).not.toHaveBeenCalled();
   });
 

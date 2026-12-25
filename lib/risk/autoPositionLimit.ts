@@ -21,9 +21,9 @@
  * Intentional exceptions: Expert and Wall Street, which keep the five-stock
  * rule placement already applies (`gannCapital.ts`); the owner's private
  * option trader and the broker-held paper tests, which run under their own
- * rules and are no tier's auto-trader; live orders, since no strategy may
- * trade live (`strategyRegistry.ts`); and the replay, which holds no account.
- * A person's own order, Guided Mode's included, is warned
+ * rules and are no tier's auto-trader; an auto-trader's live orders, since no
+ * strategy may trade live (`strategyRegistry.ts`); and the replay, which holds no account.
+ * A person's own order, paper or live, Guided Mode's included, is warned
  * (`ownEntryPositionWarning`); a person's short already is
  * (`lib/trade/short-study.ts`).
  *
@@ -34,10 +34,13 @@
  * the risk already on is what refuses the next trade.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getOpenOrdersNested, getPositions } from "@/lib/brokers/alpaca";
+import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import { listWorkingPaperEntries, type SimPosition } from "@/lib/brokers/simulator";
 import type { Limit } from "@/lib/entitlements/policy";
 import { TIER_ORDER, type PlatformTier } from "@/lib/tiers";
 import { isProtectiveOrder } from "@/lib/trade/kill-switch";
+import { workingLiveEntries } from "@/lib/trade/live-working-entries";
 
 /** Positions held at once. A tier with a number also takes no shorts and no adds. */
 export const AUTO_MAX_POSITIONS: Record<PlatformTier, Limit> = {
@@ -92,6 +95,21 @@ async function readBook(supabase: SupabaseClient, userId: string, resting: boole
   return { open, symbols };
 }
 
+/** The live book, from the broker, as placement reads it; null with no live account. */
+async function readLiveBook(supabase: SupabaseClient, userId: string): Promise<Book | null> {
+  const connection = await readLiveAlpacaConnection(supabase, userId);
+  if (!connection) return null;
+  const [positions, orders] = await Promise.all([getPositions(connection.creds), getOpenOrdersNested(connection.creds)]);
+  const open = positions.map((p) => ({
+    symbol: p.symbol.toUpperCase().replace("/", ""),
+    side: p.side === "short" || Number(p.qty) < 0 ? ("short" as const) : ("long" as const),
+    qty: Math.abs(Number(p.qty)),
+  }));
+  // Only the symbols are read here, so an order with no price needs no quote.
+  const working = (await workingLiveEntries(orders, positions, async () => 1)) ?? [];
+  return { open, symbols: new Set([...open.map((p) => p.symbol), ...working.map((w) => w.symbol)]) };
+}
+
 const UNREADABLE = "The account's open positions could not be read, so no new entry is placed.";
 
 /**
@@ -119,23 +137,23 @@ export async function autoPositionRefusal(
 }
 
 /**
- * The warning for a Novice or Pro member's own paper order that goes past the
- * same limits. Read before the order is placed. Null for a close, a live
- * order, or anything unreadable: a warning never stands in an order's way.
+ * The warning for a Novice or Pro member's own order, paper or live, that goes
+ * past the same limits. Read before the order is placed. Null for a close or
+ * anything unreadable: a warning never stands in an order's way.
  */
 export async function ownEntryPositionWarning(
   supabase: SupabaseClient,
   userId: string,
   order: { symbol: string; side: "buy" | "sell"; qty: number; mode: "paper" | "live" },
 ): Promise<string | null> {
-  if (order.mode !== "paper") return null;
   try {
     const tier = await readTier(supabase, userId);
     const max = tier ? AUTO_MAX_POSITIONS[tier] : "unlimited";
     if (!tier || max === "unlimited") return null;
-    const book = await readBook(supabase, userId, true);
+    const book = order.mode === "live" ? await readLiveBook(supabase, userId) : await readBook(supabase, userId, true);
     if (!book) return null;
-    const symbol = order.symbol.toUpperCase();
+    // The broker lists a crypto position as BTCUSD; the paper book keeps the slash.
+    const symbol = order.mode === "live" ? order.symbol.toUpperCase().replace("/", "") : order.symbol.toUpperCase();
     const held = book.open.find((p) => p.symbol === symbol);
     if (isProtectiveOrder(held?.side ?? null, order.side, order.qty, held?.qty ?? 0)) return null;
     if (book.symbols.has(symbol)) {

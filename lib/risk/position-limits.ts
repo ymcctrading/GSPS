@@ -36,8 +36,8 @@ export interface PositionLimitInputs {
   candidateJoinsExistingGroup: boolean;
   /**
    * The account tier's cap on open correlated groups
-   * (`EntitlementPolicy.maxCorrelatedRiskGroups`): 1 for Novice, unlimited
-   * otherwise.
+   * (`EntitlementPolicy.maxCorrelatedRiskGroups`): unlimited on
+   * every tier since 2026-12-25 (a warning instead, `autoPositionLimit.ts`).
    */
   maxCorrelatedRiskGroups: Limit;
   /**

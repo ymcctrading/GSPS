@@ -6,6 +6,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 vi.mock("@/lib/risk/autoEntryHold", () => ({ autoEntryHold: async () => null, isPracticeAccount: async () => db.demo }));
+const live = vi.hoisted(() => ({ connected: true, positions: [] as unknown[], orders: [] as unknown[], down: false }));
+vi.mock("@/lib/brokers/live-creds", () => ({ readLiveAlpacaConnection: async () => (live.connected ? { creds: {} } : null) }));
+vi.mock("@/lib/brokers/alpaca", async (orig) => ({
+  ...(await orig<typeof import("@/lib/brokers/alpaca")>()),
+  getPositions: async () => {
+    if (live.down) throw new Error("down");
+    return live.positions;
+  },
+  getOpenOrdersNested: async () => live.orders,
+}));
 vi.mock("@/lib/auth/owner-id", () => ({ isOwnerUserId: async () => false }));
 vi.mock("@/lib/risk/dynamic-risk", async (orig) => ({ ...(await orig<typeof import("@/lib/risk/dynamic-risk")>()), readWinningRun: async () => null }));
 vi.mock("@/lib/risk/profitPeak", () => ({ readProfitCeiling: async () => null }));
@@ -47,6 +57,7 @@ const refusal = (entry: Parameters<typeof autoPositionRefusal>[2]) => autoPositi
 
 beforeEach(() => {
   Object.assign(db, { tier: "PRACTICE", open: [], resting: [], down: "", demo: false, reads: [] });
+  Object.assign(live, { connected: true, positions: [], orders: [], down: false });
 });
 
 describe("autoPositionRefusal", () => {
@@ -140,15 +151,41 @@ describe("a person's own order", () => {
     );
   });
 
+  it("warns Novice on the second position", async () => {
+    db.open = [long("F")];
+    expect(await warn()).toBe(
+      "Warning: with this order you have 2 positions open or waiting to fill. The guide for a Novice account is up to 1 at a time. Your own orders still go through.",
+    );
+  });
+
   it("warns on an add", async () => {
     db.open = [long("T")];
     expect(await warn()).toContain("this adds to T");
+    db.open = [long("BTC/USD")];
+    expect(await warn({ symbol: "BTC/USD" })).toContain("this adds to BTC/USD");
+    live.positions = [{ symbol: "BTCUSD", qty: "1", side: "long" }];
+    expect(await warn({ symbol: "BTC/USD", mode: "live" })).toContain("this adds to BTCUSD");
   });
 
-  it("says nothing on a close, a live order, a higher tier, or a book that can't be read", async () => {
+  it("reads a live order against the live account, not the paper one", async () => {
+    db.open = [long("F")];
+    expect(await warn({ mode: "live" })).toBeNull();
+    live.positions = [{ symbol: "MSFT", qty: "3", side: "long" }];
+    expect(await warn({ mode: "live" })).toContain("2 positions open or waiting to fill");
+    expect(await warn({ mode: "live", symbol: "MSFT" })).toContain("this adds to MSFT");
+    expect(await warn({ mode: "live", symbol: "MSFT", side: "sell" })).toBeNull();
+    live.positions = [];
+    live.orders = [{ symbol: "GM", side: "buy", qty: "1" }];
+    expect(await warn({ mode: "live" })).toContain("2 positions open");
+    live.down = true;
+    expect(await warn({ mode: "live" })).toBeNull();
+    Object.assign(live, { down: false, connected: false });
+    expect(await warn({ mode: "live" })).toBeNull();
+  });
+
+  it("says nothing on a close, a higher tier, or a book that can't be read", async () => {
     db.open = [long("T")];
     expect(await warn({ side: "sell" })).toBeNull();
-    expect(await warn({ mode: "live" })).toBeNull();
     db.down = "positions";
     expect(await warn()).toBeNull();
     db.down = "";
