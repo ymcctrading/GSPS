@@ -319,6 +319,18 @@ describe("runStandingOrderSweep: guards from review", () => {
     expect(place).not.toHaveBeenCalled();
   });
 
+  it("keeps waiting when another order on the account holds the lock", async () => {
+    const db = fakeDb({ standing_orders: [seedRow()] });
+    const notify = vi.fn(async () => undefined);
+    await runStandingOrderSweep(db as unknown as SupabaseClient, {
+      place: async () => ({ status: 409, body: { code: "order_in_progress", error: "Another order is being placed." } }),
+      notify,
+      now: at,
+    });
+    expect(db.tables.standing_orders[0].status).toBe("waiting");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("an awaiting refusal with no stage (the re-entry hold) ends as refused", async () => {
     const db = fakeDb({ standing_orders: [seedRow()] });
     await runStandingOrderSweep(db as unknown as SupabaseClient, {

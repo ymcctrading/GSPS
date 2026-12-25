@@ -71,7 +71,7 @@ export interface StandingOrderRow {
 }
 
 /** Placement codes that mean "try again on the next bar", not a refusal of the order. */
-const TRANSIENT_CODES = new Set(["confirmation_unavailable", "synthetic_market_data", "book_unreadable"]);
+const TRANSIENT_CODES = new Set(["confirmation_unavailable", "synthetic_market_data", "book_unreadable", "order_in_progress"]);
 
 /** A claimed row older than this is treated as lost mid-placement (an engineering choice: one sweep apart). */
 export const PLACING_STALE_MS = 15 * 60_000;

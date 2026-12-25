@@ -83,6 +83,8 @@ describe("POST /api/orders: a second order on the same stock and side", () => {
     });
     const res = await POST(req());
     expect(res.status).toBe(409);
-    expect((await res.json()).error).toContain("wasn't saved");
+    const body = await res.json();
+    expect(body.error).toContain("wasn't saved");
+    expect(body.code).toBe("standing_order_exists");
   });
 });
