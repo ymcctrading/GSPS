@@ -115,6 +115,15 @@ describe("weekend crypto scan", () => {
     expect(rows.map((r) => r.symbol)).toEqual(["AAPL"]);
   });
 
+  it("keeps an unread pair's earlier plan, with the time it was really read", async () => {
+    const { rows } = await run(
+      [row("ETH/USD", "bullish", 1, "Execute"), row("SOL/USD", "bullish", 2, "Watch"), row("AAPL", "bullish", 3, "Watch")],
+      [{ symbol: "ETH/USD", error: "feed" } as ScanResult, pair("BTC/USD", "Execute"), pair("SOL/USD", "Reject", "none")],
+    );
+    expect(rows.map((r) => r.symbol)).toEqual(["ETH/USD", "BTC/USD", "AAPL"]);
+    expect(rows[0].detail.scannedAt).toBe("2026-12-19T00:00:30Z");
+  });
+
   it("refuses when no pair was read, when the lists predate the last session, and when they can't be read", async () => {
     const dead = [{ symbol: "BTC/USD", error: "feed" } as ScanResult];
     expect((await run([row("AAPL", "bullish", 1, "Execute")], dead)).refusal).toContain("no crypto pair");
