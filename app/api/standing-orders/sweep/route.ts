@@ -7,7 +7,7 @@
  * bell and by push (`deliverKeyNotice`, "Your trade": the member's own order,
  * a statement of what happened, never "act now" wording, so the intraday
  * alert freshness check does not apply). Scheduled by pg_cron after each
- * closed 15-minute bar (migration 0173). Bearer-secret auth like every other
+ * closed 15-minute bar (migration 0175). Bearer-secret auth like every other
  * scheduled route.
  */
 
