@@ -36,6 +36,8 @@ export function StaleScanNotice({
   // precedence when both apply — being days old is the larger problem.
   if (!freshness.stale) {
     if (pricedBeforeSession) {
+      const weekday = new Date(`${scanDate}T12:00:00Z`).getUTCDay();
+      const weekend = weekday === 0 || weekday === 6;
       return (
         <div
           role="status"
@@ -43,9 +45,9 @@ export function StaleScanNotice({
         >
           <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
           <p className="min-w-0">
-            Priced before the {scanDate} session opened, so the 15-minute bars behind these
-            levels are the previous session&apos;s. Re-run the scan once the market has been
-            open a while for levels drawn on today&apos;s tape.
+            {weekend
+              ? "The stock market is closed for the weekend, so stock levels come from the last session. Crypto trades all weekend and its levels are refreshed."
+              : `Priced before the ${scanDate} session opened, so the 15-minute bars behind these levels are the previous session's. Re-run the scan once the market has been open a while for levels drawn on today's tape.`}
           </p>
         </div>
       );
