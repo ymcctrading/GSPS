@@ -62,7 +62,8 @@ describe("Saturn's travel in price (A-ASTRO-04)", () => {
     };
     const o = testSaturnTravel([off, { ...off, start: Date.parse("2008-01-01T00:00:00Z") }]);
     expect(Math.abs(o.observed - o.nullMean)).toBeLessThan(0.05);
-  });
+    // About 3 s of arithmetic alone; a busy CI runner passed the default 5 s.
+  }, 60_000);
 
   it("does not credit a line merely for starting at the low (the 2026-11-08 correction)", () => {
     // Turns retesting the low a day or two later: Saturn has barely moved (about 1/30 degree a day, so about 1 point a day

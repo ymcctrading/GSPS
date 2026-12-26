@@ -42,16 +42,23 @@ function tierOfRow(r: DailyScanRow): number {
 
 /**
  * The weekend's lists: every carried stock and fund row, untouched but for its
- * date and rank, and the fresh crypto rows in place of the old ones. Execute
+ * date and rank, and the fresh crypto rows in place of the old ones. A pair in
+ * `unread` (its scan errored) keeps its earlier plan the same way: not being
+ * read is no verdict on it. Execute
  * ranks first, then Resting, then Watch, as `compareForList` does; within a
  * tier the carried rows keep their order and the pairs follow, because the
  * strength the scan orders a tier by is not stored on a row.
  */
-export function mergeWeekendRows(scanDate: string, stored: readonly StoredRow[], crypto: readonly DailyScanRow[]): DailyScanRow[] {
+export function mergeWeekendRows(
+  scanDate: string,
+  stored: readonly StoredRow[],
+  crypto: readonly DailyScanRow[],
+  unread: ReadonlySet<string> = new Set(),
+): DailyScanRow[] {
   const out: DailyScanRow[] = [];
   for (const direction of ["bullish", "bearish"] as const) {
     const carried = stored
-      .filter((r) => r.direction === direction && !isCryptoSymbol(r.symbol))
+      .filter((r) => r.direction === direction && (!isCryptoSymbol(r.symbol) || unread.has(r.symbol)))
       .sort((a, b) => a.rank - b.rank)
       .map((r): DailyScanRow => {
         const row = { ...r };
@@ -109,6 +116,7 @@ export async function runWeekendCryptoScan(
   const { data: stored, error } = await service.from("daily_scans").select("*").eq("scan_date", from);
   if (error) return refuse(`stored lists not read: ${describeDbError(error)}`);
 
-  const rows = mergeWeekendRows(scanDate, (stored ?? []) as StoredRow[], buildScanRows(scanDate, "bullish", bullish, modelVersion));
+  const unread = new Set(scans.filter((r) => r.error).map((r) => r.symbol));
+  const rows = mergeWeekendRows(scanDate, (stored ?? []) as StoredRow[], buildScanRows(scanDate, "bullish", bullish, modelVersion), unread);
   return { scanDate, scans, bullish, rows, refusal: null };
 }
