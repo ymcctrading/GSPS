@@ -170,14 +170,18 @@ class Engine:
             return "cap_loose"
         return "cap_direction" if total >= self.cfg.dir_cap else None
 
+    def _related(self, a, b):
+        """Closely or loosely correlated markets, as grouped for the unit limits."""
+        x, y = self.u.m[a].spec, self.u.m[b].spec
+        return x.close_group == y.close_group or x.loose_group == y.loose_group
+
     def _size(self, r, i):
         base = self.notional * (0.5 if self.cfg.mix else 1.0)
         return unit_contracts(base, r.week_n[i], r.spec.point, self.cfg.risk), \
             unit_contracts(base / 10.0, r.week_n[i], r.spec.point, self.cfg.risk)
 
-    def _permit(self, book, sym, side, d, kind):
+    def _permit(self, book, sym, side, d, kind, r):
         """Contracts allowed for one unit, or 0 with the refusal logged."""
-        r = self.held.get((book, sym)) or self.u.m[sym].active[self.u.m[sym].day[d]]
         why = self._cap(book, sym, side)
         size, small = self._size(r, r.idx[d])
         if why is None and size <= 0:
@@ -241,7 +245,8 @@ class Engine:
         return bool(p.units) and len(p.units) + len(p.pending) < self.cfg.max_units and r.hi[s][i] >= p.add_trigger()
 
     def _live_keys(self, d):
-        """(book, symbol) pairs whose day needs its intraday bars walked."""
+        """{(book, symbol): [(contract, day number, sides a new trade may take on it)]} for pairs whose day needs its
+        intraday bars walked. The held contract comes first; new trades use the month picked for each side."""
         out = {}
         for sym, rm in self.u.m.items():
             t = rm.day.get(d)
@@ -249,31 +254,38 @@ class Engine:
                 continue
             for b in self.cfg.books:
                 key = (b, sym)
-                r = self.held.get(key)
-                if r is not None:
-                    i = r.idx.get(d)
-                    if i is not None and self._touched(key, r, i):
-                        out[key] = (r, i)
+                held = self.held.get(key)
+                if held is not None and (d not in held.idx or not self._touched(key, held, held.idx[d])):
                     continue
-                r = rm.active[t]
-                if r is None:
-                    continue
-                i = r.idx[d]
-                if self.cfg.schedule is not None:
-                    if (b, sym, d) in self.cfg.schedule:
-                        out[key] = (r, i)
-                elif r.hi[0][i] >= r.e20[0][i] or r.hi[1][i] >= r.e20[1][i]:
-                    out[key] = (r, i)
+                rows = [] if held is None else [(held, held.idx[d], [])]
+                wake = held is not None
+                for s in (0, 1):
+                    r = rm.pick[s][t]
+                    if r is None:
+                        continue
+                    i = r.idx[d]
+                    if self.cfg.schedule is not None:
+                        if self.cfg.schedule.get((b, sym, d)) != s:
+                            continue
+                        wake = True
+                    wake = wake or r.hi[s][i] >= r.e20[s][i]
+                    same = next((x for x in rows if x[0] is r), None)
+                    if same is None:
+                        rows.append((r, i, [s]))
+                    else:
+                        same[2].append(s)
+                if wake and rows:
+                    out[key] = rows
         return out
 
-    def _wanted(self, key, r, i, k, d, blocked):
+    def _wanted(self, key, r, i, k, d, blocked, sides):
         """Entry this bar: (side, level) or None."""
         book, sym = key
         if self.cfg.schedule is not None:
             s = self.cfg.schedule.get((book, sym, d))
-            return (s, r.op[s][i]) if s is not None and k == 0 else None
+            return (s, r.op[s][i]) if s in sides and k == 0 else None
         hits = []
-        for s in (0, 1):
+        for s in sides:
             if s in blocked:
                 continue
             _, o, h, _ = r.bars(i, s)[k]
@@ -290,7 +302,7 @@ class Engine:
 
     def _enter(self, key, r, i, bar, side, level, d):
         book, sym = key
-        size = self._permit(book, sym, side, d, "entry")
+        size = self._permit(book, sym, side, d, "entry", r)
         if not size:
             return False
         self._id += 1
@@ -305,7 +317,7 @@ class Engine:
             return
 
         def order(level, reentry):
-            size = self._permit(book, sym, p.side, d, "reentry" if reentry else "add")
+            size = self._permit(book, sym, p.side, d, "reentry" if reentry else "add", self.held[key])
             if not size:
                 p.add_blocked = d
                 return False
@@ -320,16 +332,17 @@ class Engine:
         if not live:
             return
         at: dict = {}
-        for key, (r, i) in live.items():
-            for k, b in enumerate(r.bars(i, 0)):
-                at.setdefault(b[0], []).append((key, r, i, k))
+        for key, rows in live.items():
+            for r, i, sides in rows:
+                for k, b in enumerate(r.bars(i, 0)):
+                    at.setdefault(b[0], []).append((key, r, i, k, sides))
         blocked = {key: set() for key in live}
         for t in sorted(at):
             here = at[t]
             just_closed = set()
-            for key, r, i, k in here:                                                  # 1. exits
+            for key, r, i, k, _ in here:                                               # 1. exits
                 p = self.pos.get(key)
-                if p is None:
+                if p is None or self.held[key] is not r:
                     continue
                 _, o, _, l = r.bars(i, p.side)[k]
                 for u, fill, why in bar_exits(p, o, l, r.exit_level(p.book, p.side, i), self._tick(r)):
@@ -337,26 +350,40 @@ class Engine:
                 self._drop_if_done(key)
                 if key not in self.pos:
                     just_closed.add((key, p.side))                                     # no same-side entry in this bar
-            for key, r, i, k in here:                                                  # 2. re-entries, adds
-                if key in self.pos:
+            for key, r, i, k, _ in here:                                               # 2. re-entries, adds
+                if key in self.pos and self.held[key] is r:
                     self._adds(key, r.bars(i, self.pos[key].side)[k], d)
             want = []
-            for key, r, i, k in here:                                                  # 3. new entries
+            for key, r, i, k, sides in here:                                           # 3. new entries
                 if key in self.pos:
                     continue
-                w = self._wanted(key, r, i, k, d, blocked[key])
+                w = self._wanted(key, r, i, k, d, blocked[key], sides)
                 if w is not None and (key, w[0]) not in just_closed:
                     st = r.strength[i - 1] * SIDES[w[0]]
-                    want.append((self.cfg.books.index(key[0]), w[0], -st, key[1], key, r, i, k, w[1]))
-            for _, s, _, _, key, r, i, k, lv in sorted(want, key=lambda x: x[:4]):
+                    row = (self.cfg.books.index(key[0]), w[0], -st, key[1], key, r, i, k, w[1])
+                    far = abs(w[1] - r.bars(i, w[0])[k][1]) / r.week_n[i]
+                    old = next((n for n, (x, _) in enumerate(want) if x[4] == key), None)
+                    if old is None:
+                        want.append((row, far))
+                    elif far < want[old][1]:       # a buy on one month and a sale on another: the one nearer the open
+                        want[old] = (row, far)
+            taken = []                           # signals that come together: one market per related group and side
+            for _, s, _, _, key, r, i, k, lv in sorted((x for x, _ in want), key=lambda x: x[:4]):
+                if self.cfg.schedule is None and any(b == key[0] and q == s and self._related(x, key[1])
+                                                     for b, x, q in taken):
+                    self.skips.append({"date": d, "symbol": key[1], "book": key[0], "reason": "weaker_in_group",
+                                       "kind": "entry"})
+                    blocked[key].add(s)
+                    continue
                 bar = r.bars(i, s)[k]
                 if self._enter(key, r, i, bar, s, lv, d):
+                    taken.append((key[0], key[1], s))
                     self._adds(key, bar, d)
                 else:
                     blocked[key].add(s)                                                # one try a day
-            for key, r, i, k in here:                                                  # 4. worse case inside the bar
+            for key, r, i, k, _ in here:                                               # 4. worse case inside the bar
                 p = self.pos.get(key)
-                if p is None:
+                if p is None or self.held[key] is not r:
                     continue
                 for u, fill, why in bar_worst_case(p, r.bars(i, p.side)[k][3], self._tick(r)):
                     self._close_unit(*key, p, u, fill, why, d)

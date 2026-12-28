@@ -207,17 +207,28 @@ def many(groups, last=(28.0, 30.2, 27.95, 30.2)):
     return [Market(spec(s, close=c, loose=l), [contract(s + "A", CRUDE + [last])]) for s, c, l in groups]
 
 
+def in_turn(groups):
+    """The same day for every market, but each breaks out one hour after the one before it."""
+    ms = many(groups)
+    for j, m in enumerate(ms):
+        c = m.contracts[0]
+        quiet = [(28.0, 28.05, 27.95)] * j
+        m.contracts[0] = contract(c.name, CRUDE + [(28.0, 30.2, 27.95, 30.2)],
+                                  bars={N0: quiet + [(28.0, 30.2, 27.95)] + [(30.2, 30.2, 30.1)] * 3})
+    return ms
+
+
 def units(e):
     return {k[1]: len(p.units) for k, p in e.pos.items()}
 
 
 def test_close_cap_six():
-    e = walk(engine(many([("A", "x", "x"), ("B", "x", "x")]), system="S2"), N0)
+    e = walk(engine(in_turn([("A", "x", "x"), ("B", "x", "x")]), system="S2"), N0)
     assert sum(units(e).values()) == 6 and {s["reason"] for s in e.skips} == {"cap_close"}
 
 
 def test_loose_cap_ten():
-    e = walk(engine(many([("A", "a", "m"), ("B", "b", "m"), ("C", "c", "m")]), system="S2"), N0)
+    e = walk(engine(in_turn([("A", "a", "m"), ("B", "b", "m"), ("C", "c", "m")]), system="S2"), N0)
     assert sum(units(e).values()) == 10 and {s["reason"] for s in e.skips} == {"cap_loose"}
 
 
@@ -229,13 +240,47 @@ def test_direction_cap_twelve_and_both_sides():
     assert by == [12, 12] and {s["reason"] for s in e.skips} == {"cap_direction"}
 
 
-def test_strongest_market_is_bought_first():
-    weak = [(27.0, 27.6, 26.4, 27.0)] * 7 + CRUDE[7:]
-    ms = many([("A", "x", "x"), ("B", "x", "x")])
-    strong_b = [(x[0] - 1, x[1] - 1, x[2] - 1, x[3] - 1) for x in CRUDE[:14]] + CRUDE[14:]
-    ms[1].contracts[0] = contract("BA", strong_b + [(28.0, 30.2, 27.95, 30.2)])
+def ranked(groups, last):
+    """Market B is one dollar cheaper three months ago, so it is the stronger one; both signal in the same hour."""
+    ms = many(groups, last)
+    early = [tuple(v - 1 for v in x) for x in CRUDE[:14]] + CRUDE[14:]
+    ms[1].contracts[0] = contract("BA", early + [last])
+    return ms
+
+
+@pytest.mark.parametrize("groups", [[("A", "x", "A"), ("B", "x", "B")], [("A", "A", "m"), ("B", "B", "m")]])
+def test_signals_together_take_only_the_strongest_of_a_group(groups):
+    e = walk(engine(ranked(groups, (28.0, 30.2, 27.95, 30.2)), system="S2"), N0)
+    assert units(e) == {"B": 4} and [(x["symbol"], x["reason"]) for x in e.skips] == [("A", "weaker_in_group")]
+
+
+def test_signals_together_sell_only_the_weakest_of_a_group():
+    e = walk(engine(ranked([("A", "x", "x"), ("B", "x", "x")], (27.4, 27.45, 25.0, 25.1)), system="S2"), N0)
+    assert units(e) == {"A": 4} and {p.side for p in e.pos.values()} == {1}
+
+
+def test_unrelated_markets_that_signal_together_are_both_taken():
+    e = walk(engine(ranked([("A", "A", "A"), ("B", "B", "B")], (28.0, 30.2, 27.95, 30.2)), system="S2"), N0)
+    assert units(e) == {"A": 4, "B": 4}
+
+
+def test_the_next_strongest_goes_when_the_strongest_cannot():
+    ms = ranked([("A", "x", "x"), ("B", "x", "x")], (28.0, 30.2, 27.95, 30.2))
+    ms[1] = Market(spec("B", point=1e9, close="x", loose="x"), ms[1].contracts)          # one contract is too big
     e = walk(engine(ms, system="S2"), N0)
-    assert weak and units(e) == {"B": 4, "A": 2}
+    assert units(e) == {"A": 4} and [x["reason"] for x in e.skips] == ["zero_contracts"]
+
+
+def test_a_market_left_out_can_signal_again_on_a_later_day():
+    ms = ranked([("A", "x", "x"), ("B", "x", "x")], (28.0, 28.4, 27.95, 28.3))
+    for m, nxt in zip(ms, ((28.3, 28.9, 28.2, 28.8), (28.3, 28.35, 28.2, 28.3))):
+        c = m.contracts[0]
+        rows = [tuple(x) for x in zip(c.open, c.high, c.low, c.close)]
+        m.contracts[0] = contract(c.name, rows + [nxt])
+    e = engine(ms, system="S2")
+    assert units(walk(e, N0)) == {"B": 1}
+    e = walk(engine(ms, system="S2"), N0 + 1)
+    assert set(units(e)) == {"A", "B"}
 
 
 def test_signals_in_an_earlier_hour_come_first():
@@ -323,6 +368,34 @@ def test_active_month_uses_volume_up_to_the_day_before():
     rm = ReadyMarket(m)
     assert rm.active[75].name == "A" and rm.active[76].name == "B"      # day 75's own volume is not used on day 75
     assert rm.active[63] is None and rm.active[64].name == "A"
+
+
+def months(vol_far, last=(28.0, 28.4, 27.95, 28.3)):
+    """The far month rose more over three months, so it is the stronger; the near month trades 1,000 a day."""
+    far = [tuple(v - 1 for v in x) for x in CRUDE[:14]] + CRUDE[14:]
+    return Market(spec(), [contract("NEAR", CRUDE + [last], volume=1000.0, last_trade=dt.date(2010, 9, 1)),
+                           contract("FAR", far + [last], volume=vol_far, last_trade=dt.date(2010, 12, 1))])
+
+
+def test_a_new_trade_uses_the_strongest_month_with_enough_volume():
+    held = lambda v, **k: walk(engine([months(v, **k)], system="S2"), N0).held[("S2", "CL")].name
+    assert held(500.0) == "FAR" and held(499.0) == "NEAR"
+    assert held(500.0, last=(27.4, 27.45, 26.9, 27.0)) == "NEAR"                    # a sale uses the weakest
+
+
+def test_month_strength_is_read_at_the_close_before():
+    rm = ReadyMarket(months(900.0))
+    for i, d in enumerate(rm.dates):
+        if rm.active[i] is None:
+            assert rm.pick[0][i] is rm.pick[1][i] is None
+            continue
+        st = {r.name: r.strength[i - 1] for r in rm.contracts}
+        assert rm.pick[0][i].name == max(st, key=st.get) or len(set(st.values())) == 1
+
+
+def test_only_one_month_is_ever_held():
+    e = walk(engine([months(900.0, last=(28.0, 30.2, 27.95, 30.2))], system="S2"), N0)
+    assert len(e.pos) == 1 and units(e) == {"CL": 4}
 
 
 # ---- whole-account checks on random made-up markets ----------------------------------------------------------

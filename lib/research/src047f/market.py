@@ -15,6 +15,7 @@ SIDES = (1, -1)
 MIN_BARS = 64          # 55-day channel, N seed, and the 63-bar strength lookback must all exist
 EPOCH = dt.date(1970, 1, 1).toordinal()
 VOLUME_DAYS = 5        # active month = highest volume over the last 5 sessions up to the day before
+LIQUID_SHARE = 0.5      # "sufficient volume": at least this share of the most active month's volume over those days
 
 
 @dataclass(frozen=True)
@@ -233,6 +234,7 @@ class ReadyMarket:
         for i in range(nd):
             self.recent[:, i] = cs[:, i] - cs[:, max(0, i - VOLUME_DAYS)]
         self.active = [self._best(i, d, None) for i, d in enumerate(self.dates)]
+        self.pick = [[self._pick(i, d, s) for i, d in enumerate(self.dates)] for s in (0, 1)]
 
     def _best(self, i, d, after, min_left=4):
         best, bv = None, 0.0
@@ -245,6 +247,23 @@ class ReadyMarket:
             if self.recent[j, i] > bv:
                 best, bv = r, self.recent[j, i]
         return best
+
+    def _pick(self, i, d, side):
+        """Month a new trade uses: the strongest for a buy, the weakest for a sale, by strength at the close before,
+        among months with at least LIQUID_SHARE of the most active month's recent volume. Ties: the more active."""
+        top = self.active[i]
+        if top is None:
+            return None
+        floor = LIQUID_SHARE * self.recent[self.contracts.index(top), i]
+        best = None
+        for j, r in enumerate(self.contracts):
+            k = r.idx.get(d)
+            if k is None or k < MIN_BARS or days_left(d, r.c.deadline) < 4 or self.recent[j, i] < floor:
+                continue
+            key = (SIDES[side] * r.strength[k - 1], self.recent[j, i])
+            if best is None or key > best[0]:
+                best = (key, r)
+        return best[1]
 
     def next_active(self, d, held: Ready):
         """Most active month expiring after the held one."""
