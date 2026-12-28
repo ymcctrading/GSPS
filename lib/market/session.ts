@@ -107,14 +107,27 @@ export function equitySession(date: Date = new Date()): MarketSession {
   return "closed";
 }
 
-/** Session for any asset class (crypto is always "regular"). */
+/** Currencies open and close the week at 17:00 New York time (minutes since midnight). */
+export const FX_TURN_MINUTES = 17 * 60;
+
+/** True between Sunday 17:00 and Friday 17:00 New York time (`lib/market/fxSession.ts`). */
+export function isFxOpen(at: Date = new Date()): boolean {
+  const { minutes, weekday } = etParts(at);
+  if (weekday === 6) return false;
+  if (weekday === 0) return minutes >= FX_TURN_MINUTES;
+  if (weekday === 5) return minutes < FX_TURN_MINUTES;
+  return true;
+}
+
+/** Session for any asset class (crypto is always "regular"; currencies are, all week). */
 export function marketSession(assetClass: AssetClass, date: Date = new Date()): MarketSession {
+  if (assetClass === "forex") return isFxOpen(date) ? "regular" : "closed";
   return assetClass === "crypto" ? "regular" : equitySession(date);
 }
 
 /** Classify a single bar's timestamp — used to shade extended-hours candles. */
 export function barSession(isoTimestamp: string, assetClass: AssetClass): MarketSession {
-  if (assetClass === "crypto") return "regular";
+  if (assetClass === "crypto" || assetClass === "forex") return "regular";
   return equitySession(new Date(isoTimestamp));
 }
 

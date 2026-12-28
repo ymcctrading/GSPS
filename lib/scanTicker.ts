@@ -13,8 +13,9 @@ import type {
   StratPattern,
   TradeLevels,
 } from "@/lib/types";
-import { isCryptoSymbol } from "@/lib/data/alpaca";
-import { describeDataError } from "@/lib/data/http";
+import { describeDataError, MarketDataError } from "@/lib/data/http";
+import { scanAssetClass } from "@/lib/instruments/spec";
+import { fxTradeDate } from "@/lib/market/fxSession";
 import {
   type AllTimeframeBars,
   fetchAllTimeframes,
@@ -169,11 +170,18 @@ export async function scanTicker(
    */
   prefetchedPrice?: number,
 ): Promise<ScanResult> {
-  const assetClass: AssetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
+  const assetClass: AssetClass = scanAssetClass(symbol);
+  // The day a moment belongs to: a currency day turns at 17:00 New York time.
+  const dayOf = (at: Date) => (assetClass === "forex" ? fxTradeDate(at) : etDateKey(at));
   const scannedAt = new Date().toISOString();
   let setupKind: SetupKind = preference?.kind ?? "reversion";
 
   try {
+    // Currency prices are the owner's alone, so no shared feed serves them:
+    // `lib/scan/forexScan.ts` passes its own bars and price, in pips.
+    if (assetClass === "forex" && (!prefetched || prefetchedPrice === undefined)) {
+      throw new MarketDataError(`${symbol} is not available`, { status: 404, provider: "none" });
+    }
     const provider = getMarketDataProvider();
     // The stored shares outstanding and inception date (parity roadmap D2,
     // D3) load alongside the bars. The whole table is read once per server
@@ -199,7 +207,7 @@ export async function scanTicker(
     // reads too (PLAN.md item 9 step 4): 52 weeks of completed sessions, 5
     // years of weeks and 10 calendar years of months, each bar in progress
     // built from completed sessions. See lib/scan/levelCharts.ts.
-    const sessionDay = etDateKey(new Date(scannedAt));
+    const sessionDay = dayOf(new Date(scannedAt));
     const charts = levelCharts({ daily, weekly, monthly: monthlyLong ?? monthly }, sessionDay);
     // Completed sessions only, all the history held, as the replay's
     // `buildMacroContext` reads them (`priorSessions`). The raw `daily` ends in
@@ -330,7 +338,7 @@ export async function scanTicker(
     // Read from completed sessions in the last 52 weeks, the window the replay
     // and every other surface read it from, with the monthly chart's previous
     // year's levels and record (`entryChart`, item 5 step 3).
-    const chart = entryChart(daily, monthly, etDateKey(new Date(scannedAt)));
+    const chart = entryChart(daily, monthly, sessionDay);
     const entryDaily = chart.bars;
     const macroTrends = [monthlyTrend, weeklyTrend, dailyTrend];
     const entryOf = gannEntryOf(entryDaily, chart.older, macroTrends);
@@ -437,7 +445,8 @@ export async function scanTicker(
     // Read once, shared by the large-cap check below and the `liquidity` field
     // on the returned result — same completed sessions either way (the
     // replay's `readLiquidity(priorSessions)`), no reason to read them twice.
-    const liquidity = readLiquidity(sessions) ?? undefined;
+    // Not read for a currency: its volume counts price updates, not money.
+    const liquidity = (assetClass === "forex" ? null : readLiquidity(sessions)) ?? undefined;
     const largeCap = isLargeCapStock(symbol, assetClass, liquidity);
 
     // ---- Supporting signals
@@ -541,7 +550,7 @@ export async function scanTicker(
       direction: entrySource?.direction ?? "none",
       stopLoss: levels?.stopLoss,
       price: currentPrice,
-      sessionBars: closedExecutionBars.filter((b) => etDateKey(new Date(b.t)) === sessionDay),
+      sessionBars: closedExecutionBars.filter((b) => dayOf(new Date(b.t)) === sessionDay),
     });
 
     // The rules the nine pillars read (lib/scoring/pillars.ts), read once and

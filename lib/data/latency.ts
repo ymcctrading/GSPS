@@ -79,7 +79,7 @@ export function feedDelayMs(
   realtime = realtimeEntitlement(),
 ): number {
   if (!isLive) return 0;
-  if (assetClass === "crypto") return 0;
+  if (assetClass === "crypto" || assetClass === "forex") return 0;
   if (realtime) return 0;
   return resolveFeedPolicy({ assetClass, isLive }).contractualDelayMs || FREE_EQUITY_FEED_DELAY_MS;
 }

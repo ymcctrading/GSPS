@@ -30,6 +30,7 @@ function assertAlpacaSupports(assetClass: AssetClass): void {
       "Alpaca has no commodities data — this asset class isn't connected yet (see lib/data/commodity.ts).",
     );
   }
+  if (assetClass === "forex") throw new Error("Alpaca has no currency pairs.");
 }
 
 /**

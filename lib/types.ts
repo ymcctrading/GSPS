@@ -21,8 +21,12 @@ import type { BriefTrace, SetupBrief } from "@/lib/setups/brief";
  * codebase (liquidity floors, market sessions, learning-event mapping, etc.)
  * silently treats it like `"us_equity"`, which is only safe while no such
  * symbol exists to flow through them.
+ *
+ * `"forex"` is a currency pair, scanned for the owner alone
+ * (`lib/scan/forexScan.ts`): no member-facing provider serves it. Its hours and
+ * its missing feed delay are handled where crypto's are.
  */
-export type AssetClass = "us_equity" | "crypto" | "commodity";
+export type AssetClass = "us_equity" | "crypto" | "commodity" | "forex";
 
 export interface Bar {
   t: string; // ISO timestamp

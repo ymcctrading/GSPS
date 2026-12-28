@@ -27,9 +27,12 @@
  * rule.
  *
  * Built ahead of the markets (owner, 2026-10-21: "if we can do so now, so be
- * it"): no surface reads this module yet. Futures and forex have quotes only,
- * no bars or broker, so nothing prices them; stocks and crypto still name
- * their market by `AssetClass`. Wire it in where those markets arrive.
+ * it"): no member surface reads this module yet. Futures have quotes only, so
+ * nothing prices them. Forex has bars (`lib/data/oandaCandles.ts`), a day
+ * (`lib/market/fxSession.ts`) and sizing (`forexSizing.ts`) since 2026-12-25,
+ * all private to the owner, whose own scan reads them in pips
+ * (`lib/scan/forexScan.ts`). Stocks and crypto still name their market by
+ * `AssetClass`.
  *
  * Three-question basis: 1. Gann, as cited (Tier A). 2. No periodicity claim;
  * Dewey's checklist does not apply. 3. Correspondence: "as above, so below",
@@ -40,6 +43,7 @@
 
 import { isCryptoSymbol } from "@/lib/market/cryptoSymbol";
 import { threePointsPct } from "@/lib/gann/pointScale";
+import type { AssetClass } from "@/lib/types";
 
 export type InstrumentKind = "us_equity" | "crypto" | "future" | "forex" | "option";
 
@@ -154,6 +158,12 @@ export function instrumentKindOf(symbol: string): InstrumentKind {
   if (isForexPair(symbol)) return "forex";
   if (isCryptoSymbol(symbol)) return "crypto";
   return "us_equity";
+}
+
+/** The class the scan and the replay read a symbol as. Forex first: the crypto check accepts any slash. */
+export function scanAssetClass(symbol: string): AssetClass {
+  if (isForexPair(symbol)) return "forex";
+  return isCryptoSymbol(symbol) ? "crypto" : "us_equity";
 }
 
 /** The full specification for a symbol. */
