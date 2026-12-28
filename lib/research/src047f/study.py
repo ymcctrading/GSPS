@@ -16,6 +16,7 @@ from src047.report import cagr, return_over_maxdd
 
 from .engine import Config, Engine, Universe
 
+LAB = (Engine, Config, Universe)
 ARMS = {"S1": dict(system="S1"), "S2": dict(system="S2"), "Mix": dict(mix=True),
         "W-S2": dict(system="S2", whipsaw=True)}
 NOTES = [
@@ -141,15 +142,16 @@ def _random_value(seed: int) -> float:
     s = _SHARED
     sch = stats.random_entry_schedule(s["trades"], s["cals"], seed)
     sch = {k: 0 if v > 0 else 1 for k, v in sch.items()}
-    e = Engine(s["uni"], Config(**s["kw"], start=s["start"], end=s["end"], schedule=sch)).run()
+    make, conf, _ = s["lab"]
+    e = make(s["uni"], conf(**s["kw"], start=s["start"], end=s["end"], schedule=sch)).run()
     d = [r["date"] for r in e.daily]
     return return_over_maxdd([d[0] - dt.timedelta(days=1)] + d, [e.cfg.start_equity] + [r["equity"] for r in e.daily])
 
 
-def random_values(uni, arm: Engine, kw, start, end, n, chunk_dir, stamp, workers=1, chunk=250) -> list:
+def random_values(uni, arm, kw, start, end, n, chunk_dir, stamp, workers=1, chunk=250, lab=None) -> list:
     """Return over max drawdown of n random-entry runs, seeds 1..n. Chunks on disk are reused only when their stamp
     (code and data hashes) is the same."""
-    _SHARED.update(uni=uni, trades=arm.trades, kw=kw, start=start, end=end,
+    _SHARED.update(lab=lab or LAB, uni=uni, trades=arm.trades, kw=kw, start=start, end=end,
                    cals={s: [d for d, a in zip(rm.dates, rm.active) if a is not None and start <= d <= end]
                          for s, rm in uni.m.items()})
     out, pool = [], mp.get_context("fork").Pool(workers) if workers > 1 else None
@@ -177,12 +179,13 @@ def random_values(uni, arm: Engine, kw, start, end, n, chunk_dir, stamp, workers
 
 
 def run_window(markets, start, end, stamp, n_random=10_000, n_boot=10_000, chunk_dir=None, workers=1,
-               holdout=False, arms=None) -> dict:
-    """All arms over [start, end]. Refuses data after `end`, so a development run can't see the holdout."""
+               holdout=False, arms=None, lab=None) -> dict:
+    """All arms over [start, end]. lab = (Engine, Config, Universe) of the rule set. Refuses data after `end`, so a development run can't see the holdout."""
     if any(c.dates[-1] > end for m in markets for c in m.contracts):
         raise AssertionError("a bar is dated after the window's end")
     now = lambda: dt.datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %I:%M:%S %p ET")
-    uni = Universe(markets)
+    make, conf, universe = lab or LAB
+    uni = universe(markets)
     cal = [d for d in uni.dates if start <= d <= end]
     rets = market_returns(uni, cal)
     res = {"started_et": now(), "notes": NOTES, "stamp": stamp, "window": [str(start), str(end)], "arms": {},
@@ -196,12 +199,13 @@ def run_window(markets, start, end, stamp, n_random=10_000, n_boot=10_000, chunk
             dd = [ds[0] - dt.timedelta(days=1)] + ds
             res["buy_and_hold_per_market"][s] = {"cagr": cagr(dd, path), "return_over_maxdd": return_over_maxdd(dd, path)}
     for name, kw in (arms or ARMS).items():
-        e = Engine(uni, Config(**kw, start=start, end=end)).run()
+        e = make(uni, conf(**kw, start=start, end=end)).run()
         out = summarize(e, n_boot)
         path = long_portfolio(rets, cal, out["avg_gross_exposure"])
         out["scaled_long_portfolio"] = {"gross": out["avg_gross_exposure"], "cagr": cagr(cal, path),
                                         "return_over_maxdd": return_over_maxdd(cal, path)}
-        vals = random_values(uni, e, kw, start, end, n_random, chunk_dir, {**stamp, "arm": name}, workers)
+        vals = random_values(uni, e, kw, start, end, n_random, chunk_dir, {**stamp, "arm": name}, workers,
+                             lab=lab)
         out["random_entries"] = {"n": len(vals), "threshold_9875": stats.random_threshold(vals),
                                  "share_at_or_above_arm": float(np.mean(np.array(vals) >= out["return_over_maxdd"]))}
         out["label"] = label(out["return_over_maxdd"], vals, out["scaled_long_portfolio"]["return_over_maxdd"],

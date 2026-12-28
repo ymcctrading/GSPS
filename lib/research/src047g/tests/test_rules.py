@@ -4,11 +4,20 @@ import pytest
 
 from src047f.market import EPOCH, Contract, Market
 from src047f.tests.synthetic import contract, flat, random_universe, spec
-from src047g.engine import Config, Engine, Universe, pivots, stop_level
+from src047g.engine import Config, Engine, Universe, pivots, sideways, stop_level
 
 N0 = 70
-BASE = flat(N0, 28.29, 1.20)                                # 20- and 55-day breakout 28.30 / 27.08, ATR 1.20
-TWO = flat(30, 29.29, 1.20) + flat(40, 28.29, 1.20)         # 20-day breakout 28.30, 55-day 29.30
+
+
+def drift(n, high, width):
+    """Same highs, lows and ATR every day while the closes climb, so the market is not sideways (E4)."""
+    lo = high - width
+    return [(lo + .1 + (width - .2) * k / n, high, lo, lo + .1 + (width - .2) * (k + 1) / n) for k in range(n)]
+
+
+BASE = drift(N0, 28.29, 1.20)                               # 20- and 55-day breakout 28.30 / 27.08, ATR 1.20
+TWO = flat(30, 29.29, 1.20) + drift(40, 28.29, 1.20)        # 20-day breakout 28.30, 55-day 29.30
+CHOP = flat(30, 29.29, 1.20) + flat(40, 28.29, 1.20)        # the same levels, sideways
 UP = (28.0, 28.4, 27.9, 28.35)                              # buys at 28.30 and is not stopped that day
 
 
@@ -16,14 +25,14 @@ def neg(rows):
     return [(-o + 100, -l + 100, -h + 100, -c + 100) for o, h, l, c in rows]
 
 
-def eng(rows, bars=None, short=False, scope="market", slippage=False, **kw):
+def eng(rows, bars=None, short=False, slippage=False, **kw):
     """short=True mirrors the prices, so every rule can be checked on the other side with the same numbers."""
     b = None if bars is None else {N0 + k: v for k, v in bars.items()}
     if short:
         rows = neg(rows)
         b = b and {k: [(100 - o, 100 - l, 100 - h) for o, h, l in v] for k, v in b.items()}
     m = Market(spec(), [contract("CLA", rows, bars=b)])
-    return Engine(Universe([m], slippage), Config(scope=scope, slippage=slippage, commission=0.0, **kw))
+    return Engine(Universe([m], slippage), Config(slippage=slippage, commission=0.0, **kw))
 
 
 def walk(e, a, b=None):
@@ -175,7 +184,8 @@ def test_s6_pivot_and_twenty_bar_trail_at_ten_atr(short):
 # ---- additional ----------------------------------------------------------------------------------------------
 @both
 def test_a1_one_add_at_a_55_day_breakout_after_breakeven(short):
-    rows = BASE + [UP, (28.4, 29.0, 28.3, 28.9), (28.9, 31.4, 28.8, 31.3), (31.3, 32.0, 31.2, 31.9), (31.9, 33, 31.8, 33)]
+    rows = BASE + [UP, (28.4, 29.0, 28.3, 28.9), (28.9, 31.4, 28.8, 31.3), (31.3, 32.0, 31.2, 31.9),
+                   (31.9, 33, 31.8, 33)]
     e = walk(eng(rows, short=short), 0, N0 + 2)
     assert len(e.open["CL"].units) == 1                      # breakouts before breakeven add nothing
     walk(e, N0 + 3, N0 + 3)
@@ -189,7 +199,7 @@ def test_a1_one_add_at_a_55_day_breakout_after_breakeven(short):
 @both
 def test_a2_no_opposite_20_bar_trade_for_45_bars(short):
     rows = BASE + [UP, (30, 41, 30, 40), (40, 42, 39, 41), (41, 42, 38, 41), (41, 43, 39.5, 42), (42, 43, 41, 42),
-                   (42, 42, 37, 37.5)] + flat(50, 38.0, 1.0)
+                   (42, 42, 37, 37.5)] + drift(50, 38.0, 1.0)
     e = walk(eng(rows, short=short), 0, N0 + 6)
     first = [t for t in e.trades if t["entry_date"] == e.cal[N0]][0]
     end, s = N0 + 6, int(short)
@@ -197,9 +207,12 @@ def test_a2_no_opposite_20_bar_trade_for_45_bars(short):
     assert not e.ban
     e.ban[("CL", 1 - s)] = end + 45
     e.last["CL"] = (s, -1.0)
-    assert e._twenty_ok("CL", 1 - s, e.cal[end + 45]) == "within_45_bars_of_10_atr_win"
-    assert e._twenty_ok("CL", 1 - s, e.cal[end + 46]) is None
-    assert e._twenty_ok("CL", s, e.cal[end + 1]) is None
+    r = e.u.m["CL"].contracts[0]
+    r.sideways = [False] * len(r.dates)
+    ok = lambda side, i: e._twenty_ok("CL", side, e.cal[i], r, i)
+    assert ok(1 - s, end + 45) == "within_45_bars_of_10_atr_win"
+    assert ok(1 - s, end + 46) is None
+    assert ok(s, end + 1) is None
 
 
 @both
@@ -221,36 +234,67 @@ def test_m1_no_trade_when_one_contract_risks_too_much():
     assert not e.open and e.skips[0]["reason"] == "zero_contracts"
 
 
-def many(names, scope, groups=None, day2=UP):
-    ms = [Market(spec(s, close=(groups or {}).get(s)), [contract(s + "A", BASE + [UP, day2, UP])]) for s in names]
-    return Engine(Universe(ms, False), Config(scope=scope, slippage=False, commission=0.0))
+ADDED = BASE + [UP, (28.4, 29.0, 28.3, 28.9), (28.9, 31.4, 28.8, 31.3), (31.3, 32.0, 31.2, 31.9)]
 
 
-@pytest.mark.parametrize("scope,held", [("market", ["A", "B", "C"]), ("complex", ["A", "C"]), ("account", ["A"])])
-def test_m4_scope_decides_who_waits(scope, held):
-    e = walk(many("ABC", scope, {"A": "g", "B": "g"}), 0, N0)
-    assert sorted(e.open) == held
-    assert {x["reason"] for x in e.skips} <= {"first_trade_not_at_breakeven"}
+def test_m2_m4_a_market_carries_one_piece_until_breakeven():
+    e = walk(eng(ADDED), 0, N0)
+    assert e.exposure("CL", e.cal[N0]) == 2.0                # entry day counts as the 2 ATR of the next day
+    walk(e, N0 + 1, N0 + 2)
+    assert len(e.open["CL"].units) == 1 and unit(e).stage == 1 and e.exposure("CL", e.cal[N0 + 2]) == 0
+    walk(e, N0 + 3)
+    assert len(e.open["CL"].units) == 2 and e.exposure("CL", e.cal[N0 + 3]) == 2.0
 
 
-def test_m4_new_trade_allowed_once_the_first_is_at_breakeven():
-    a = BASE + [UP, (28.4, 31.4, 28.35, 31.3), (31.3, 31.35, 31.2, 31.3)]
-    b = BASE + [BASE[0], BASE[0], UP]
-    e = Engine(Universe([Market(spec("A"), [contract("AA", a)]), Market(spec("B"), [contract("BA", b)])], False),
-               Config(scope="account", slippage=False, commission=0.0))
-    walk(e, 0)
-    assert sorted(e.open) == ["A", "B"]
+def test_m2_m4_do_not_hold_back_other_markets():
+    ms = [Market(spec(s), [contract(s + "A", BASE + [UP])]) for s in "ABC"]
+    e = walk(Engine(Universe(ms, False), Config(slippage=False, commission=0.0)), 0)
+    assert sorted(e.open) == ["A", "B", "C"] and e.skips == []
 
 
-def test_m2_refuses_a_unit_that_would_pass_two_atr():
-    e = walk(many("AB", "account"), 0, N0)
-    i, r = N0 + 1, e.u.m["B"].contracts[0]
-    d = e.cal[i]
-    assert e._exposure("B", e.cal[N0]) == 2.0                # entry day counts as the 2 ATR of the next day
-    assert e._exposure("B", d) == pytest.approx((28.30 - 27.08) / 1.20)
-    assert e._permit("B", 0, d, "add", r, i) == 0 and e.skips[-1]["reason"] == "exposure_over_2_atr"
+def test_m3_half_at_entry_and_the_other_half_at_the_add():
+    e = walk(eng(ADDED), 0)                                  # full size 10,000 / (1.20 x 1,000) = 8.33
+    assert [u.size for u in e.open["CL"].units] == [4, 4]
 
 
+def test_m3_the_second_half_never_risks_more_than_one_percent():
+    rows = ADDED[:-1] + [(31.3, 42.0, 31.2, 41.9)]
+    rows[N0 + 1] = (28.4, 31.4, 27.2, 31.3)                  # wide days lift ATR before the add
+    rows[N0 + 2] = (31.3, 31.39, 28.31, 31.3)
+    e = walk(eng(rows), 0)
+    a, b = e.open["CL"].units
+    equity = e.cfg.start_equity + (31.3 - 28.30) * 4000
+    assert b.n > a.n and b.size == int(e.cfg.risk * equity / (2000 * b.n)) < a.size
+
+
+def test_m6_half_the_volatility_doubles_the_size():
+    calm = drift(N0, 28.29, 0.60) + [(28.2, 28.4, 28.1, 28.35)]
+    assert unit(walk(eng(calm), 0)).size == 8                # 4 at twice the ATR; there is no volatility gate
+
+
+# ---- sideways ------------------------------------------------------------------------------------------------
+@both
+def test_e4_a3_sideways_market_takes_only_the_55_bar_breakout(short):
+    e = walk(eng(CHOP + [UP], short=short), 0)
+    assert not e.open and [x["reason"] for x in e.skips] == ["sideways_market"]
+    e = walk(eng(CHOP + [(28.0, 29.5, 28.0, 29.4)], bars={0: [(28.0, 28.9, 28.0), (28.9, 29.5, 28.9)]}, short=short), 0)
+    assert unit(e).base == pytest.approx(px(29.30, short))
+
+
+def test_e4_efficiency_ratio_uses_the_20_changes_to_the_prior_close():
+    up = lambda net: np.concatenate([[50.0] * 5, 50 + np.cumsum([1.0] * net + [-1.0] * (20 - net)), [99.0]])
+    assert sideways(up(11))[25] and not sideways(up(12))[25]                # 2/20 = 0.10 and 4/20 = 0.20
+    at = np.concatenate([[0.0], np.cumsum([1.15] * 10 + [-0.85] * 10), [99.0]])
+    assert sideways(at)[21] and not sideways(at)[20]                        # exactly 0.15 counts; needs 21 closes
+    assert sideways(np.array([7.0] * 22))[21]                               # no movement at all
+
+
+def test_e4_flags_about_forty_percent_of_random_windows():
+    x = np.cumsum(np.random.default_rng(1).normal(size=60_000))
+    assert .38 < np.mean(sideways(x)[21:]) < .43
+
+
+# ---- strongest in the complex --------------------------------------------------------------------------------
 def test_m5_buys_only_the_strongest_and_shorts_only_the_weakest():
     def rows(slope, last):
         out = [(28 + slope * k, 28.6 + slope * k, 27.4 + slope * k, 28 + slope * k) for k in range(N0)]
@@ -258,43 +302,32 @@ def test_m5_buys_only_the_strongest_and_shorts_only_the_weakest():
         return out + [(c, c + 3, c - .1, c + 2.9) if last > 0 else (c, c + .1, c - 3, c - 2.9)]
     for last, slopes, want in ((1, (.01, .02), "B"), (-1, (-.01, -.02), "B")):
         ms = [Market(spec(s, close="g"), [contract(s + "A", rows(k, last))]) for s, k in zip("AB", slopes)]
-        e = Engine(Universe(ms, False), Config(scope="market", slippage=False, commission=0.0))
+        e = Engine(Universe(ms, False), Config(slippage=False, commission=0.0))
         walk(e, 0)
         got = set(e.open) | {t["symbol"] for t in e.trades}
         assert got == {want}
         assert ("A", "not_strongest_in_complex") in {(x["symbol"], x["reason"]) for x in e.skips}
 
 
-def test_scope_must_be_chosen():
-    with pytest.raises(TypeError):
-        Config()
-    with pytest.raises(ValueError):
-        Config(scope="whole")
-
-
 # ---- the whole engine ----------------------------------------------------------------------------------------
-@pytest.mark.parametrize("scope", ["market", "complex", "account"])
 @pytest.mark.parametrize("seed", [1, 2, 3])
-def test_books_balance_and_limits_hold(seed, scope):
-    e = Engine(Universe(random_universe(seed)), Config(scope=scope))
+def test_books_balance_and_limits_hold(seed):
+    e = Engine(Universe(random_universe(seed)), Config())
     seen = 0
     for d in e.cal:
         e._walk_day(d)
         e._roll_all(d)
         e._mark(d)
-        for s in e.open:
-            assert e._exposure(s, d) <= 2.0 + 1e-6
+        for s, t in e.open.items():
             seen += 1
-            in_scope = [e.open[x] for x in e._in_scope(s)]
-            assert sum(t.units[0].stage == 0 for t in in_scope) <= 1
-            assert len(e.open[s].units) <= 2
-    e = Engine(e.u, Config(scope=scope)).run()
+            assert e.exposure(s, d) <= 2.0 + 1e-6 and len(t.units) <= 2
+    e = Engine(e.u, Config()).run()
     assert seen and e.trades and not e.open
     assert sum(t["pnl"] for t in e.trades) == pytest.approx(e.equity - 1_000_000.0, abs=.01)
 
 
 def test_rolls_keep_the_books_balanced():
-    e = Engine(Universe(random_universe(5, life=150, every=40)), Config(scope="market")).run()
+    e = Engine(Universe(random_universe(5, life=150, every=40)), Config()).run()
     assert any(x["taken"] for x in e.rolls)
     assert sum(t["pnl"] for t in e.trades) == pytest.approx(e.equity - 1_000_000.0, abs=.01)
 
@@ -311,13 +344,13 @@ def test_no_look_ahead():
                 cs.append(Contract(c.name, c.dates[:k], c.open[:k], c.high[:k], c.low[:k], c.close[:k], c.volume[:k],
                                    c.last_trade, c.first_notice, c.bars[:k]))
         short.append(Market(m.spec, cs))
-    a = Engine(Universe(ms), Config(scope="market", end=cut)).run(close=False)
-    b = Engine(Universe(short), Config(scope="market", end=cut)).run(close=False)
+    a = Engine(Universe(ms), Config(end=cut)).run(close=False)
+    b = Engine(Universe(short), Config(end=cut)).run(close=False)
     assert len(a.trades) > 20 and a.trades == b.trades and a.daily == b.daily
 
 
 def test_random_entries_use_the_same_exits():
     u = Universe(random_universe(6))
     d = u.m["CL"].dates[200]
-    e = Engine(u, Config(scope="market", schedule={("ALL", "CL", d): 1})).run()
+    e = Engine(u, Config(schedule={("ALL", "CL", d): 1})).run()
     assert {t["pos_entry_date"] for t in e.trades} == {d} and {t["dir"] for t in e.trades} == {-1}

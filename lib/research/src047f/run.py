@@ -50,12 +50,13 @@ def clean_commit(want) -> str:
     sha = git("rev-parse", "HEAD")
     if sha != want:
         raise AssertionError(f"code is at {sha}, not the frozen {want}")
-    if git("status", "--porcelain", "--untracked-files=no") or git("status", "--porcelain", "--", HERE, HERE + "/../src047"):
+    if git("status", "--porcelain", "--untracked-files=no") or git("status", "--porcelain", "--", HERE, HERE + "/../src047",
+                                                                         HERE + "/../src047g"):
         raise AssertionError("the working tree is not clean")
     return sha
 
 
-def main(argv=None):
+def main(argv=None, arms=None, lab=None):
     p = argparse.ArgumentParser()
     p.add_argument("window", choices=("dev", "holdout"))
     p.add_argument("folder")
@@ -75,7 +76,8 @@ def main(argv=None):
     markets, notes = load_markets(a.folder, end, s["dev_end"], a.approval)
     chunks = os.path.join(a.out, "chunks")
     os.makedirs(chunks, exist_ok=True)
-    res = run_window(markets, start, end, stamp, chunk_dir=chunks, workers=a.workers, holdout=a.window == "holdout")
+    res = run_window(markets, start, end, stamp, chunk_dir=chunks, workers=a.workers, holdout=a.window == "holdout",
+                     arms=arms, lab=lab)
     res["data_notes"] = notes
     with open(report + ".tmp", "w") as f:
         json.dump(res, f, indent=1, default=str)

@@ -1,8 +1,10 @@
 """Account engine for the owner's 20-rule list on futures. ref: SRC-047; PLAN-FUTURES-v3.
 Rule ids (E1, S1, ...) are the plan's.
 
-Not built yet, waiting for a number from the owner: E4 and A3 (sideways market), M3 (fraction), M6 (volatility filter).
-M2 and M4 need a scope; Config.scope has no default so that none is chosen by accident.
+The owner's numbers of 2026-12-28 are in: E4 and A3 (sideways: 20-day efficiency ratio 0.15 or lower), M3 (half now,
+half at the add), M6 (sizing only) and
+M2, M4 (each market on its own). M2 and M4 hold by construction: a market carries one
+piece until that piece's stop is at breakeven, and then at most one more.
 
 Prices are in signed space (a short is a long on negated prices). A bar is a trading day; intraday rows are hours.
 Inside one hour the order is unknown: stops first, then re-entries, adds and new entries, then a unit filled in that
@@ -20,23 +22,20 @@ from src047f.market import SIDES, Ready, ReadyMarket, days_left, unit_contracts
 from src047f.position import buy_fill, sell_fill
 
 ROLL_WINDOW, LAST_HOLD = 15, 3         # weekdays before the deadline: roll checked from, unrolled trade closed at
-SCOPES = ("market", "complex", "account")
+SIDEWAYS_DAYS, SIDEWAYS_MAX = 20, 0.15  # E4, A3
+FIRST_PIECE = 0.5                      # M3
 
 
 @dataclass
 class Config:
-    scope: str                         # M2 and M4: what "total" and "the first" are counted over
     start_equity: float = 1_000_000.0
-    risk: float = 0.01                 # M1
+    risk: float = 0.01                 # M1: per piece, at its 2 ATR stop
+    unit: float = 0.01                 # M6: full size = this share of equity / (ATR x dollars per point)
     commission: float = 3.0
     slippage: bool = True
     start: dt.date | None = None
     end: dt.date | None = None
     schedule: dict | None = None       # {("ALL", symbol, date): side}: random entries
-
-    def __post_init__(self):
-        if self.scope not in SCOPES:
-            raise ValueError(f"scope must be one of {SCOPES}")
 
 
 @dataclass
@@ -93,6 +92,16 @@ def stop_level(u: Unit, r: Ready, side: int, i: int, d: dt.date) -> float:
     return max(lv, r.pivot[side][i] - r.tick) if u.stage == 2 else lv             # S6
 
 
+def sideways(close) -> list:
+    """Per day i, was the market sideways at the close of day i-1? Net change over 20 days against the sum of the daily
+    changes; no movement at all counts as sideways (E4, A3)."""
+    out = [False] * len(close)
+    for i in range(SIDEWAYS_DAYS + 1, len(close)):
+        w = close[i - 1 - SIDEWAYS_DAYS:i]
+        out[i] = bool(abs(w[-1] - w[0]) <= SIDEWAYS_MAX * np.abs(np.diff(w)).sum() + 1e-12)
+    return out
+
+
 def _num(x):
     return x if x == x else float("-inf")
 
@@ -104,6 +113,7 @@ class Universe:
         for rm in self.m.values():
             for r in rm.contracts:
                 r.pivot = [pivots(r.lo[s]) for s in (0, 1)]
+                r.sideways = sideways(r.close)
         self.dates = sorted({d for rm in self.m.values() for d in rm.dates})
         self._alone: dict = {}
 
@@ -117,7 +127,7 @@ class Universe:
         key = (r.spec.symbol, r.name, opened)
         if key not in self._alone:
             sch = None if opened is None else {("ALL", r.spec.symbol, opened[0]): opened[1]}
-            e = Engine(self, Config(scope="market", commission=0.0, slippage=self.slippage, schedule=sch), solo=r)
+            e = Engine(self, Config(commission=0.0, slippage=self.slippage, schedule=sch), solo=r)
             self._alone[key] = e.run_alone()
         return self._alone[key].get(d)
 
@@ -148,30 +158,21 @@ class Engine:
     def _month(self, sym, side, d):
         if self.solo is not None:
             i = self.solo.idx.get(d)
-            return self.solo if i is not None and i >= 20 else None
+            return self.solo if i is not None and i > SIDEWAYS_DAYS else None
         t = self.u.m[sym].day.get(d)
         return None if t is None else self.u.m[sym].pick[side][t]
 
     def _skip(self, d, sym, reason, kind):
         self.skips.append({"date": d, "symbol": sym, "book": "ALL", "reason": reason, "kind": kind})
 
-    def _in_scope(self, sym):
-        if self.cfg.scope == "account":
-            return list(self.open)
-        if self.cfg.scope == "market":
-            return [sym] if sym in self.open else []
-        return [s for s in self.open if self.u.related(s, sym)]
-
-    def _exposure(self, sym, d):
-        """ATRs between fill and stop, added up over the open units in scope (M2). A unit still on its entry day, or
-        waiting to re-enter, counts as the 2 ATR it carries from the next day."""
-        out = 0.0
-        for s in self._in_scope(sym):
-            t, r = self.open[s], self.held[s]
-            i = min(bisect_right(r.dates, d) - 1, len(r.dates) - 1)
-            for u in t.units:
-                if u.stage == 0:
-                    out += 2.0 if u.day == d else max(0.0, (u.base - stop_level(u, r, t.side, i, d)) / u.n)
+    def exposure(self, sym, d):
+        """ATRs between fill and stop over the market's open pieces (M2). A piece on its entry day, or waiting to
+        re-enter, counts as the 2 ATR it carries from the next day."""
+        t, r = self.open[sym], self.held[sym]
+        i, out = bisect_right(r.dates, d) - 1, 0.0
+        for u in t.units:
+            if u.stage == 0:
+                out += 2.0 if u.day == d else max(0.0, (u.base - stop_level(u, r, t.side, i, d)) / u.n)
         return out
 
     def _strongest(self, sym, side, d):
@@ -193,17 +194,16 @@ class Engine:
 
     def _permit(self, sym, side, d, kind, r, i):
         """Contracts for one unit, or 0 with the refusal logged."""
-        why = None
+        why, n, size = None, r.n[i - 1], 1
         if self.solo is None:
-            if kind == "entry" and any(self.open[s].units[0].stage == 0 for s in self._in_scope(sym)):
-                why = "first_trade_not_at_breakeven"                              # M4
-            elif self._exposure(sym, d) + 2.0 > 2.0 + 1e-9:
-                why = "exposure_over_2_atr"                                       # M2
-            elif kind == "entry" and self.cfg.schedule is None and not self._strongest(sym, side, d):
+            if kind == "entry" and self.cfg.schedule is None and not self._strongest(sym, side, d):
                 why = "not_strongest_in_complex"                                  # M5
-        n, size = r.n[i - 1], 1
-        if self.solo is None:
-            size = unit_contracts(self.equity, 2.0 * n, r.spec.point, self.cfg.risk)                    # M1
+            pt = r.spec.point
+            size = min(unit_contracts(self.equity * FIRST_PIECE, n, pt, self.cfg.unit),                 # M6, M3
+                       unit_contracts(self.equity, 2.0 * n, pt, self.cfg.risk))                         # M1
+            if kind == "add":
+                size = min(self.open[sym].units[0].size,                          # M3: the other half
+                           unit_contracts(self.equity, 2.0 * n, pt, self.cfg.risk))
         if why is None and size <= 0:
             why = "zero_contracts"
         if why is not None:
@@ -249,8 +249,11 @@ class Engine:
                 self.ban[(sym, 1 - t.side)] = self._day_no(sym, d) + 45
             del self.open[sym], self.held[sym]
 
-    def _twenty_ok(self, sym, side, d):
-        """May this side use the 20-bar breakout? E2, E5 and A2; the 55-bar breakout never asks (E3)."""
+    def _twenty_ok(self, sym, side, d, r, i):
+        """May this side use the 20-bar breakout? None if so, else the reason. E4, A3, E2, E5 and A2.
+        The 55-bar breakout never asks (E3)."""
+        if r.sideways[i]:
+            return "sideways_market"
         if self._day_no(sym, d) <= self.ban.get((sym, side), -1):
             return "within_45_bars_of_10_atr_win"
         last = self.last.get(sym)
@@ -298,7 +301,7 @@ class Engine:
             _, o, h, _ = r.bars(i, s)[k]
             if s in blocked or not h >= r.e20[s][i]:
                 continue
-            why = self._twenty_ok(sym, s, d)
+            why = self._twenty_ok(sym, s, d, r, i)
             if why is not None and (s, why) not in blocked:
                 blocked.add((s, why))
                 self._skip(d, sym, why, "entry")
@@ -340,7 +343,8 @@ class Engine:
                 _, side, lv, r, i, k = want[sym]
                 if sym in self.open:                                              # was waiting to re-enter: a loss
                     self._give_up(sym, d)
-                    if self.cfg.schedule is None and lv == r.e55[side][i] and self._twenty_ok(sym, side, d) is None:
+                    late = self.cfg.schedule is None and lv == r.e55[side][i]
+                    if late and self._twenty_ok(sym, side, d, r, i) is None:
                         lv = r.e20[side][i]
                 size = self._permit(sym, side, d, "entry", r, i)
                 if not size:
