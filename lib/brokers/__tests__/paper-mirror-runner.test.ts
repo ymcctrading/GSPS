@@ -489,6 +489,73 @@ describe("runPaperMirror", () => {
     );
   });
 
+  // Owner, 2026-12-28: "stop the live stock trades."
+  const pauseEvent = (action: string) => ({ mode: "live", symbol: "STOCKS", action, created_at: "2026-11-15T00:00:00Z" });
+  const affordable = { positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] };
+
+  it("live: the owner's pause holds an affordable stock buy, and the options plan still runs", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client, ops } = fakeSupabase({ ...affordable, paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    const r = await runLiveMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(ops.some((o) => o.table === "paper_mirror_lines")).toBe(false);
+    expect(r.held.join(" ")).toMatch(/LOW: New stock and crypto buys on the live account are paused/);
+    expect(plan.optionPlanPass).toHaveBeenCalledTimes(1);
+  });
+
+  it("live: the owner's pause holds a coin buy too", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client } = fakeSupabase({ positions: [coinOpen], orders: coinOrders, paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    const r = await runLiveMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/ETH\/USD: New stock and crypto buys/);
+  });
+
+  it("live: a pause that can't be read holds the buy", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client } = fakeSupabase(affordable);
+    const from = client.from.bind(client);
+    const broken = { ...client, from: (t: string) => {
+      const b = from(t as never) as unknown as Record<string, unknown>;
+      const inFilter = b.in as (...x: unknown[]) => unknown;
+      b.in = (...x: unknown[]) => {
+        if (JSON.stringify(x).includes("mirror_opens_paused")) b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: "read failed" } }).then(res);
+        return inFilter(...x);
+      };
+      return b;
+    } } as unknown as SupabaseClient;
+    const r = await runLiveMirror(broken);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/paused by the owner/);
+  });
+
+  it("live: a later resume lets the stock buy through", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client } = fakeSupabase({ ...affordable, paper_mirror_events: [pauseEvent("mirror_opens_resumed")] });
+    alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
+    await runLiveMirror(client);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ symbol: "LOW", side: "buy" }));
+  });
+
+  it("live: a held line still closes while buys are paused", async () => {
+    liveSetup({ daytrade_count: 0 });
+    alpaca.getPositions.mockResolvedValue([{ symbol: "LOW", qty: "1", side: "long" }]);
+    alpaca.getOrder.mockImplementation(async (_c: unknown, id: string) => (id === "s1" ? { id, status: "canceled" } : { id, status: "filled", filled_qty: "1", filled_avg_price: "12.4" }));
+    alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
+    const { client } = fakeSupabase({ paper_mirror_lines: [liveLine(new Date(NOW - 3 * 24 * 3600_000).toISOString())], paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    await runLiveMirror(client);
+    expect(alpaca.closePosition).toHaveBeenCalledWith(expect.anything(), "LOW", 1);
+  });
+
+  it("paper: the live pause doesn't touch the paper account's buys", async () => {
+    const { client } = fakeSupabase({ ...affordable, paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
+    await runPaperMirror(client);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ symbol: "LOW", side: "buy" }));
+  });
+
   it("live: an open spends settled cash only; today's sale proceeds wait for T+1 (owner, 2026-12-16)", async () => {
     liveSetup({ daytrade_count: 0 });
     // $30 cash, $6 of it from a sale filled today: $24 settled, $6 above the reserve, one $4 share.
