@@ -41,9 +41,9 @@
  * 2026-10-29, is a sale before the stock's monthly chart has turned its main
  * trend down (`Alert.againstMainTrend`), read from the same prior daily bars.
  *
- * **The fill.** A person sees an alert a feed delay after the bars it read
- * (the system scan reads data ending 16 minutes before it runs), so the fill
- * is the open `feedDelayBars` bars after the next one (3 by default), within
+ * **The fill.** A person sees an alert once the bars it read have closed and
+ * the feed's delay has passed (none by default, as live since 2026-12-23;
+ * `feedDelayMs`), so the fill is the first bar's open at or after then, within
  * the same session. Refused, and counted by reason: no fill left in the
  * session, a stop that traded before the fill, a bad print, a fill through
  * the stop or past the first target, and a risk smaller than the session's
@@ -75,8 +75,8 @@
  * session (live, a name whose daily stop breaks is replaced through the day).
  * The daily plan is the replay's rebuild: it reads completed sessions only,
  * where the live daily scan also sees the session in progress, and it carries
- * no data-lag hold (live, Execute is held to Watch during the session on the
- * delayed feed).
+ * no data-lag hold (live on a delayed feed, Execute is held to Watch during
+ * the session).
  *
  * Three-question basis: 1. Gann, through the modules it replays (each cites
  * its own source); nothing new is decided here. 2. No periodicity claim, so
@@ -91,7 +91,7 @@
 import { THREE_DAY_CHART, walkSwingChart } from "@/lib/gann/swingChart";
 import type { Bar } from "@/lib/types";
 import { atr } from "@/lib/analysis/pivots";
-import { delayedFillIndex, replayFeedDelayMs } from "@/lib/data/timeliness";
+import { REPLAY_FEED_DELAY_MS, delayedFillIndex } from "@/lib/data/timeliness";
 import { etDateKey, etParts } from "@/lib/market/session";
 import { isEarlyClose } from "@/lib/market/calendar";
 import { readLiquidity } from "@/lib/scan/liquidity";
@@ -126,9 +126,9 @@ export const ALERT_BARS_PER_SESSION = 78;
 /** The live system scan's cadence, in minutes (`.github/workflows/intraday-scan.yml`). */
 export const ALERT_SCAN_MINUTES = 15;
 /**
- * Five-minute bars between the bars a scan read and the first fill a person
- * can get: the system scan reads data ending 16 minutes before it runs
- * (`buildInput`'s `end`), so about three bars.
+ * Five-minute bars between the next bar and the first fill a person could get
+ * while the feed ran 15 minutes late (until 2026-12-23): three. For a delayed
+ * run to compare.
  */
 export const ALERT_FEED_DELAY_BARS = 3;
 /** Sessions of five-minute bars the volume baseline reads (the route's `BASELINE_DAYS`, calendar days). */
@@ -187,10 +187,10 @@ export interface AlertReplayInput {
   /**
    * Bars between the next bar and the fill. When absent the fill is the first
    * bar opening at or after the scan's evaluation (`delayedFillIndex`), which
-   * under the 15-minute delay is `ALERT_FEED_DELAY_BARS` after the next.
+   * is the next bar, or `ALERT_FEED_DELAY_BARS` after it under a 15-minute delay.
    */
   feedDelayBars?: number;
-  /** The data delay modeled, in ms (DATA-DELAY-001); the feed's contract by default. */
+  /** The data delay modeled, in ms (DATA-DELAY-001); none by default, as live (`REPLAY_FEED_DELAY_MS`). */
   feedDelayMs?: number;
   costPerShare?: number;
   maxBarsHeld?: number;
@@ -247,8 +247,8 @@ export function replayIntradayAlerts(input: AlertReplayInput): AlertReplayResult
   };
   const maxBarsHeld = input.maxBarsHeld ?? ALERT_BARS_PER_SESSION * 10;
   const feedDelayBars = Math.max(0, input.feedDelayBars ?? ALERT_FEED_DELAY_BARS);
-  // The run's delay model: the feed's contract, never today's environment.
-  const feedDelayMs = input.feedDelayMs ?? replayFeedDelayMs(kind === "crypto" ? "crypto" : "us_equity");
+  // The run's delay model: none, as live, never today's environment.
+  const feedDelayMs = input.feedDelayMs ?? REPLAY_FEED_DELAY_MS;
   const bars = input.bars.filter((b) => {
     const m = minuteOf(b);
     const close = isEarlyClose(etDateKey(new Date(b.t))) ? EARLY_CLOSE_MINUTE : CLOSE_MINUTE;
@@ -328,7 +328,7 @@ export function replayIntradayAlerts(input: AlertReplayInput): AlertReplayResult
         lastAlerts: fired,
         marketClosed: false,
         feedDelayMs,
-        feed: kind === "crypto" ? "realtime" : "delayed",
+        feed: feedDelayMs > 0 ? "delayed" : "realtime",
       };
       const { alerts } = scanIntraday([scanInput], scanConfig, evaluatedAt);
       for (const alert of alerts) fired.push({ type: alert.type, direction: alert.direction, at: evaluatedAt.toISOString() });
@@ -340,8 +340,8 @@ export function replayIntradayAlerts(input: AlertReplayInput): AlertReplayResult
         }
       }
       // The first bar a person could fill on opens at or after the evaluation
-      // (`delayedFillIndex`): three five-minute bars after the next under the
-      // 15-minute delay. `feedDelayBars` keeps the older fixed count for a
+      // (`delayedFillIndex`): the next bar with no delay, three five-minute
+      // bars after it under a 15-minute one. `feedDelayBars` keeps the older fixed count for a
       // caller that asks for it.
       const at = input.feedDelayBars != null ? k + 1 + feedDelayBars : delayedFillIndex(bars, k, { assetClass: kind === "crypto" ? "crypto" : "us_equity", delayMs: feedDelayMs, intervalMinutes: 5 });
       if (at < 0) continue;

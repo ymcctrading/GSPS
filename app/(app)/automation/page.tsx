@@ -94,7 +94,7 @@ async function GspsAutomationSection({
         <CardHeader>
           <CardTitle>GSPS Automation</CardTitle>
           <CardDescription>
-            Activating automation against a specific GSPS candidate plan, in paper or live mode,
+            Activating automation against a specific GSPS candidate plan, in paper mode,
             requires Wall Street entitlement.
           </CardDescription>
         </CardHeader>

@@ -240,7 +240,7 @@ export async function runIntradayAlerts({ days = 60, limit = null, requestsPerMi
         "Universe differences from live, by design: the live system scan times at most 50 symbols, members' watched symbols first, so its focus list can be cut short; this replay times the whole focus list.",
         "planLevelHeld walks every symbol in the universe; live shows that alert only on the symbols it scans.",
         limit ? `--limit ${limit}: the focus list was ranked among ${universe.length} symbols only, so it is not comparable with live.` : null,
-        "Fills are the open three five-minute bars after the next one (the feed delay); the daily plan carries no data-lag hold.",
+        "Fills are the open of the next five-minute bar (no feed delay, as live since 2026-12-23); the daily plan carries no data-lag hold.",
         referenceNote,
       ].filter(Boolean),
       cells: {

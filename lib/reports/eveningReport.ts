@@ -35,7 +35,7 @@ import type { Bar } from "@/lib/types";
 import { RECONSTRUCTED_NOTE } from "@/lib/scan/reconstructed";
 import { pricePoint } from "@/lib/gann/pointScale";
 import { confirmationFromBars } from "@/lib/lifecycle/confirmNow";
-import { delayedFillIndex, replayFeedDelayMs } from "@/lib/data/timeliness";
+import { barCloseAt, delayedFillIndex, liveFeedDelayMsAt } from "@/lib/data/timeliness";
 import { isCryptoSymbol } from "@/lib/market/cryptoSymbol";
 import type { FocusReason } from "@/lib/scanner/focusList";
 import { priceUsd } from "@/lib/strat/priceText";
@@ -142,8 +142,9 @@ function sideSign(direction: Side): 1 | -1 {
  * (a plan still awaiting its crossing needs the close 3 points past first; an
  * armed one is ready once a bar trades into the buying zone), filled at the
  * open of the first bar after that bar could be read, its close plus the
- * feed's delay (`delayedFillIndex`, DATA-DELAY-001; two 15-minute bars later
- * for a US equity, the next bar for crypto), as placement and the replays fill
+ * feed's delay (`delayedFillIndex`, DATA-DELAY-001; the next bar, or two
+ * 15-minute bars later for a US equity while live data ran 15 minutes late,
+ * until 2026-12-23, `liveFeedDelayMsAt`), as placement filled that day
  * (rule 9). A close through the stop first calls it off, and so does the stop
  * trading while the delayed order waited (`stop_while_waiting`), as the
  * replay refuses that fill. After the fill, a bar that reaches both the stop and
@@ -158,7 +159,6 @@ export function judgeDailySetup(setup: DailySetup, bars: Bar[], prevClose: numbe
   if (bars.length === 0) return { ...base, outcome: "no_bars" };
   const kind = setup.entryAwaitsCrossing ? undefined : "oldLevel";
   const assetClass = isCryptoSymbol(setup.symbol) ? "crypto" : "us_equity";
-  const delay = { assetClass, delayMs: replayFeedDelayMs(assetClass), intervalMinutes: 15 } as const;
   let fillIndex = -1;
   let readyAt = false;
   for (let i = 0; i < bars.length; i++) {
@@ -166,7 +166,8 @@ export function judgeDailySetup(setup: DailySetup, bars: Bar[], prevClose: numbe
     if (read.stage === "dead") return { ...base, outcome: "called_off" };
     if (read.ready) {
       readyAt = true;
-      fillIndex = delayedFillIndex(bars, i, delay);
+      const delayMs = liveFeedDelayMsAt(assetClass, barCloseAt(bars[i].t, "15Min", assetClass));
+      fillIndex = delayedFillIndex(bars, i, { assetClass, delayMs, intervalMinutes: 15 });
       const waited = bars.slice(i + 1, fillIndex < 0 ? bars.length : fillIndex);
       if (waited.some((b) => (sign > 0 ? b.l <= setup.stop : b.h >= setup.stop))) return { ...base, outcome: "stop_while_waiting" };
       break;

@@ -67,7 +67,7 @@ import type { UniverseStrength } from "@/lib/gann/universeStrength";
 import type { DailyTradeStyle } from "@/lib/trade/tradeStyle";
 import type { AssetClass, Bar, GannLevels, ScanDecision, SetupKind, StratPattern, Timeframe, TrendReading } from "@/lib/types";
 import { isCryptoSymbol } from "@/lib/data/alpaca";
-import { delayedFillIndex, replayFeedDelayMs, seriesSpacingMinutes } from "@/lib/data/timeliness";
+import { REPLAY_FEED_DELAY_MS, delayedFillIndex, seriesSpacingMinutes } from "@/lib/data/timeliness";
 import { computeStopWithLeeway, computeTradeLevels, gannEntrySource, gannTargetPool, type EntrySource } from "@/lib/strat/levels";
 import type { TradeLevels } from "@/lib/types";
 import {
@@ -188,9 +188,9 @@ export interface ReplayOptions {
   /** The lead in points "evidence" needs (default 2). At 0, a tie goes to the trend's side. */
   evidenceMargin?: number;
   /**
-   * The data delay modeled, in milliseconds (DATA-DELAY-001). Defaults to the
-   * feed's contract for the symbol (`replayFeedDelayMs`: 15 minutes for a US
-   * equity, 0 for crypto). 0 reproduces runs made before 2026-10-28.
+   * The data delay modeled, in milliseconds (DATA-DELAY-001). Defaults to
+   * none, as live (`REPLAY_FEED_DELAY_MS`, 2026-12-23). 15 minutes reproduces
+   * the US equity runs made from 2026-10-28 until then.
    */
   feedDelayMs?: number;
   /** Take-profit distance as a multiple of the trade's risk. */
@@ -1309,9 +1309,9 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     : undefined;
 
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
-  // The run's delay model: the feed's contract, never today's environment
-  // (`replayFeedDelayMs`), unless the caller states one.
-  const feedDelayMs = options.feedDelayMs ?? replayFeedDelayMs(assetClass);
+  // The run's delay model: none, as live, never today's environment
+  // (`REPLAY_FEED_DELAY_MS`), unless the caller states one.
+  const feedDelayMs = options.feedDelayMs ?? REPLAY_FEED_DELAY_MS;
   // The series' own bar length, read once (a skipped bar never passes for it).
   const seriesMinutes = seriesSpacingMinutes(bars);
   let delayedRefusals = 0;
@@ -1713,9 +1713,9 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       // DATA-DELAY-001 (owner, 2026-10-28): a market order decided on a closed
       // bar is placed once that bar could have been read, its close plus the
       // feed's delay, and fills at the open of the first bar at or after then
-      // (`delayedFillIndex`). Under the 15-minute equity delay that is two
-      // 15-minute bars after the signal bar, not one; daily bars still fill at
-      // the next session. A plan whose stop traded before then is retired, so
+      // (`delayedFillIndex`): with no delay, the bar after the signal bar; under
+      // a 15-minute delay on 15-minute bars, the one after that; daily bars
+      // fill at the next session either way. A plan whose stop traded before then is retired, so
       // no trade is booked at a fill the delayed reader could not have had. A
       // resting stop order ("stop" rule) sits at the broker, which is not
       // delayed by the data, so it keeps the live candle.

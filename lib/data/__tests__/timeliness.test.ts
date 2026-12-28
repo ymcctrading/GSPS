@@ -3,7 +3,9 @@ import type { Bar, Timeframe } from "@/lib/types";
 import {
   CONTRACTUAL_EQUITY_DELAY_MS,
   seriesSpacingMinutes,
+  REPLAY_FEED_DELAY_MS,
   delayedFillIndex,
+  liveFeedDelayMsAt,
   availability,
   availableBars,
   barCloseAt,
@@ -246,6 +248,9 @@ describe("delayedFillIndex: no fill on extended-hours bars (review)", () => {
       t("2026-10-29T13:30:00Z"), // 9:30 AM open
     ];
     expect(delayedFillIndex(bars, 0, { assetClass: "us_equity", delayMs: 15 * 60_000, intervalMinutes: 15 })).toBe(4);
+    // The same with no delay: the 4:00 PM bar is next, but it is after hours.
+    expect(delayedFillIndex(bars, 0, { assetClass: "us_equity", delayMs: 0, intervalMinutes: 15 })).toBe(4);
+    expect(delayedFillIndex(bars, 0, { assetClass: "crypto", delayMs: 0, intervalMinutes: 15 })).toBe(1);
   });
 });
 
@@ -262,5 +267,15 @@ describe("newerBarUsable (dependency freshness)", () => {
     expect(newerBarUsable(null, 15, 0, new Date("2026-10-28T14:01:00Z"))).toBe(true);
     expect(newerBarUsable("garbage", 15, 0, new Date("2026-10-28T14:01:00Z"))).toBe(true);
     expect(newerBarUsable(close, Number.NaN, 0, new Date("2026-10-28T14:01:00Z"))).toBe(true);
+  });
+});
+
+describe("replay and record delays (owner, 2026-12-23)", () => {
+  it("replays model no delay; a record keeps the delay live had that day", () => {
+    expect(REPLAY_FEED_DELAY_MS).toBe(0);
+    expect(liveFeedDelayMsAt("us_equity", at("2026-12-23T18:30:00Z"))).toBe(15 * 60_000);
+    expect(liveFeedDelayMsAt("us_equity", at("2026-12-23T18:45:00Z"))).toBe(0);
+    expect(liveFeedDelayMsAt("us_equity", null)).toBe(15 * 60_000);
+    expect(liveFeedDelayMsAt("crypto", at("2026-11-02T18:30:00Z"))).toBe(0);
   });
 });

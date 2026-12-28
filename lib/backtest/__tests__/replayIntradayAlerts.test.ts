@@ -192,25 +192,30 @@ describe("replayIntradayAlerts", () => {
     expect(all.some((t) => t.session >= "2025-11-03")).toBe(true);
   });
 
-  it("fills the open the feed delay after a scan on the live cadence, in the regular session", () => {
-    for (const { f, result } of runs) {
+  it.each([
+    ["the next open after a scan by default (no delay, as live)", undefined, 0],
+    ["the open the feed delay after a scan in a delayed run", 15 * 60_000, ALERT_FEED_DELAY_BARS],
+  ] as const)("fills %s, on the live cadence, in the regular session", (_name, feedDelayMs, lag) => {
+    for (const { f, plans, result } of runs) {
       const bars = regular(f.m5);
-      for (const t of result.trades) {
+      const walked = feedDelayMs === undefined ? result : replayIntradayAlerts({ symbol: "TEST", kind: "equity", bars: f.m5, dailyBars: f.daily, plans, feedDelayMs });
+      expect(walked.trades.length).toBeGreaterThan(0);
+      for (const t of walked.trades) {
         const i = bars.findIndex((b) => b.t === t.openedAt);
-        expect(i).toBeGreaterThan(ALERT_FEED_DELAY_BARS);
+        expect(i).toBeGreaterThan(lag);
         expect(t.entry).toBe(bars[i].o);
-        const scanned = bars[i - 1 - ALERT_FEED_DELAY_BARS];
+        const scanned = bars[i - 1 - lag];
         const scannedAt = new Date(Date.parse(scanned.t) + 5 * 60_000);
         expect(etParts(scannedAt).minutes % ALERT_SCAN_MINUTES).toBe(0);
         // Same session, and the stop did not trade between the scan and the fill.
         expect(etDateKey(new Date(scanned.t))).toBe(t.session);
-        for (let j = i - ALERT_FEED_DELAY_BARS; j < i; j++) {
+        for (let j = i - lag; j < i; j++) {
           expect(t.direction === "bullish" ? bars[j].l > t.stop : bars[j].h < t.stop).toBe(true);
         }
         expect(t.direction === "bullish" ? t.stop < t.entry : t.stop > t.entry).toBe(true);
       }
     }
-  });
+  }, 60_000);
 
   it("measures R from the fill to the alert's stop, after costs", () => {
     for (const t of all) {

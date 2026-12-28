@@ -342,7 +342,8 @@ fires, raise it with the user before touching the affected code.
 - **Equity data delay and notification freshness (2026-10-28, until real-time
   data is bought).** `lib/data/timeliness.ts` is the one time contract
   (`docs/DATA_DELAY_AND_FRESHNESS.md`): a decision reads only bars usable at
-  its clock, orders fill at the first bar after it, replays keep the delay.
+  its clock, orders fill at the first bar after it; replays model no delay, as live
+  (owner, 2026-12-23; `feedDelayMs` gives a delayed run to compare).
   **A new notification path must call `checkAlertFreshness`**; only
   actionable wording may say "now". Revert trigger: a verified real-time
   feed, needing both `MARKET_DATA_REALTIME=true` and

@@ -356,13 +356,32 @@ export function timeframeForMinutes(minutes: number): Timeframe | null {
 }
 
 /**
- * The delay a historical run models for an instrument: the contract that held
- * when the data was received, never today's environment, so a run keeps its
- * delay model after a real-time feed is bought. Crypto 0, US equities and
- * commodities the 15-minute contract.
+ * The delay a replay models by default (owner, 2026-12-23: "Yes, and keep a
+ * delayed run to compare"): none, as live trading has none. A fixed figure,
+ * never today's environment, so a run doesn't change with where it is run. A
+ * comparison run states the old delay itself:
+ * `feedDelayMs: CONTRACTUAL_EQUITY_DELAY_MS`. From 2026-10-28 until then every
+ * replay of a US equity defaulted to those 15 minutes.
+ *
+ * With no delay an order decided on a closed bar fills at the next bar's open,
+ * the instant the first bar closes. Live waits `BAR_SETTLE_MS` and its job's
+ * schedule on top, so the model is slightly optimistic.
  */
-export function replayFeedDelayMs(assetClass: AssetClass): number {
-  return assetClass === "crypto" ? 0 : CONTRACTUAL_EQUITY_DELAY_MS;
+export const REPLAY_FEED_DELAY_MS = 0;
+
+/** When live bars stopped being held back: PR #758, checked live at 1:43 PM ET on 2026-12-23. */
+const LIVE_DELAY_LIFTED_AT = Date.parse("2026-12-23T18:43:29Z");
+
+/**
+ * The delay live trading had at `at`, for a record of what a member could have
+ * done that day (the forward test, the evening recap): the 15-minute contract
+ * for US equities until `LIVE_DELAY_LIFTED_AT`, none after. So lifting the
+ * delay never rewrites a day that had it. If live goes back to a delayed feed,
+ * this must change with it. An unknown time reads as delayed.
+ */
+export function liveFeedDelayMsAt(assetClass: AssetClass, at: Date | null): number {
+  if (assetClass === "crypto") return 0;
+  return at != null && at.getTime() >= LIVE_DELAY_LIFTED_AT ? 0 : CONTRACTUAL_EQUITY_DELAY_MS;
 }
 
 /**
@@ -380,15 +399,17 @@ export function delayedFillIndex(
 ): number {
   const next = signalIndex + 1;
   if (next >= bars.length) return -1;
-  if (!(args.delayMs > 0)) return next;
   const tf = timeframeForMinutes(args.intervalMinutes);
-  if (!tf) return -1;
-  const decision = replayDecisionAt(bars[signalIndex], tf, args.assetClass, args.delayMs);
-  let f = decision ? firstExecutableBarIndex(bars, decision, next) : -1;
+  let f = next;
+  if (args.delayMs > 0) {
+    if (!tf) return -1;
+    const decision = replayDecisionAt(bars[signalIndex], tf, args.assetClass, args.delayMs);
+    f = decision ? firstExecutableBarIndex(bars, decision, next) : -1;
+  }
   // A decision read on a regular-session bar that lands after the close fills
   // at the next regular session's open: a market order does not fill on a
-  // pre- or post-market bar (review of DATA-DELAY-001). Daily bars and crypto
-  // have no such hours.
+  // pre- or post-market bar, with or without a delay (review of
+  // DATA-DELAY-001). Daily bars and crypto have no such hours.
   if (f >= 0 && args.assetClass !== "crypto" && tf !== "1Day" && inRegularSession(bars[signalIndex].t)) {
     while (f < bars.length && !inRegularSession(bars[f].t)) f++;
     if (f >= bars.length) f = -1;

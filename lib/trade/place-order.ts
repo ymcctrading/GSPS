@@ -20,6 +20,7 @@ import { isRebuySignal, rebuyExtremeOf } from "@/lib/lifecycle/fromRebuy";
 import { threePoints } from "@/lib/gann/pointScale";
 import { syntheticDataRefusal } from "@/lib/data/feed-mode";
 import { readUserLossSeries } from "@/lib/risk/lossSeries";
+import { randomUUID } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import {
@@ -54,6 +55,7 @@ import {
   getAsset,
   getOpenOrdersNested,
   getPositions,
+  getOrderByClientId,
   placeOrder,
   type AlpacaAsset,
   type AlpacaCreds,
@@ -1426,6 +1428,16 @@ async function readLivePosition(
   }
 }
 
+/**
+ * Whether a failed send is the broker's own refusal, so no order exists: an
+ * answered 400, 401, 403, 404 or 422. A timeout, a rate limit, a server error
+ * or an unreadable reply isn't one, and neither is "this client order id was
+ * already used", which says the broker has the order.
+ */
+function brokerRefused(message: string): boolean {
+  return /failed \((?:400|401|403|404|422)\)/.test(message) && !/client_order_id/i.test(message);
+}
+
 async function placeLiveOrder(
   supabase: SupabaseClient,
   userId: string,
@@ -1804,9 +1816,13 @@ async function placeLiveChecked(
   if (closedRefused) return { status: 409, body: { ...closedRefused } };
   const submittedAt = Date.now();
 
+  // One id per order, sent once: the broker refuses a second order carrying
+  // it, and a reply that gets lost is looked up by it. Nothing here resends.
+  const clientOrderId = `gsps-live-${randomUUID()}`;
   let order: Awaited<ReturnType<typeof placeOrder>>;
   try {
     order = await placeOrder(connection.creds, {
+      clientOrderId,
       symbol: input.symbol.toUpperCase(),
       side: input.side,
       qty: input.qty,
@@ -1820,18 +1836,30 @@ async function placeLiveChecked(
     });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
-    await recordOrderExecution(userId, {
-      symbol: input.symbol,
-      assetClass: assetClassOf(input.symbol),
-      orderType: (useBracket ? "bracket" : orderType) as RecordedOrderType,
-      side: input.side,
-      quantity: input.qty,
-      requestedPrice: submittedLimitPrice,
-      brokerStatus: "rejected",
-      brokerErrorMsg: raw,
-      latencyMs: Date.now() - submittedAt,
-    });
-    return { status: 502, body: { error: `The broker refused this order — ${raw}`, code: "live_order_rejected" } };
+    const refused = brokerRefused(raw);
+    // Anything but a clear refusal can come after the broker took the order.
+    const reached = refused ? null : await getOrderByClientId(connection.creds, clientOrderId).catch(() => null);
+    if (!reached) {
+      if (!refused) console.error(`orders: live order ${clientOrderId} unconfirmed — ${raw}`);
+      await recordOrderExecution(userId, {
+        symbol: input.symbol,
+        assetClass: assetClassOf(input.symbol),
+        orderType: (useBracket ? "bracket" : orderType) as RecordedOrderType,
+        side: input.side,
+        quantity: input.qty,
+        requestedPrice: submittedLimitPrice,
+        brokerStatus: refused ? "rejected" : "error",
+        brokerErrorMsg: refused ? raw : `Unconfirmed (client order id ${clientOrderId}): ${raw}`,
+        latencyMs: Date.now() - submittedAt,
+      });
+      return refused
+        ? { status: 502, body: { error: `The broker refused this order — ${raw}`, code: "live_order_rejected" } }
+        : {
+            status: 502,
+            body: { error: "We couldn't confirm this order. Check your broker before trying again.", code: "live_order_unconfirmed" },
+          };
+    }
+    order = reached;
   }
 
   const { data: inserted, error: dbError } = await ledgerWriter(supabase)

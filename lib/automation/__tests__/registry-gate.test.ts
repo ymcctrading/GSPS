@@ -1,0 +1,158 @@
+/**
+ * The strategy registry at the two paths that place for a member or a tier
+ * account: plan automation (the Portfolio Manager goes through it) and the tier
+ * practice accounts. Placement is stubbed: what matters is whether it is reached.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { TIER_ORDER } from "@/lib/tiers";
+
+const h = vi.hoisted(() => ({
+  plan: null as Record<string, unknown> | null,
+  recommendations: [] as Record<string, unknown>[],
+  placed: vi.fn(async () => ({ status: 200, body: {}, orderId: "o1" })),
+}));
+
+vi.mock("@/lib/entitlements/policy", async () => ({
+  ...(await vi.importActual<object>("@/lib/entitlements/policy")),
+  getUserEntitlementPolicy: async () => ({ automationEnabled: true }),
+}));
+vi.mock("@/lib/lifecycle/store", async () => ({
+  ...(await vi.importActual<object>("@/lib/lifecycle/store")),
+  getTradePlan: async () => h.plan,
+}));
+vi.mock("@/lib/trade/place-order", async () => ({
+  ...(await vi.importActual<object>("@/lib/trade/place-order")),
+  placeSimulatedOrder: h.placed,
+}));
+vi.mock("@/lib/trade/kill-switch", async () => ({
+  ...(await vi.importActual<object>("@/lib/trade/kill-switch")),
+  killSwitchRefusal: () => null,
+}));
+vi.mock("@/lib/demo/practice", async () => ({
+  ...(await vi.importActual<object>("@/lib/demo/practice")),
+  findPracticeUserId: async () => "practice-1",
+}));
+vi.mock("@/lib/guided/service", async () => ({
+  ...(await vi.importActual<object>("@/lib/guided/service")),
+  hasLiveBrokerage: async () => false,
+  readGuidedAccount: async () => ({ openSymbols: [] }),
+  candidateSymbols: async () => ["AAPL"],
+  buildRecommendations: async () => ({ recommendations: h.recommendations, skipped: [] }),
+}));
+vi.mock("@/lib/guided/caps", async () => ({
+  ...(await vi.importActual<object>("@/lib/guided/caps")),
+  readCapUsage: () => ({ blockedReason: null, capitalHeldUsd: 0, openMarkets: [] }),
+}));
+
+import { activateAutomationProfile, authorizeAutomatedOrder } from "@/lib/automation/service";
+import { runDemoAutoTrade } from "@/lib/demo/auto-trade";
+
+function fake(executionMode: "paper" | "live") {
+  const events: { kind: string; detail: { reason?: string } }[] = [];
+  const profiles: unknown[] = [];
+  const profile = { profile_id: "p1", plan_id: "plan1", status: "active", execution_mode: executionMode, configuration: { allocatedDollarRisk: 100 } };
+  const client = {
+    from(table: string) {
+      const data =
+        table === "automation_profiles" ? profile : table === "profiles" ? { tier: "SYSTEM_MASTERY" } : null;
+      const q: Record<string, unknown> = {};
+      const latest = () => (table === "automation_events" ? (events.at(-1) ?? null) : data);
+      for (const k of ["select", "eq", "order", "limit", "gte"]) q[k] = () => q;
+      q.single = q.maybeSingle = async () => ({ data: latest(), error: null });
+      q.then = (r: (v: unknown) => unknown) => r({ data: [], error: null });
+      q.insert = (row: { kind: string; detail: { reason?: string } }) => {
+        if (table === "automation_events") events.push(row);
+        if (table === "automation_profiles") profiles.push(row);
+        return q;
+      };
+      return q;
+    },
+  } as unknown as SupabaseClient;
+  return { client, events, profiles };
+}
+
+const plan = (direction: "bullish" | "bearish") => ({
+  planId: "plan1", signalId: "scan-1", state: "armed", market: "us_equity", instrument: "AAPL", direction,
+  expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+  coordinates: { entryTrigger: 100, invalidation: direction === "bullish" ? 95 : 105, takeProfit1: direction === "bullish" ? 110 : 90, masterProfit: null },
+});
+const activation = (executionMode: "paper" | "live") =>
+  ({ planId: "plan1", automationMode: "system_plan", executionMode, configuration: { allocatedDollarRisk: 100 } }) as const;
+
+beforeEach(() => {
+  h.placed.mockClear();
+  h.plan = plan("bullish");
+});
+
+describe("plan automation", () => {
+  it("activates and places the structural plan on paper", async () => {
+    const { client, profiles } = fake("paper");
+    expect((await activateAutomationProfile(client, "u1", activation("paper"))).ok).toBe(true);
+    expect(profiles).toHaveLength(1);
+    expect(h.placed).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a live activation before anything is written", async () => {
+    const { client, profiles } = fake("live");
+    const r = await activateAutomationProfile(client, "u1", activation("live"));
+    expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/paper only/) });
+    expect(profiles).toHaveLength(0);
+    expect(h.placed).not.toHaveBeenCalled();
+  });
+
+  it("places nothing from a live activation made earlier, and logs why once", async () => {
+    const { client, events } = fake("live");
+    // The manager only ever retries an activation made before this rule, so the first refusal is a retry.
+    const first = await authorizeAutomatedOrder(client, "u1", "p1", { retry: true });
+    expect(first).toMatchObject({ authorized: false, reason: expect.stringMatching(/paper only/) });
+    await authorizeAutomatedOrder(client, "u1", "p1", { retry: true });
+    expect(events.map((e) => e.kind)).toEqual(["order_blocked"]);
+    expect(h.placed).not.toHaveBeenCalled();
+  });
+
+  it("refuses a live short too, with nothing written", async () => {
+    h.plan = plan("bearish");
+    const { client, profiles } = fake("live");
+    expect((await activateAutomationProfile(client, "u1", activation("live"))).ok).toBe(false);
+    expect(profiles).toHaveLength(0);
+  });
+
+  it("still holds a short for study", async () => {
+    h.plan = plan("bearish");
+    const { client } = fake("paper");
+    expect((await authorizeAutomatedOrder(client, "u1", "p1")).authorized).toBe(false);
+    expect(h.placed).not.toHaveBeenCalled();
+  });
+});
+
+describe("the tier practice accounts", () => {
+  const rec = (symbol: string, action: "buy" | "sell") => ({
+    symbol, action, qty: 10, currentPrice: 41, notionalUsd: 410,
+    why: { entry: 39.7, stopLoss: 37.74, takeProfit1: 44, masterProfit: 48 },
+  });
+
+  it.each(TIER_ORDER)("%s places the structural plan's buy and refuses a short", async (tier) => {
+    h.recommendations = [rec("AAPL", "buy"), rec("MSFT", "sell")];
+    const run = await runDemoAutoTrade(fake("paper").client, new Date(), tier);
+    expect(run.placed.map((p) => p.symbol)).toEqual(["AAPL"]);
+    expect(run.skipped).toEqual([{ symbol: "MSFT", reasons: ["Short sale is not available to automated trading."] }]);
+    expect(h.placed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a new automated path", () => {
+  it("can't place without the registry: every automated caller asks it, or is a listed exception", () => {
+    // A person's own button, and the owner's private option trader (see the registry's header).
+    const exceptions = ["app/api/guided/execute/route.ts", "lib/trade/sim-option-trader.ts"];
+    const callers = ["lib", "app"]
+      .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f}`))
+      .filter((f) => /\.tsx?$/.test(f) && !f.includes("__tests__") && f !== "lib/trade/place-order.ts")
+      .map((f) => ({ f, src: readFileSync(f, "utf8") }))
+      .filter(({ src }) => src.includes("placeSimulatedOrder(") && /automated: true/.test(src));
+    expect(callers.length).toBeGreaterThanOrEqual(5);
+    const ungated = callers.filter(({ src }) => !src.includes("autoTradeRefusal(")).map(({ f }) => f);
+    expect(ungated.sort()).toEqual(exceptions);
+  });
+});

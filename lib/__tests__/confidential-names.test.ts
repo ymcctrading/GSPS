@@ -38,6 +38,13 @@ describe("the pattern list", () => {
     const script = readFileSync(join(process.cwd(), "scripts/check-bundle-terms.mjs"), "utf8");
     for (const p of CONFIDENTIAL_NAME_PATTERNS) expect(script, p.source).toContain(p.source);
   });
+
+  it("shares the 2026-12-17 source names with the copy check", () => {
+    const script = readFileSync(join(process.cwd(), "scripts/check-banned-terms.mjs"), "utf8");
+    const added = CONFIDENTIAL_NAME_PATTERNS.filter((p) => /academy|monae/.test(p.source));
+    expect(added).toHaveLength(2);
+    for (const p of added) expect(script, p.source).toContain(p.source);
+  });
 });
 
 describe("intraday signals", () => {

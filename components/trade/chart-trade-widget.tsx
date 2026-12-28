@@ -6,6 +6,7 @@ import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatUsd, formatPct, cn } from "@/lib/utils";
+import { sendOrder } from "@/lib/trade/order-message";
 
 type Side = "buy" | "sell";
 type OrderKind = "market" | "limit";
@@ -121,10 +122,9 @@ function QuickTicket({
     setSubmitting(true);
     setFeedback(null);
     try {
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { reply, message } = await sendOrder(
+        "/api/orders",
+        {
           symbol,
           assetClass: "equity",
           side,
@@ -132,19 +132,14 @@ function QuickTicket({
           entryMode: kind === "limit" ? "advised" : "now",
           limitPrice: kind === "limit" ? limit : undefined,
           mode: "paper",
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ ok: false, text: data.error ?? `HTTP ${res.status}` });
-        return;
-      }
-      setFeedback({ ok: true, text: `Paper order placed — ${data.order?.status ?? "accepted"}.${typeof data.warning === "string" && data.warning ? ` ${data.warning}` : ""}` });
+        },
+        { mode: "paper", symbol, qty: quantity },
+      );
+      setFeedback({ ok: message.kind === "sent", text: message.text });
+      if (message.kind !== "sent") return;
       onFilled();
       // Let the confirmation land before the modal closes (longer when it carries a warning).
-      setTimeout(onClose, typeof data.warning === "string" && data.warning ? 6000 : 900);
-    } catch (err) {
-      setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      setTimeout(onClose, reply.body?.warning ? 6000 : 900);
     } finally {
       setSubmitting(false);
     }

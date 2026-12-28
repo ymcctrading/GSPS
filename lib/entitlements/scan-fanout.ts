@@ -20,6 +20,7 @@ import {
   getEnabledChannels,
   recordInAppNotification,
   recordNotificationDelivery,
+  type DeliveryChannel,
   type EntitledAlertPayload,
   type EntitledInvalidationPayload,
 } from "@/lib/entitlements/delivery";
@@ -350,39 +351,56 @@ export async function evaluateMonitorsAndNotify(
   }
 
   for (const { transitionId, symbol } of invalidatedWorthy) {
-    // A member holding the symbol on their own or the intraday plan's levels
-    // is told the break doesn't move their stop (lib/trade/level-source.ts).
-    const heldOn = await heldPositionLevelSource(service, args.profileId, symbol).catch(() => null);
-    const payload: EntitledInvalidationPayload = {
-      symbol,
-      verdict: "INVALIDATED",
-      ...(heldOn === "own" || heldOn === "intraday" ? { heldOn } : {}),
-    };
-    await recordInAppNotification(service, { transitionId, profileId: args.profileId, payload }).catch((err) => {
-      console.error(`evaluateMonitorsAndNotify: in-app invalidation notification not recorded for ${symbol} — ${String(err)}`);
-    });
-    for (const channel of channels) {
-      try {
-        const recorded = await recordNotificationDelivery(service, {
-          transitionId,
-          profileId: args.profileId,
-          channel,
-          idempotencyKey: `${transitionId}:${channel}`,
-          payload,
-        });
-        if (!recorded.recorded || !recorded.deliveryId) continue;
-        const outcome = await dispatchNotificationDelivery(service, {
-          deliveryId: recorded.deliveryId,
-          profileId: args.profileId,
-          enabledChannels: channels,
-        });
-        if (outcome.dispatched && outcome.status === "sent") sentCount += 1;
-      } catch (err) {
-        console.error(`evaluateMonitorsAndNotify: invalidation delivery failed for ${symbol}/${channel} — ${String(err)}`);
-      }
-    }
+    sentCount += await notifyBrokenSetup(service, { profileId: args.profileId, transitionId, symbol, channels });
   }
 
+  return sentCount;
+}
+
+/**
+ * Tells one member that a setup they were tracking broke: the bell always, then
+ * each channel they turned on. Shared by the scan above and the live stop sweep
+ * (`/api/monitors/invalidation-sweep`): whichever retires the monitor first
+ * sends it, since the other then sees no transition. Best-effort; returns the
+ * number of deliveries sent.
+ */
+export async function notifyBrokenSetup(
+  service: SupabaseClient,
+  args: { profileId: string; transitionId: string; symbol: string; channels: DeliveryChannel[] },
+): Promise<number> {
+  const { profileId, transitionId, symbol, channels } = args;
+  let sentCount = 0;
+  // A member holding the symbol on their own or the intraday plan's levels
+  // is told the break doesn't move their stop (lib/trade/level-source.ts).
+  const heldOn = await heldPositionLevelSource(service, profileId, symbol).catch(() => null);
+  const payload: EntitledInvalidationPayload = {
+    symbol,
+    verdict: "INVALIDATED",
+    ...(heldOn === "own" || heldOn === "intraday" ? { heldOn } : {}),
+  };
+  await recordInAppNotification(service, { transitionId, profileId, payload }).catch((err) => {
+    console.error(`notifyBrokenSetup: in-app invalidation notification not recorded for ${symbol} — ${String(err)}`);
+  });
+  for (const channel of channels) {
+    try {
+      const recorded = await recordNotificationDelivery(service, {
+        transitionId,
+        profileId,
+        channel,
+        idempotencyKey: `${transitionId}:${channel}`,
+        payload,
+      });
+      if (!recorded.recorded || !recorded.deliveryId) continue;
+      const outcome = await dispatchNotificationDelivery(service, {
+        deliveryId: recorded.deliveryId,
+        profileId,
+        enabledChannels: channels,
+      });
+      if (outcome.dispatched && outcome.status === "sent") sentCount += 1;
+    } catch (err) {
+      console.error(`notifyBrokenSetup: invalidation delivery failed for ${symbol}/${channel} — ${String(err)}`);
+    }
+  }
   return sentCount;
 }
 

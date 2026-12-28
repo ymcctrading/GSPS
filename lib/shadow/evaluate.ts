@@ -15,9 +15,9 @@
  *   scan, that trades into the buy zone (`tradedIntoBuyZone`)
  *   makes the entry a market order, filled at the open of the first bar after
  *   that bar could have been read: its close plus the feed's delay
- *   (`delayedFillIndex`, DATA-DELAY-001; two 15-minute bars after it under the
- *   15-minute equity delay, the next bar for crypto), as placement and the
- *   replays fill. A bar that closes through the stop first calls the plan off
+ *   (`delayedFillIndex`, DATA-DELAY-001; the next bar, or two 15-minute bars
+ *   after it for a US equity while live data ran 15 minutes late, until
+ *   2026-12-23, `liveFeedDelayMsAt`), as placement filled that day. A bar that closes through the stop first calls the plan off
  *   (`retired`), and so does the stop trading before the delayed fill, as the
  *   replay refuses it. A plan that sees
  *   neither by the end of its session never filled (`expired`, Q17: a plan
@@ -44,7 +44,7 @@ import { walkGannExit } from "@/lib/backtest/replay";
 import { tradedIntoBuyZone } from "@/lib/gann/entryTrigger";
 import { completedDailyBars, entryCrossedLevel } from "@/lib/trade/gann-exit-live";
 import { etDateKey } from "@/lib/market/session";
-import { delayedFillIndex, replayFeedDelayMs, sessionCloseAt } from "@/lib/data/timeliness";
+import { barCloseAt, delayedFillIndex, liveFeedDelayMsAt, sessionCloseAt } from "@/lib/data/timeliness";
 import { isStopBreachedByBar } from "@/lib/gann/stopBreach";
 import type { AssetClass } from "@/lib/types";
 import { regularSessionBars } from "@/lib/gann/intradayExit";
@@ -115,7 +115,7 @@ export interface ShadowWalkInput {
   maxHoldDays?: number;
   /** The instrument's class, which sets the feed's delay; a US equity when absent. */
   assetClass?: AssetClass;
-  /** The delay the fill waits out; the feed's contract for `assetClass` when absent (`replayFeedDelayMs`). */
+  /** The delay the fill waits out; what live had when the reaction bar closed, when absent (`liveFeedDelayMsAt`). */
   feedDelayMs?: number;
   /** The card's first target, for its good or bad call; no call is read without it. */
   tp1?: number | null;
@@ -218,7 +218,7 @@ function walkShadowEntryAndExit(input: ShadowWalkInput): ShadowOutcome & { fromI
   // from that decision, so a fill not yet among the session's bars is a trade
   // that is on with its price still to come.
   const assetClass = input.assetClass ?? "us_equity";
-  const delayMs = input.feedDelayMs ?? replayFeedDelayMs(assetClass);
+  const delayMs = input.feedDelayMs ?? liveFeedDelayMsAt(assetClass, barCloseAt(sessionBars[signal].t, SHADOW_EXECUTION_TIMEFRAME, assetClass));
   const f = delayedFillIndex(sessionBars, signal, { assetClass, delayMs, intervalMinutes: SHADOW_EXECUTION_MINUTES });
   const waited = sessionBars.slice(signal + 1, f < 0 ? sessionBars.length : f);
   // The stop traded while the delayed reader waited: refused, as the replay

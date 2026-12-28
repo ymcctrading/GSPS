@@ -58,6 +58,7 @@ import { readCapUsage } from "@/lib/guided/caps";
 import { resolveGuidedCaps } from "@/lib/guided/config";
 import { findPracticeUserId } from "@/lib/demo/practice";
 import type { PlatformTier } from "@/lib/tiers";
+import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
 
 export interface DemoAutoTradeResult {
   ran: boolean;
@@ -164,7 +165,14 @@ export async function runDemoAutoTrade(
   const toPlace = built.recommendations;
 
   const placed: DemoAutoTradeResult["placed"] = [];
+  const skipped = [...built.skipped];
   for (const rec of toPlace) {
+    // Only a strategy on the registry, for this account's tier, on paper.
+    const refusal = autoTradeRefusal({ strategy: planStrategy(rec.action === "buy" ? "bullish" : "bearish"), tier, mode: "paper" });
+    if (refusal) {
+      skipped.push({ symbol: rec.symbol, reasons: [refusal] });
+      continue;
+    }
     const result = await placeRecommendation(supabase, demoUserId, rec);
     if (result) placed.push(result);
   }
@@ -175,7 +183,7 @@ export async function runDemoAutoTrade(
     demoUserId,
     blockedReason: null,
     placed,
-    skipped: built.skipped,
+    skipped,
   };
 }
 

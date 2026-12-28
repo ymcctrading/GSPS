@@ -73,7 +73,7 @@
 import type { Bar } from "@/lib/types";
 import { isCryptoSymbol } from "@/lib/data/alpaca";
 import { etDateKey } from "@/lib/market/session";
-import { delayedFillIndex, replayFeedDelayMs, seriesSpacingMinutes } from "@/lib/data/timeliness";
+import { REPLAY_FEED_DELAY_MS, delayedFillIndex, seriesSpacingMinutes } from "@/lib/data/timeliness";
 import { atr } from "@/lib/analysis/pivots";
 import { computeGannEntryTrigger, tradedIntoBuyZone } from "@/lib/gann/entryTrigger";
 import { gannFirstTarget, gannOldLevels, targetPaysRisk } from "@/lib/scanner/intraday";
@@ -133,8 +133,9 @@ export interface IntradayReplayOptions {
    */
   scaleOut?: boolean;
   /**
-   * The data delay modeled (DATA-DELAY-001). Defaults to the feed's contract
-   * (`replayFeedDelayMs`); 0 reproduces runs made before 2026-10-28.
+   * The data delay modeled (DATA-DELAY-001). Defaults to none, as live
+   * (`REPLAY_FEED_DELAY_MS`, 2026-12-23); 15 minutes reproduces the US equity
+   * runs made from 2026-10-28 until then.
    */
   feedDelayMs?: number;
   /**
@@ -205,8 +206,8 @@ export function replayIntraday(symbol: string, allBars: Bar[], options: Intraday
     sessionPlans = false,
   } = options;
   const assetClass = isCryptoSymbol(symbol) ? "crypto" : "us_equity";
-  // The run's delay model: the feed's contract, never today's environment.
-  const feedDelayMs = options.feedDelayMs ?? replayFeedDelayMs(assetClass);
+  // The run's delay model: none, as live, never today's environment.
+  const feedDelayMs = options.feedDelayMs ?? REPLAY_FEED_DELAY_MS;
   // A US equity is read on its regular-session bars only, entries and exits
   // alike, as the live alerts (`lib/scanner/intraday.ts`, regular-session
   // bars) and exit managers (`lib/gann/intradayExit.ts`) read it; Gann reads
@@ -373,9 +374,9 @@ export function replayIntraday(symbol: string, allBars: Bar[], options: Intraday
 
       // A confirmed entry is a market order after the hold, filled at the open
       // of the first candle after the hold could be read: its close plus the
-      // feed's delay (DATA-DELAY-001, 2026-10-28; `delayedFillIndex`). Under
-      // the 15-minute equity delay on 15-minute bars that is the candle after
-      // this one. A stop that traded before then means no fill.
+      // feed's delay (DATA-DELAY-001, 2026-10-28; `delayedFillIndex`). With
+      // no delay that is this candle; under a 15-minute delay on 15-minute
+      // bars, the one after it. A stop that traded before then means no fill.
       const f = delayedFillIndex(bars, i - 1, { assetClass, delayMs: feedDelayMs, intervalMinutes: seriesMinutes });
       let stoppedFirst = f < 0;
       for (let k = i; !stoppedFirst && k < f; k++) if (isStopBreachedByBar(plan.direction, plan.stop, bars[k])) stoppedFirst = true;

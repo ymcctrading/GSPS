@@ -13,10 +13,12 @@ import { MARKET_DATA_UNAVAILABLE, SyntheticMarketDataError } from "@/lib/data/fe
 import { FULL_UNIVERSE_TOP, runMarketScan } from "@/lib/marketScan";
 import { afterResponse, discoveryRows, prefilterRows, writeLedger } from "@/lib/ledger/evaluationLedger";
 import { visibilityRank } from "@/lib/scan/listOrder";
+import { runWeekendCryptoScan } from "@/lib/scan/weekendCrypto";
 import { buildScanRows, describeDbError, persistDailyScans, publishRefusal } from "@/lib/scan/publish";
 import { persistCoarseTelemetry } from "@/lib/scan/telemetry";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { getUniversePolicy } from "@/lib/universe/policy";
+import { isWeekend } from "@/lib/market/calendar";
 import { etDateKey } from "@/lib/market/session";
 import { enqueueFanOut, toFanOutPayload } from "@/lib/entitlements/fanout-queue";
 import type { RankedSetup } from "@/lib/entitlements/result-selection";
@@ -87,6 +89,85 @@ async function resolveExtraSymbols(service: ReturnType<typeof createServiceClien
     console.warn(`market-scan: discovery/tracking symbols not resolved — ${describeDbError(err)}`);
     return [];
   }
+}
+
+/**
+ * What a scheduled run does for the members beyond publishing: records its
+ * Execute calls in the forward test and queues the per-member fan-out. Shared
+ * by the full scan and the weekend crypto scan; never throws. True when the
+ * fan-out was queued.
+ */
+async function recordAndQueueFanOut(
+  service: ReturnType<typeof createServiceClient>,
+  output: Pick<Awaited<ReturnType<typeof runMarketScan>>, "scanDate" | "bullish" | "bearish" | "fullScanResults">,
+): Promise<boolean> {
+  let fanOutQueued = false;
+  // The forward test records the Execute calls this run publishes. This
+  // scan is what fills the daily lists every 30 minutes, so a day the
+  // timed scheduled scans found nothing (2026-10-21: 11 Executes on the
+  // lists, none recorded) is still measured. A plan is one row a session
+  // (lib/shadow/record.ts), so the repeats cost nothing; evaluation stays
+  // with the scheduled scans. Best-effort: never fails the scan.
+  try {
+    const shadowStartedAt = Date.now();
+    const { recorded } = await recordShadowSignals(service, [...output.bullish, ...output.bearish], FAN_OUT_SOURCE);
+    console.log(`market-scan: shadow ${Date.now() - shadowStartedAt}ms — recorded ${recorded}`);
+  } catch (err) {
+    console.error(`market-scan: shadow signals not recorded — ${String(err)}`);
+  }
+  try {
+    const qualifying: RankedSetup<ScanResult>[] = [
+      ...output.bullish.map((r) => ({ side: "buy" as const, rank: visibilityRank(r), value: r })),
+      ...output.bearish.map((r) => ({ side: "sell" as const, rank: visibilityRank(r), value: r })),
+    ];
+    // Same "looked at and found nothing" distinction scheduled-scan.ts's
+    // fanOutToProfiles documents: a symbol this run's reduced universe
+    // never scanned at all is correctly left alone, not treated as a
+    // rejection.
+    const rejectedSymbols = new Set(
+      output.fullScanResults
+        .filter((r) => !r.error && (r.decision.outputState === "Reject" || r.direction === "none"))
+        .map((r) => r.symbol),
+    );
+
+    const { data: inserted, error: insertError } = await service
+      .from("scan_executions")
+      .insert({
+        profile_id: null,
+        source: FAN_OUT_SOURCE,
+        market_date_et: output.scanDate,
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        eligible_count: qualifying.length,
+        visible_count: qualifying.length,
+        result_fresh_as_of: new Date().toISOString(),
+      })
+      .select("id")
+      .single();
+
+    if (insertError || !inserted) {
+      console.error(`market-scan: scan execution not recorded for fan-out — ${insertError?.message}`);
+    } else {
+      // Queued, not run here: the scan finishes at about +42s to +48s, so
+      // the inline fan-out reached at most 6 of 24 members a run and none on
+      // most (2026-10-22). /api/scan-fanout is requested as the job is inserted (0158) and serves it,
+      // with its own budget (lib/entitlements/fanout-queue.ts).
+      const queueStartedAt = Date.now();
+      fanOutQueued = await enqueueFanOut(service, {
+        scanExecutionId: (inserted as { id: string }).id,
+        source: FAN_OUT_SOURCE,
+        payload: toFanOutPayload({
+          qualifying,
+          rejectedSymbols,
+          retired: retiredSignalsFrom(output.fullScanResults),
+        }),
+      });
+      console.log(`market-scan: fan-out queued=${fanOutQueued} in ${Date.now() - queueStartedAt}ms`);
+    }
+  } catch (err) {
+    console.error(`market-scan: profile fan-out not queued — ${String(err)}`);
+  }
+  return fanOutQueued;
 }
 
 /**
@@ -220,71 +301,7 @@ async function runAndPersist(options: { fanOutToProfiles: boolean } = { fanOutTo
   // failing, and must never block either.
   let fanOutQueued = false;
   if (options.fanOutToProfiles) {
-    // The forward test records the Execute calls this run publishes. This
-    // scan is what fills the daily lists every 30 minutes, so a day the
-    // timed scheduled scans found nothing (2026-10-21: 11 Executes on the
-    // lists, none recorded) is still measured. A plan is one row a session
-    // (lib/shadow/record.ts), so the repeats cost nothing; evaluation stays
-    // with the scheduled scans. Best-effort: never fails the scan.
-    try {
-      const shadowStartedAt = Date.now();
-      const { recorded } = await recordShadowSignals(service, [...output.bullish, ...output.bearish], FAN_OUT_SOURCE);
-      console.log(`market-scan: shadow ${Date.now() - shadowStartedAt}ms — recorded ${recorded}`);
-    } catch (err) {
-      console.error(`market-scan: shadow signals not recorded — ${String(err)}`);
-    }
-    try {
-      const qualifying: RankedSetup<ScanResult>[] = [
-        ...output.bullish.map((r) => ({ side: "buy" as const, rank: visibilityRank(r), value: r })),
-        ...output.bearish.map((r) => ({ side: "sell" as const, rank: visibilityRank(r), value: r })),
-      ];
-      // Same "looked at and found nothing" distinction scheduled-scan.ts's
-      // fanOutToProfiles documents: a symbol this run's reduced universe
-      // never scanned at all is correctly left alone, not treated as a
-      // rejection.
-      const rejectedSymbols = new Set(
-        output.fullScanResults
-          .filter((r) => !r.error && (r.decision.outputState === "Reject" || r.direction === "none"))
-          .map((r) => r.symbol),
-      );
-
-      const { data: inserted, error: insertError } = await service
-        .from("scan_executions")
-        .insert({
-          profile_id: null,
-          source: FAN_OUT_SOURCE,
-          market_date_et: output.scanDate,
-          started_at: new Date().toISOString(),
-          finished_at: new Date().toISOString(),
-          eligible_count: qualifying.length,
-          visible_count: qualifying.length,
-          result_fresh_as_of: new Date().toISOString(),
-        })
-        .select("id")
-        .single();
-
-      if (insertError || !inserted) {
-        console.error(`market-scan: scan execution not recorded for fan-out — ${insertError?.message}`);
-      } else {
-        // Queued, not run here: the scan finishes at about +42s to +48s, so
-        // the inline fan-out reached at most 6 of 24 members a run and none on
-        // most (2026-10-22). /api/scan-fanout is requested as the job is inserted (0158) and serves it,
-        // with its own budget (lib/entitlements/fanout-queue.ts).
-        const queueStartedAt = Date.now();
-        fanOutQueued = await enqueueFanOut(service, {
-          scanExecutionId: (inserted as { id: string }).id,
-          source: FAN_OUT_SOURCE,
-          payload: toFanOutPayload({
-            qualifying,
-            rejectedSymbols,
-            retired: retiredSignalsFrom(output.fullScanResults),
-          }),
-        });
-        console.log(`market-scan: fan-out queued=${fanOutQueued} in ${Date.now() - queueStartedAt}ms`);
-      }
-    } catch (err) {
-      console.error(`market-scan: profile fan-out not queued — ${String(err)}`);
-    }
+    fanOutQueued = await recordAndQueueFanOut(service, output);
   }
 
   return NextResponse.json({
@@ -302,6 +319,53 @@ async function runAndPersist(options: { fanOutToProfiles: boolean } = { fanOutTo
     persistError,
     fanOutQueued,
   });
+}
+
+/**
+ * The weekend run (`lib/scan/weekendCrypto.ts`): the crypto pairs alone, the
+ * stored stock and fund plans carried over untouched. Nobody waits on it.
+ */
+async function runCryptoAndPersist() {
+  const startedAt = Date.now();
+  if (!isWeekend(new Date())) {
+    return NextResponse.json({ skipped: "weekday: the full market scan reads the crypto pairs" });
+  }
+  const service = createServiceClient();
+  try {
+    const [{ universe }, modelVersion] = await Promise.all([
+      getUniversePolicy(service),
+      getActiveWeightSet()
+        .then((w) => w.version)
+        .catch(() => null),
+    ]);
+    const run = await runWeekendCryptoScan(service, universe, modelVersion);
+    const outcome = run.refusal
+      ? { persisted: false, count: 0, error: run.refusal }
+      : await persistDailyScans(service, run.scanDate, run.rows);
+    const scanErrors = run.scans.filter((r) => r.error).length;
+    if (outcome.error) console.error(`market-scan: weekend crypto ${run.scanDate} not saved — ${outcome.error} [scanErrors=${scanErrors}]`);
+    // Nothing read means nothing to tell a member.
+    const fanOutQueued =
+      scanErrors < run.scans.length &&
+      (await recordAndQueueFanOut(service, { scanDate: run.scanDate, bullish: run.bullish, bearish: [], fullScanResults: run.scans }));
+    console.log(`market-scan: weekend crypto ${run.scans.length} pairs, ${run.bullish.length} listed, ${Date.now() - startedAt}ms`);
+    return NextResponse.json({
+      scanDate: run.scanDate,
+      universeSize: run.scans.length,
+      scanErrors,
+      bullish: run.bullish.map((r) => ({ symbol: r.symbol, score: r.decision.score, state: r.decision.outputState })),
+      persisted: outcome.persisted,
+      persistedCount: outcome.count,
+      persistError: outcome.error,
+      fanOutQueued,
+    });
+  } catch (err) {
+    console.error(`market-scan: weekend crypto scan failed — ${describeDbError(err)}`);
+    if (err instanceof SyntheticMarketDataError) {
+      return NextResponse.json({ error: MARKET_DATA_UNAVAILABLE, code: "synthetic_market_data", persisted: false }, { status: 503 });
+    }
+    return NextResponse.json({ error: "weekend crypto scan failed", persisted: false }, { status: 502 });
+  }
 }
 
 /**
@@ -363,6 +427,7 @@ export async function GET(req: NextRequest) {
   if (!isCronAuthorized(req.headers.get("authorization"))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (req.nextUrl.searchParams.get("universe") === "crypto") return runCryptoAndPersist();
   schedulePremarketGapCheck("market-scan");
   return runAndPersist({ fanOutToProfiles: true });
 }

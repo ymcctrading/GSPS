@@ -19,6 +19,8 @@ export const CONFIDENTIAL_NAME_PATTERNS: readonly RegExp[] = [
   /bucholtz/i,
   /\b(planetary|heliocentric|geocentric|astrolog[a-z]*|ephemeris)\b/i,
   /Master Course|Tunnel Thru|Stock Selector|Observation of Cycles/i,
+  /level[ _-]?up[ _-]?trading[ _-]?academy|beginning[ _-]?basics[ _-]?(&|&amp;|and)[ _-]?nuggets/i,
+  /shanelle[ _-]?da.?monae|deandrea[ _-]?renee/i,
   new RegExp(`square${SEP}of${SEP}(nine|9|144|52|90|12|20)(?![0-9])`, "i"),
   new RegExp(`rule${SEP}of${SEP}three`, "i"),
   new RegExp(`seven${SEP}zones`, "i"),

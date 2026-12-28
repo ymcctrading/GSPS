@@ -51,7 +51,7 @@ Owner directives DATA-DELAY-001 and NOTIFY-FRESHNESS-001. Full record and covera
   - It needs both `MARKET_DATA_REALTIME=true` and `MARKET_DATA_REALTIME_VERIFIED_AT`, set by an operator after checking a live trade arrives within seconds.
   - The flag alone reads as delayed.
   - Never set either without the owner's go-ahead.
-  - Replays keep the contract's delay whatever the environment.
+  - Replays model no delay whatever the environment (`REPLAY_FEED_DELAY_MS`; owner, 2026-12-23, replacing the 15-minute default); `feedDelayMs` states 15 minutes for a run to compare.
   - **Fired 2026-12-08 (owner's go-ahead):** both variables are written by `deploy-render.yml` after the free IEX feed measured under a second late at 10:15 AM ET; details in `docs/DATA_DELAY_AND_FRESHNESS.md`. The 15Min execution timeframe is a separate override and is unchanged.
 
 ### Execution timeframe — reverted to 15Min early (2026-09-09 through 2026-09-17)

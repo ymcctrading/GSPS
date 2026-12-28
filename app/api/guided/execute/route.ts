@@ -65,11 +65,11 @@ export async function POST(req: NextRequest) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  if (!user) return NextResponse.json({ error: "Not signed in", code: "not_signed_in" }, { status: 401 });
 
   const parsed = ExecuteSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid recommendation id" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid recommendation id", code: "invalid_order" }, { status: 400 });
   }
 
   const halted = killSwitchRefusal();
@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
 
   const rec = data as RecommendationRow | null;
   if (!rec) {
-    return NextResponse.json({ error: "That recommendation no longer exists." }, { status: 404 });
+    return NextResponse.json({ error: "That recommendation no longer exists.", code: "recommendation_not_found" }, { status: 404 });
   }
   if (rec.status !== "shown") {
     return NextResponse.json(

@@ -9,8 +9,8 @@
  * Read by the owner-only `GET /api/shadow/daily` and nothing else: it is the
  * platform's unpublished record, shown to the owner's two accounts
  * (`lib/auth/owner.ts`) so the result can be checked before any live trading
- * or public figure. Every fill and exit in it is read with the feed's
- * 15-minute delay (DATA-DELAY-001, `delayedFillIndex`).
+ * or public figure. Every fill in it is read with the delay live
+ * data had then: 15 minutes until 2026-12-23, none since (`liveFeedDelayMsAt`).
  *
  * Rule versions are shown as their labels (`publicVersionLabel`), never the
  * internal names, since this leaves the server.

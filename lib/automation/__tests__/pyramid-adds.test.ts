@@ -7,7 +7,7 @@
  * that refuses the add would fail these tests.
  */
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Bar } from "@/lib/types";
 
@@ -19,6 +19,14 @@ vi.mock("@/lib/entitlements/policy", async () => {
     ...actual,
     getUserEntitlementPolicy: async () => ({ automationEnabled: true, proIntradayModuleEnabled: false, maxCorrelatedRiskGroups: "unlimited" }),
   };
+});
+// The registry refuses every add today (its test failed), so nothing below would
+// run. The mechanism is kept tested for when it is approved; the registry's own test
+// below runs the real registry.
+const registry = vi.hoisted(() => ({ real: false }));
+vi.mock("@/lib/automation/strategyRegistry", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/automation/strategyRegistry")>("@/lib/automation/strategyRegistry");
+  return { ...actual, autoTradeRefusal: (args: Parameters<typeof actual.autoTradeRefusal>[0]) => (registry.real ? actual.autoTradeRefusal(args) : null) };
 });
 vi.mock("@/lib/trade/kill-switch", async () => {
   const actual = await vi.importActual<typeof import("@/lib/trade/kill-switch")>("@/lib/trade/kill-switch");
@@ -383,6 +391,24 @@ describe("automated pyramid adds", () => {
     const line = tables.protocol_exits.find((r) => r.id === "line-1")!;
     expect(line.qty).toBe(180);
     expect((line.lots as unknown[]).length).toBe(3);
+  });
+});
+
+describe("the strategy registry", () => {
+  afterEach(() => {
+    registry.real = false;
+  });
+
+  it("places no add while adding to a winner is not available, and leaves the line as it was", async () => {
+    registry.real = true;
+    sim.quote = Math.round((trigger().trigger + 0.1) * 100) / 100;
+    const { client, tables } = seed();
+    const before = structuredClone(tables.protocol_exits);
+    const run = await placeAutomatedPyramidAdds(client, market(), NOW);
+    expect(run).toMatchObject({ lines: 0, placed: 0, errors: [] });
+    expect(run.notes.join(" ")).toMatch(/Adding to a winner is not available/);
+    expect(tables.protocol_exits).toEqual(before);
+    expect(tables.orders).toHaveLength(1);
   });
 });
 

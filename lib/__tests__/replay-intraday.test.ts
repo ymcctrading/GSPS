@@ -254,10 +254,9 @@ describe("replayIntraday", () => {
     const bars = zigzag(12, UP);
     const t = run(bars, { reactionEntry: true }).trades[0];
     const f = bars.findIndex((b) => b.t === t.openedAt);
-    // The closed bar the buy was decided on is two before the fill (the
-    // feed's 15-minute delay on 15-minute bars). Make it close through the
-    // stop, with the bars after it unchanged, so price reclaims the stop.
-    const broken = bars.map((b, k) => (k === f - 2 ? { ...b, c: t.stop * 0.999, l: Math.min(b.l, t.stop * 0.998) } : b));
+    // The closed bar the buy was decided on is the one before the fill (no feed
+    // delay, as live). Make it close through the stop, with the bars after it unchanged, so price reclaims the stop.
+    const broken = bars.map((b, k) => (k === f - 1 ? { ...b, c: t.stop * 0.999, l: Math.min(b.l, t.stop * 0.998) } : b));
     const again = run(broken, { reactionEntry: true, dailyBars: dailyFor(bars) });
     // Not bought on the reclaim: no trade on that plan's stop afterwards.
     expect(again.trades.some((x) => x.stop === t.stop)).toBe(false);

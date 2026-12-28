@@ -178,3 +178,12 @@ export function isTradingDay(date: Date = new Date()): boolean {
   if (isWeekend(date)) return false;
   return !isMarketHoliday(etDateKey(date));
 }
+
+/** The last New York trading day strictly before `dateKey`. */
+export function lastTradingDayBefore(dateKey: string): string {
+  // Noon UTC is the same calendar day in New York all year.
+  const d = new Date(`${dateKey}T12:00:00Z`);
+  do d.setUTCDate(d.getUTCDate() - 1);
+  while (!isTradingDay(d));
+  return etDateKey(d);
+}

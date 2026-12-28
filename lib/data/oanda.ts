@@ -22,9 +22,13 @@ interface OandaInstrument {
 }
 
 function oandaApiKey(): string {
-  const key = process.env.OANDA_API_KEY;
+  const key = process.env.OANDA_API_KEY?.trim();
   if (!key) {
     throw new Error("OANDA_API_KEY is not configured");
+  }
+  // A key pasted with a line break or a space can never be sent as a header.
+  if (/\s/.test(key)) {
+    throw new Error("OANDA_API_KEY is malformed: it contains a space or a line break");
   }
   return key;
 }

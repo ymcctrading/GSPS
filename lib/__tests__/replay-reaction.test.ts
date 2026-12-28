@@ -368,13 +368,13 @@ describe("replay entryRule: reaction at an old bottom (double or triple bottom)"
     };
     const early: Bar[] = Array.from({ length: 44 }, (_, i) => ({ ...above, t: stamp("2025-08-25", 0, i), v: 1000 }));
     const day: Bar[] = Array.from({ length: 6 }, (_, i) => ({ ...at(L - P / 4, 0.05), t: stamp(DAY, 14, i), v: 1000 }));
-    const r = replay("TEST", [...early, ...day], { targetR: 2, dailyBars: DAILY, feedDelayMs: 0 });
+    const r = replay("TEST", [...early, ...day], { targetR: 2, dailyBars: DAILY });
     expect(r.trades).toHaveLength(1);
     expect(r.trades[0].entry).toBeCloseTo(L - P / 4, 8);
     expect(r.trades[0].openedAt).toBe(day[1].t);
     // Under the 15-minute delay the first candle's close is read 15 minutes
     // later, so the market fill is the third candle's open (DATA-DELAY-001).
-    const delayed = replay("TEST", [...early, ...day], { targetR: 2, dailyBars: DAILY });
+    const delayed = replay("TEST", [...early, ...day], { targetR: 2, dailyBars: DAILY, feedDelayMs: 15 * 60_000 });
     expect(delayed.trades).toHaveLength(1);
     expect(delayed.trades[0].openedAt).toBe(day[2].t);
   });
