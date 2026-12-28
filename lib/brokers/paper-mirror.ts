@@ -222,6 +222,8 @@ export interface MirrorGate {
   /** Why opens are held, when `dayLossHold` is set (the account's own wording). */
   holdNote?: string;
   tradingHalted: boolean;
+  /** The owner has paused new copied lines on this account; exits and stops still run. */
+  opensPaused?: boolean;
   marketOpen: boolean;
   dayLossHold: boolean;
   now: number;
@@ -274,17 +276,19 @@ export function planMirrorActions(
   // Crypto trades around the clock and has no day-trade rule.
   const marketOpenFor = (symbol: string) => gate.marketOpen || isCryptoPair(symbol);
   const pdtHeld = (symbol: string) => gate.pdtOpenHold === true && !isCryptoPair(symbol);
-  const canOpen = (symbol: string) => !gate.tradingHalted && marketOpenFor(symbol) && !gate.dayLossHold && !pdtHeld(symbol);
+  const canOpen = (symbol: string) => !gate.tradingHalted && !gate.opensPaused && marketOpenFor(symbol) && !gate.dayLossHold && !pdtHeld(symbol);
   const openReason = (symbol: string) =>
     gate.tradingHalted
       ? "Trading is halted (TRADING_DISABLED)."
-      : !marketOpenFor(symbol)
-        ? "Market closed."
-        : gate.dayLossHold
-          ? (gate.holdNote ?? `Account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today.`)
-          : pdtHeld(symbol)
-            ? (gate.pdtNote ?? "Day trades used: no new opens under $25,000.")
-            : "Not opened.";
+      : gate.opensPaused
+        ? "New stock and crypto buys on the live account are paused by the owner."
+        : !marketOpenFor(symbol)
+          ? "Market closed."
+          : gate.dayLossHold
+            ? (gate.holdNote ?? `Account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today.`)
+            : pdtHeld(symbol)
+              ? (gate.pdtNote ?? "Day trades used: no new opens under $25,000.")
+              : "Not opened.";
   const mirroredSymbols = new Set(openMirror.map((m) => m.symbol));
   const today = nyDay(gate.now);
   const sellHeld = (m: MirrorLine) =>
@@ -948,6 +952,26 @@ export function scaleSimForLive(
 }
 
 /**
+ * True when the owner has paused new copied stock and crypto lines on the live
+ * account (owner, 2026-12-28: "stop the live stock trades. I desire for this
+ * money to be used towards options (and futures) for the forseeable future.").
+ * The newest of the two marker events decides, as the option plan's own pause
+ * does (`entriesPaused`, `option-plan.ts`); the two pauses are separate. It
+ * holds opens only: closes, reductions and stops on a held line still run.
+ */
+export async function mirrorOpensPaused(supabase: SupabaseClient): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("paper_mirror_events")
+    .select("action, created_at")
+    .eq("mode", "live")
+    .in("action", ["mirror_opens_paused", "mirror_opens_resumed"])
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  return data?.[0]?.action === "mirror_opens_paused";
+}
+
+/**
  * One mirror pass for the owner's paper account. Called in the Automated
  * Portfolio Manager's scheduled run, so it sees the book that run left.
  */
@@ -1204,6 +1228,8 @@ async function mirrorPass(
     gate = {
       disabled: false,
       tradingHalted: tradingDisabled(),
+      // An unreadable pause counts as paused: no buy on a failed read.
+      opensPaused: await mirrorOpensPaused(supabase).catch(() => true),
       marketOpen,
       // The equity floor still holds; a day's loss only warns (owner,
       // 2026-12-16: "the live trades should only give a warning. Never restrict.").
