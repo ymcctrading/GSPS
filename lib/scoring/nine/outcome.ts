@@ -69,7 +69,7 @@ export function nineFill(input: { entry: number; stop: number; tp1: number; indi
 }
 
 /** One walk from the fill to the close, read by the table's rows. `minutes` starts at the fill. */
-function walkOnce(input: { fill: number; entry: number; stop: number; tp1: number; mtp: number | null; minutes: Bar[]; daily: Bar[]; lock: StoredProfitLock | null }): NineWalk {
+function walkOnce(input: { fill: number; entry: number; stop: number; tp1: number; mtp: number | null; minutes: Bar[]; daily: Bar[]; monthly: readonly Bar[]; lock: StoredProfitLock | null }): NineWalk {
   const { fill, stop, tp1, minutes, daily, lock } = input;
   const walked = walkGannExit({
     bars: minutes,
@@ -87,7 +87,7 @@ function walkOnce(input: { fill: number; entry: number; stop: number; tp1: numbe
       stop,
       tp1,
       mtp: input.mtp,
-      allTimeHigh: allTimeHighBefore(daily),
+      allTimeHigh: allTimeHighBefore(daily, input.monthly),
     }),
   });
   const open = walked.reason === "held_to_limit" || walked.reason === "open_at_end";
@@ -118,12 +118,15 @@ export function nineWalks(input: {
   minutes: readonly Bar[];
   /** Daily bars; any on or after the session are ignored. */
   daily: readonly Bar[];
+  /** Monthly bars, for the all-time high; any of the session's month or later are ignored. */
+  monthly?: readonly Bar[];
 }): Record<NineStops, NineWalk> | null {
   const daily = input.daily.filter((b) => b.t.slice(0, 10) < input.sessionDay);
+  const monthly = (input.monthly ?? []).filter((m) => m.t.slice(0, 7) < input.sessionDay.slice(0, 7));
   const minutes = input.minutes.filter((b) => Date.parse(b.t) >= Date.parse(input.fill.at));
   const range = profitLockAtr(daily, input.sessionDay);
   if (range == null || minutes.length === 0) return null;
   const read = (lock: StoredProfitLock | null) =>
-    walkOnce({ fill: input.fill.price, entry: input.entry, stop: input.stop, tp1: input.tp1, mtp: input.mtp, minutes, daily, lock });
+    walkOnce({ fill: input.fill.price, entry: input.entry, stop: input.stop, tp1: input.tp1, mtp: input.mtp, minutes, daily, monthly, lock });
   return { today: read(null), quarter: read({ start: 0.25, atr: range }), half: read({ start: 0.5, atr: range }) };
 }

@@ -669,13 +669,16 @@ export async function scanTicker(
     // own log (lib/scoring/nine/record.ts). The holds are read on a setup that
     // scores in full, so any that fires is today's and not the score's; the
     // distance to the entry is that score's own gate, so it is left out here.
-    const nineSetup = readNineSetup({
-      trigger: gannTrigger,
-      sessions,
-      levels,
-      indicationShown: indicationShownBy(gannTrigger),
-      held: decide(undefined, { score: 9, outputState: "Execute", breakdown: [] }),
-    });
+    const nineSetup =
+      gannTrigger?.direction === "bullish" && levels
+        ? readNineSetup({
+            trigger: gannTrigger,
+            sessions,
+            levels,
+            indicationShown: indicationShownBy(gannTrigger),
+            held: decide(undefined, { score: 9, outputState: "Execute", breakdown: [] }),
+          })
+        : null;
 
     // ---- Signal and Regime Engine (lib/signals) — a separate decision layer
     // from the Gann/STRAT verdict above, never merged into it. This is a

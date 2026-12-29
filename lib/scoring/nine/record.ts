@@ -78,8 +78,27 @@ export type NineRow = NonNullable<ReturnType<typeof buildNineRow>>;
 export async function recordNineSetups(service: SupabaseClient, results: readonly ScanResult[], source: string): Promise<{ recorded: number; withdrawn: number }> {
   const out = { recorded: 0, withdrawn: 0 };
   try {
-    const read = new Map(results.filter((r) => !r.error && !isCryptoSymbol(r.symbol)).map((r) => [r.symbol.toUpperCase(), r]));
-    const rows = [...read.values()].map((r) => buildNineRow(r, source)).filter((r): r is NineRow => r !== null);
+    // The market scan reads some stocks twice, the second time with a side
+    // asked for: the first read with a buy setup is the row, and only a stock
+    // every read found without one is off the list.
+    const read = new Map<string, ScanResult[]>();
+    for (const r of results) {
+      // The sweep's stand-in for a scan that threw carries no symbol.
+      if (!r.symbol || isCryptoSymbol(r.symbol)) continue;
+      const symbol = r.symbol.toUpperCase();
+      read.set(symbol, [...(read.get(symbol) ?? []), r]);
+    }
+    const rows: NineRow[] = [];
+    const gone = new Map<string, string[]>();
+    for (const [symbol, reads] of read) {
+      const row = reads.map((r) => buildNineRow(r, source)).find((r) => r !== null);
+      if (row) {
+        rows.push(row);
+        continue;
+      }
+      const { session, phase } = ninePhase(reads[0].scannedAt, symbol);
+      if (phase === "pre_open" && reads.every((r) => !r.error)) gone.set(session, [...(gone.get(session) ?? []), symbol]);
+    }
 
     const before = rows.filter((r) => r.phase === "pre_open");
     if (before.length > 0) {
@@ -88,12 +107,6 @@ export async function recordNineSetups(service: SupabaseClient, results: readonl
       out.recorded += before.length;
     }
 
-    const planned = new Set(rows.map((r) => r.symbol));
-    const gone = new Map<string, string[]>();
-    for (const [symbol, r] of read) {
-      const { session, phase } = ninePhase(r.scannedAt, symbol);
-      if (phase === "pre_open" && !planned.has(symbol)) gone.set(session, [...(gone.get(session) ?? []), symbol]);
-    }
     for (const [session, symbols] of gone) {
       const { data, error } = await service
         .from(NINE_TABLE)
@@ -132,4 +145,17 @@ export async function recordNineSetups(service: SupabaseClient, results: readonl
     console.warn(`[nine-point] ${source} not logged: ${err instanceof Error ? err.message : String(err)}`);
   }
   return out;
+}
+
+/**
+ * The scheduled market scan's part. A run after the close reads bars only
+ * through the day before (`scanTicker`'s `sessions`), so its setups are not
+ * the next session's list: the overnight sweep's are.
+ */
+export async function recordNineScan(service: SupabaseClient, results: readonly ScanResult[]): Promise<void> {
+  const started = Date.now();
+  const current = results.filter((r) => ninePhase(r.scannedAt, r.symbol).session === etDateKey(new Date(r.scannedAt)));
+  if (current.length === 0) return;
+  const { recorded, withdrawn } = await recordNineSetups(service, current, "market_scan");
+  console.log(`[nine-point] market scan: ${recorded} rows, ${withdrawn} withdrawn in ${Date.now() - started}ms (after the response)`);
 }

@@ -488,9 +488,12 @@ const cache = new Map<string, CacheEntry>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const inFlight = new Map<string, { promise: Promise<any>; background: boolean }>();
 
-/** Drop expired entries so a long-lived server instance doesn't grow unbounded. */
+/**
+ * Drop expired entries on every store. An expired entry is never served, and
+ * waiting for 256 of them kept up to 255 whole bar pages in memory (2026-12-29:
+ * one nine-point pass over 150 stocks left 55 MB behind).
+ */
 function sweep(now: number) {
-  if (cache.size < 256) return;
   for (const [key, entry] of cache) {
     if (now - entry.at > entry.ttlMs) cache.delete(key);
   }

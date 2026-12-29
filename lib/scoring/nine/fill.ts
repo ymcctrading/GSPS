@@ -20,6 +20,12 @@ import { nineVerdict, type Reach } from "@/lib/scoring/nine/setup";
 export const MARKET_FUND = "DIA";
 /** Stocks read at a time, so six years of daily bars fit the server's memory. */
 const BATCH = 15;
+/**
+ * Rows a pass scores at most. The feed's reads stay in memory for 15 seconds
+ * (`lib/data/http.ts`), so this is what caps a pass at about 40 MB; the timer
+ * runs often enough to cover the night's list.
+ */
+export const ROWS_PER_PASS = 75;
 /** Calendar years of daily bars before the session's own: five of yearly extremes and one to stand on. */
 const HISTORY_YEARS = 6;
 /**
@@ -47,6 +53,22 @@ const COLUMNS =
   "session_date, symbol, phase, scanned_at, scored_at, reach, level_price, level_since, level_crossed, indication_shown, tp1_beyond_risk, holds";
 
 const day = (date: string) => new Date(`${date}T00:00:00Z`);
+
+/** How long one read of the scan's strength serves: the night's pass to the open, about 6 hours, and the evening's. */
+const PEERS_KEPT_MS = 12 * 3600_000;
+let kept: { sessionDay: string; at: number; peers: StrengthPeers } | null = null;
+
+/**
+ * `readPeers`, kept for the session it was read for: it is about 50 requests of
+ * the feed's 200 a minute, and nothing in it changes until the next close.
+ */
+async function peersFor(provider: MarketDataProvider, sessionDay: string): Promise<StrengthPeers> {
+  if (kept && kept.sessionDay === sessionDay && Date.now() - kept.at < PEERS_KEPT_MS) return kept.peers;
+  const peers = await readPeers(provider, sessionDay);
+  // A thin read is used, never kept.
+  if (peers.size >= LARGE_CAP_UNIVERSE.length * 0.9) kept = { sessionDay, at: Date.now(), peers };
+  return peers;
+}
 
 /** Each scanned stock's last close divided by last calendar year's high (table row 9). */
 export async function readPeers(provider: MarketDataProvider, sessionDay: string): Promise<StrengthPeers> {
@@ -95,7 +117,7 @@ export function mayScore(row: Pick<NineLogRow, "session_date" | "symbol" | "phas
   return row.session_date > today || (row.session_date === today && etParts(now).minutes < OPEN_MINUTES);
 }
 
-/** Scores the session's rows not scored since they were last scanned, until `deadline` (ms since epoch). */
+/** Scores up to `ROWS_PER_PASS` of the session's rows not scored since they were last scanned, until `deadline` (ms since epoch). */
 export async function scoreNineRows(
   service: SupabaseClient,
   sessionDay: string,
@@ -120,11 +142,12 @@ export async function scoreNineRows(
   const end = day(sessionDay);
   const start = day(`${Number(sessionDay.slice(0, 4)) - HISTORY_YEARS}-01-01`);
   const [peers, market] = await Promise.all([
-    readPeers(provider, sessionDay),
+    peersFor(provider, sessionDay),
     provider.fetchBars(MARKET_FUND, "1Day", new Date(end.getTime() - 400 * 86_400_000), end, "us_equity"),
   ]);
-  for (let i = 0; i < due.length && Date.now() < deadline; i += BATCH) {
-    const batch = due.slice(i, i + BATCH);
+  const pass = due.slice(0, ROWS_PER_PASS);
+  for (let i = 0; i < pass.length && Date.now() < deadline; i += BATCH) {
+    const batch = pass.slice(i, i + BATCH);
     const bars = await provider.fetchBarsBatch(batch.map((r) => r.symbol), "1Day", start, end, "us_equity");
     await Promise.all(
       batch.map(async (row) => {
