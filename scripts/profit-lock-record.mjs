@@ -71,6 +71,11 @@ try {
     if (error) throw new Error(`could not read protocol_exits: ${error.message}`);
     rows = [];
     for (const r of data) {
+      // The auto-trader's trades only: its orders carry the plan they came from.
+      if (!r.entry_order_id) continue;
+      const { data: entry, error: unread } = await db.from("orders").select("source_plan_id").eq("id", r.entry_order_id).maybeSingle();
+      if (unread) throw new Error(`could not read orders: ${unread.message}`);
+      if (!entry?.source_plan_id) continue;
       const prefs = await traderExitPrefs(db, r.user_id);
       const { style } = await positionExitStyle(db, prefs.styleHistory, r.created_at, r.entry_order_id, "id", r.symbol);
       rows.push({ ...r, intraday: style === "intraday", fast: style === "fast", protect_profits: prefs.protectProfits });

@@ -1,7 +1,7 @@
 /**
  * GSPS — /api/automation/paper-stops
  *
- * The one-minute pass on paper stock buys (migration 0178, `gsps-paper-stops`):
+ * The one-minute pass on the auto-trader's paper stock buys (migration 0178, `gsps-paper-stops`):
  * raises each trade's stop as it gains and closes the ones that came back to
  * it (`lib/trade/exit-manager-sim.ts#managePaperStockStops`). Reads nothing
  * outside the regular session. Paper only: it never talks to a broker.

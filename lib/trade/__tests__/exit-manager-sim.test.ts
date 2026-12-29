@@ -652,8 +652,8 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     });
   type Live = { lines?: unknown[] | "down"; contracts?: unknown[] | "down"; lock?: "free" | "held"; copiedOnRecheck?: boolean; claimError?: string };
   /** `stubSupabase` with the paper position, the live account's copies of it and the live copy's lock. */
-  const withLive = (plan: Record<string, unknown>, live: Live = {}, sourcePlanId: string | null = null) => {
-    const stub = stubSupabase(plan, sourcePlanId);
+  const withLive = (plan: Record<string, unknown>, live: Live = {}, sourcePlanId: string | null | "down" = "tp-1") => {
+    const stub = stubSupabase(plan, sourcePlanId === "down" ? null : sourcePlanId);
     const from = (stub.client as unknown as { from: (t: string) => Record<string, unknown> }).from;
     const lockWrites: unknown[] = [];
     const filters: unknown[][] = [];
@@ -668,11 +668,18 @@ describe("the raised stop (owner, 2026-12-28)", () => {
       from: (t: string) => {
         if (t === "protocol_exits") {
           const q = from(t);
+          q.in = () => q;
           const eq = q.eq as () => unknown;
           q.eq = (...a: unknown[]) => (filters.push(a), eq());
           const single = q.maybeSingle as () => Promise<unknown>;
           if (live.claimError) q.maybeSingle = async () => ({ data: null, error: { message: live.claimError } });
           else q.maybeSingle = single;
+          return q;
+        }
+        if (t === "orders") {
+          // The by-id lists read whose trade it is; a single read stays the stub's.
+          const q = from(t);
+          q.in = () => Promise.resolve(sourcePlanId === "down" ? { data: null, error: { message: "down" } } : { data: [{ id: "order-1", source_plan_id: sourcePlanId }], error: null });
           return q;
         }
         if (t === "profiles") {
@@ -818,14 +825,36 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     await manageSimulatedExits(client, "u");
     expect(updates.every((u) => !("stop_without_lock" in u) && !("profit_lock" in u))).toBe(true);
   });
-  it("the every-minute pass reads stock buys only, and stops at its budget", async () => {
+  it.each([
+    ["placed by hand", bought({ high_water: 103 }), null],
+    ["with levels attached by hand", bought({ high_water: 103, entry_order_id: null }), "tp-1"],
+  ])("a trade %s keeps today's stop: never raised, never sold on it", async (_w, plan, source) => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(plan, {}, source);
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(updates).toEqual([]);
+  });
+  it("a trade placed by hand whose stop had been raised gets today's stop back", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(raisedPlan(), {}, null);
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(updates[0]).toMatchObject({ applied_stop: 96, applied_stop_reason: "protocol", stop_without_lock: null });
+  });
+  it("when whose trade it is can't be read, the raised stop neither moves nor closes", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(raisedPlan(), {}, "down");
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(updates).toEqual([]);
+  });
+  it("the every-minute pass reads the auto-trader's stock buys only, and stops at its budget", async () => {
     quotePrice.mockResolvedValue(103);
-    const { client } = stubSupabase({ ...bought(), user_id: "u" });
-    expect(await managePaperStockStops(client)).toMatchObject({ accounts: 1, errors: [] });
-    const short = stubSupabase({ ...bought({ side: "short" }), user_id: "u" });
-    expect(await managePaperStockStops(short.client)).toMatchObject({ accounts: 0 });
+    const mine = { ...bought(), user_id: "u" };
+    expect(await managePaperStockStops(withLive(mine).client)).toMatchObject({ accounts: 1, errors: [] });
+    expect(await managePaperStockStops(withLive({ ...mine, side: "short" }).client)).toMatchObject({ accounts: 0, errors: [] });
+    expect(await managePaperStockStops(withLive(mine, {}, null).client)).toMatchObject({ accounts: 0, errors: [] });
+    expect(await managePaperStockStops(withLive(mine, {}, "down").client)).toMatchObject({ accounts: 0, errors: [expect.stringMatching(/auto-trader/)] });
     let t = 0;
-    const late = await managePaperStockStops(stubSupabase({ ...bought(), user_id: "u" }).client, () => (t += 20_000));
+    const late = await managePaperStockStops(withLive(mine).client, () => (t += 20_000));
     expect(late.accounts).toBe(0);
     expect(late.errors[0]).toMatch(/out of time/);
   });
