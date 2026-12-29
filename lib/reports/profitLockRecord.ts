@@ -1,5 +1,5 @@
 /**
- * The raised stop's paper record: each paper stock buy followed from its own
+ * The raised stop's paper record: each auto-trader paper stock buy followed from its own
  * fill three times, with today's stops, with the 1/4 start and with the 1/2
  * start (`lib/trade/profit-lock.ts`). The approved rule table, "How it gets
  * checked"; no other version is followed without the owner's yes.

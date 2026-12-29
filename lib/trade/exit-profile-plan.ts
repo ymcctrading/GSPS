@@ -219,7 +219,8 @@ export function profileIdFor(tier: Parameters<typeof exitProfileFor>[0], picked:
 /**
  * The `protocol_exits` columns a new paper plan takes at its fill: the
  * member's exit profile (`readProfileColumns`) and, on a stock buy, the raised
- * stop's start (`lib/trade/profit-lock.ts`). Every paper fill writes its plan
+ * stop's start (`lib/trade/profit-lock.ts`), which the exit manager uses on
+ * the auto-trader's trades only. Every paper fill writes its plan
  * through here. Never throws.
  */
 export async function profileColumnsFor(

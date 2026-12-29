@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The raised stop's paper record: every paper stock buy that carries a
+ * The raised stop's paper record: every auto-trader paper stock buy that carries a
  * `profit_lock`, followed from its own fill with today's stops, with the 1/4
  * start and with the 1/2 start (`lib/reports/profitLockRecord.ts`). Read-only:
  * it writes no row and places no order.
@@ -12,7 +12,8 @@
  *
  *   --plans  read the trades from this JSON file instead of the database: an
  *            array of `protocol_exits` rows, each with `intraday`, `fast` and
- *            `protect_profits` booleans added.
+ *            `protect_profits` booleans added. Whose trades they are isn't
+ *            checked: leave out any placed by hand.
  *
  * Not modelled: a stop or target edited by hand, shares sold by hand, bad-news
  * offers and a reversal's cover. Candles are one minute.
@@ -58,6 +59,7 @@ try {
   } else {
     const { serviceRoleKey } = await server.ssrLoadModule("/lib/supabase/service-key.ts");
     const { createClient } = await server.ssrLoadModule("@supabase/supabase-js");
+    const { autoTraderTrades } = await server.ssrLoadModule("/lib/trade/exit-manager-sim.ts");
     const { positionExitStyle, traderExitPrefs } = await server.ssrLoadModule("/lib/trade/exit-style.ts");
     const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, serviceRoleKey(), { auth: { persistSession: false } });
     const { data, error } = await db
@@ -71,6 +73,10 @@ try {
     if (error) throw new Error(`could not read protocol_exits: ${error.message}`);
     rows = [];
     for (const r of data) {
+      // The auto-trader's trades only: the same reading the exit manager uses.
+      const auto = await autoTraderTrades(db, [r]);
+      if (!auto) throw new Error("could not read whose trades these are");
+      if (!auto(r)) continue;
       const prefs = await traderExitPrefs(db, r.user_id);
       const { style } = await positionExitStyle(db, prefs.styleHistory, r.created_at, r.entry_order_id, "id", r.symbol);
       rows.push({ ...r, intraday: style === "intraday", fast: style === "fast", protect_profits: prefs.protectProfits });

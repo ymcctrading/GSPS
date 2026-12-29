@@ -650,10 +650,10 @@ describe("the raised stop (owner, 2026-12-28)", () => {
       symbol: "AMD", qty: 10, entry_price: 100, stop_loss: 96, applied_stop: 96, applied_stop_reason: "protocol", take_profit_1: 110, master_profit: 120,
       scale_out_qty: 0, master_qty: 0, runner_qty: 10, high_water: 100, entry_order_id: "order-1", profit_lock: { start: 0.25, atr: 4 }, stop_without_lock: null, ...over,
     });
-  type Live = { lines?: unknown[] | "down"; contracts?: unknown[] | "down"; lock?: "free" | "held"; copiedOnRecheck?: boolean; claimError?: string };
+  type Live = { lines?: unknown[] | "down"; contracts?: unknown[] | "down"; lock?: "free" | "held"; copiedOnRecheck?: boolean; claimError?: string; practice?: boolean };
   /** `stubSupabase` with the paper position, the live account's copies of it and the live copy's lock. */
-  const withLive = (plan: Record<string, unknown>, live: Live = {}, sourcePlanId: string | null = null) => {
-    const stub = stubSupabase(plan, sourcePlanId);
+  const withLive = (plan: Record<string, unknown>, live: Live = {}, sourcePlanId: string | null | "down" = "tp-1") => {
+    const stub = stubSupabase(plan, sourcePlanId === "down" ? null : sourcePlanId);
     const from = (stub.client as unknown as { from: (t: string) => Record<string, unknown> }).from;
     const lockWrites: unknown[] = [];
     const filters: unknown[][] = [];
@@ -668,6 +668,8 @@ describe("the raised stop (owner, 2026-12-28)", () => {
       from: (t: string) => {
         if (t === "protocol_exits") {
           const q = from(t);
+          q.in = () => q;
+          q.not = () => q;
           const eq = q.eq as () => unknown;
           q.eq = (...a: unknown[]) => (filters.push(a), eq());
           const single = q.maybeSingle as () => Promise<unknown>;
@@ -675,9 +677,16 @@ describe("the raised stop (owner, 2026-12-28)", () => {
           else q.maybeSingle = single;
           return q;
         }
+        if (t === "orders") {
+          // The by-id lists read whose trade it is; a single read stays the stub's.
+          const q = from(t);
+          q.in = () => Promise.resolve(sourcePlanId === "down" ? { data: null, error: { message: "down" } } : { data: [{ id: "order-1", source_plan_id: sourcePlanId }], error: null });
+          return q;
+        }
         if (t === "profiles") {
           const q: Record<string, unknown> = { maybeSingle: async () => ({ data: { tier: "PRACTICE" }, error: null }) };
           for (const m of ["select", "eq"]) q[m] = () => q;
+          q.in = async () => ({ data: [{ id: "u", is_demo: live.practice === true }], error: null });
           return q;
         }
         if (!["positions", "paper_mirror_lines", "paper_mirror_events", "paper_mirror_lock"].includes(t)) return from(t);
@@ -818,14 +827,44 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     await manageSimulatedExits(client, "u");
     expect(updates.every((u) => !("stop_without_lock" in u) && !("profit_lock" in u))).toBe(true);
   });
-  it("the every-minute pass reads stock buys only, and stops at its budget", async () => {
+  it.each([
+    ["placed by hand", bought({ high_water: 103 }), null],
+    ["with levels attached by hand", bought({ high_water: 103, entry_order_id: null }), "tp-1"],
+  ])("a trade %s keeps today's stop: never raised, never sold on it", async (_w, plan, source) => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(plan, {}, source);
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(updates).toEqual([]);
+  });
+  it("a practice account's automatic trade, which carries no plan, has its stop raised", async () => {
     quotePrice.mockResolvedValue(103);
-    const { client } = stubSupabase({ ...bought(), user_id: "u" });
-    expect(await managePaperStockStops(client)).toMatchObject({ accounts: 1, errors: [] });
-    const short = stubSupabase({ ...bought({ side: "short" }), user_id: "u" });
-    expect(await managePaperStockStops(short.client)).toMatchObject({ accounts: 0 });
+    const { client, updates } = withLive(bought(), { practice: true }, null);
+    await manageSimulatedExits(client, "u");
+    expect(updates[0]).toMatchObject({ applied_stop: 101.5, stop_without_lock: 96 });
+    const minute = withLive({ ...bought(), user_id: "u" }, { practice: true }, null);
+    expect(await managePaperStockStops(minute.client)).toMatchObject({ accounts: 1, errors: [] });
+  });
+  it("a trade placed by hand whose stop had been raised gets today's stop back", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(raisedPlan(), {}, null);
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(updates[0]).toMatchObject({ applied_stop: 96, applied_stop_reason: "protocol", stop_without_lock: null });
+  });
+  it("when whose trade it is can't be read, the raised stop neither moves nor closes", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(raisedPlan(), {}, "down");
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(updates).toEqual([]);
+  });
+  it("the every-minute pass reads the auto-trader's stock buys only, and stops at its budget", async () => {
+    quotePrice.mockResolvedValue(103);
+    const mine = { ...bought(), user_id: "u" };
+    expect(await managePaperStockStops(withLive(mine).client)).toMatchObject({ accounts: 1, errors: [] });
+    expect(await managePaperStockStops(withLive({ ...mine, side: "short" }).client)).toMatchObject({ accounts: 0, errors: [] });
+    expect(await managePaperStockStops(withLive(mine, {}, null).client)).toMatchObject({ accounts: 0, errors: [] });
+    expect(await managePaperStockStops(withLive(mine, {}, "down").client)).toMatchObject({ accounts: 0, errors: [expect.stringMatching(/auto-trader/)] });
     let t = 0;
-    const late = await managePaperStockStops(stubSupabase({ ...bought(), user_id: "u" }).client, () => (t += 20_000));
+    const late = await managePaperStockStops(withLive(mine).client, () => (t += 20_000));
     expect(late.accounts).toBe(0);
     expect(late.errors[0]).toMatch(/out of time/);
   });

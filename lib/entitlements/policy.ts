@@ -180,7 +180,7 @@ export type EntitlementPolicy = {
    */
   percentRiskCeilings: boolean;
   /**
-   * How far ahead a paper stock buy must be before its stop is raised to keep
+   * How far ahead an auto-trader paper stock buy must be before its stop is raised to keep
    * half the best gain, as a share of the stock's 14-session average true
    * range (owner, 2026-12-28: "1/4 for novice and pro, and 1/2 for expert and
    * wall st"; `lib/trade/profit-lock.ts`). Read once, at the fill.

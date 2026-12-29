@@ -1,8 +1,11 @@
 /**
- * The raised stop: a stock buy that is far enough ahead keeps half of its best
+ * The raised stop: an auto-trader stock buy that is far enough ahead keeps half of its best
  * gain (owner, 2026-12-28: "the autotrader should stop the trade in profit by
  * moving up the stop loss before “fading back to a small gain” should even be
- * allowed to happen."). Paper only until the owner gives a separate yes.
+ * allowed to happen."). Paper only until the owner gives a separate yes, and
+ * the auto-trader's trades only (owner, 2026-12-29: "I meant only the auto
+ * trader."): the exit manager reads whose trade it is (`autoTraderTrades`,
+ * `lib/trade/exit-manager-sim.ts`). A trade placed by hand keeps today's stop.
  * -----------------------------------------------------------------------------
  * The approved rule table, row by row:
  *   - Starts once the best price since the fill is above the fill by the
