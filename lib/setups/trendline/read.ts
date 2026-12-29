@@ -26,7 +26,7 @@ export const NO_TRENDLINE_BREAKS: TrendlineBreaks = { waiting: [], moreWaiting: 
 
 type Policy = Pick<EntitlementPolicy, "trendlineBreakVersion" | "maxDashboardSetupsPerScan">;
 
-const COLUMNS = "id, symbol, version, status, confirm_date, confirmed_at, last_bar, closed_through, closed_through_price, ended_on, state, updated_at";
+const COLUMNS = "id, symbol, version, status, confirm_date, confirmed_at, last_bar, closed_through, closed_through_price, last_price, ended_on, state, updated_at";
 
 async function read(service: SupabaseClient, policy: Policy, now: Date, symbol?: string): Promise<TrendlineBreakView[]> {
   const since = etDateKey(mostRecentClose(now));
@@ -46,7 +46,7 @@ async function read(service: SupabaseClient, policy: Policy, now: Date, symbol?:
       .map(toRow)
       // One that never had a first target was never shown, so its end isn't either.
       .filter((r) => r.setup.state.target != null)
-      .map(trendlineBreakView)
+      .map((r) => trendlineBreakView(r, now))
   );
 }
 

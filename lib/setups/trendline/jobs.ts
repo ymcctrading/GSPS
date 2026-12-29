@@ -189,6 +189,7 @@ async function pass(db: SupabaseClient, feed: Feed, day: string, closed: boolean
         lastBar: at.t,
         closedThrough: w.context.priorDate,
         closedThroughPrice: w.context.priorClose,
+        lastPrice: at.c,
         endedOn: offerable(st) ? null : day,
       };
       setup = advance(setup, daySeries(dailyBars.get(w.symbol) ?? [], done), new Map([[day, bars]]), closed ? null : day).setup;
@@ -262,7 +263,7 @@ export async function runNightlyPass(db: SupabaseClient, provider: MarketDataPro
           symbol,
           version: "close" as const,
           confirmedAt: closeAt,
-          setup: { state: st, confirmDate: basis, lastBar: closeAt, closedThrough: basis, closedThroughPrice: s.c[n - 1], endedOn: st.phase === "ended" ? basis : null },
+          setup: { state: st, confirmDate: basis, lastBar: closeAt, closedThrough: basis, closedThroughPrice: s.c[n - 1], lastPrice: s.c[n - 1], endedOn: st.phase === "ended" ? basis : null },
         });
       }
     }

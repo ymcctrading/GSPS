@@ -12,8 +12,8 @@ const ctx: SearchContext = {
 };
 const waiting = trendlineBreakView({
   id: 1, symbol: "ABC", version: "early", confirmedAt: "2026-03-03T15:35:00Z",
-  setup: { state: openSetup(ctx, { bar: 0, high: 104 }), confirmDate: "2026-03-03", lastBar: "2026-03-03T15:30:00Z", closedThrough: "2026-03-02", closedThroughPrice: 101, endedOn: null },
-});
+  setup: { state: openSetup(ctx, { bar: 0, high: 104 }), confirmDate: "2026-03-03", lastBar: "2026-03-03T15:30:00Z", closedThrough: "2026-03-02", closedThroughPrice: 101, lastPrice: 103, endedOn: null },
+}, new Date("2026-03-04T16:00:00Z"));
 
 describe("trendline breaks", () => {
   it("shows the levels closed, and what cancels the setup on its card", async () => {
@@ -22,6 +22,8 @@ describe("trendline breaks", () => {
     expect(screen.getByText(/\$118\.00/)).toBeInTheDocument();
     expect(screen.getByText(/2 more are waiting/)).toBeInTheDocument();
     expect(screen.getByText(/not been shown to do better than chance/)).toBeInTheDocument();
+    expect(screen.getByText("Checked through Mar 3, 10:35 AM ET")).toBeInTheDocument();
+    expect(screen.getByText(/The market has traded since then/)).toBeInTheDocument();
     expect(screen.queryByText("What cancels it")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /ABC/ }));
     await userEvent.click(screen.getByRole("button", { name: "Show the full card" }));

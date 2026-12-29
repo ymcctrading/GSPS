@@ -98,7 +98,8 @@ describe("the scheduled passes, run session by session", () => {
           await runSessionPass(null as never, provider, clock.now);
         }
       }
-      clock.now = etInstant(days[i], 1085);
+      // 10:12 PM in New York, and now and then past midnight: the last completed session is the same.
+      clock.now = etInstant(days[i], i % 3 ? 1332 : 1452);
       await runNightlyPass(null as never, provider, [...stocks.keys()], clock.now);
     }
     let compared = 0;
@@ -110,6 +111,7 @@ describe("the scheduled passes, run session by session", () => {
           if (!t.offered) break; // the live jobs don't wait on a setup with no first target, so the two may part here
           const r = live.find((x) => x.setup.confirmDate === days[t.confirm]);
           expect(r, `${symbol} ${version} ${days[t.confirm]}`).toBeDefined();
+          expect(r!.setup.lastPrice).toBeGreaterThan(0);
           if (t.state.phase !== "ended") continue; // still running when the history stops
           expect(r!.setup.state).toMatchObject({ entry: t.state.entry, exit: t.state.exit, halfPrice: t.state.halfPrice, filledOn: t.state.filledOn, ended: t.state.ended });
           compared++;

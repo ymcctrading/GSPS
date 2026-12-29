@@ -278,6 +278,7 @@ export type EndReason =
   | "target_first"
   | "closed_back"
   | "no_target"
+  | "opened_under_stop"
   | "data_gap"
   /** Bought, then sold. */
   | "stop"
@@ -409,7 +410,8 @@ export function applyBar(st: TrendlineState, bar: Pick<SlotBar, "o" | "h" | "l">
 
 function buy(st: TrendlineState, price: number, on: "dip" | "newHigh", bar: Pick<SlotBar, "l">, date: string): TrendlineState {
   // A gap through the stop is no buy, and neither is a price with no target that pays its risk.
-  const target = price > st.stop ? firstTarget(price, st.stop, st.tops) : null;
+  if (price <= st.stop) return end(st, "opened_under_stop");
+  const target = firstTarget(price, st.stop, st.tops);
   if (target == null) return end(st, "no_target");
   const open: TrendlineState = { ...st, phase: "open", entry: price, boughtOn: on, filledOn: date, target, tops: [] };
   return bar.l <= st.stop ? end(open, "stop", st.stop) : open;

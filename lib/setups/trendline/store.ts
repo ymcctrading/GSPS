@@ -1,5 +1,5 @@
 /**
- * Where the trendline break setups are kept between runs (migration 0179):
+ * Where the trendline break setups are kept between runs (migration 0181):
  * `trendline_setups`, one row a confirmed setup and version, and
  * `trendline_watch`, what each watched stock needs known for the next session.
  * Service role only: members read through `read.ts`, which decides the version
@@ -22,7 +22,7 @@ export interface SetupRow {
 /** PostgREST's default max rows. */
 const PAGE = 1000;
 const WRITE_BATCH = 200;
-const COLUMNS = "id, symbol, version, status, confirm_date, confirmed_at, last_bar, closed_through, closed_through_price, ended_on, state, updated_at";
+const COLUMNS = "id, symbol, version, status, confirm_date, confirmed_at, last_bar, closed_through, closed_through_price, last_price, ended_on, state, updated_at";
 
 export function toRow(r: Record<string, unknown>): SetupRow {
   return {
@@ -37,6 +37,7 @@ export function toRow(r: Record<string, unknown>): SetupRow {
       lastBar: new Date(String(r.last_bar)).toISOString(),
       closedThrough: String(r.closed_through),
       closedThroughPrice: Number(r.closed_through_price),
+      lastPrice: Number(r.last_price),
       endedOn: r.ended_on == null ? null : String(r.ended_on),
     },
   };
@@ -48,6 +49,7 @@ function columnsOf(s: LiveSetup, now: Date) {
     last_bar: s.lastBar,
     closed_through: s.closedThrough,
     closed_through_price: s.closedThroughPrice,
+    last_price: s.lastPrice,
     ended_on: s.endedOn,
     resume_after: s.state.phase === "ended" ? resumeAfter(s) : null,
     state: s.state,

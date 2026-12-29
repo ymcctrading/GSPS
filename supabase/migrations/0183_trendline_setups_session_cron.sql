@@ -4,7 +4,7 @@
 -- closes. 13-21 UTC covers the session in standard and daylight time; the
 -- route returns at once outside it.
 --
--- DEPLOY ORDER: apply after 0180, and only once the server has room for a call
+-- DEPLOY ORDER: apply after 0182, and only once the server has room for a call
 -- every 5 minutes of the session (docs/THIRD_PARTY_LIMITS.md). Until then the
 -- evening pass alone keeps the setups right, a session late, and still finds
 -- the session's earlier confirmations, after the close.

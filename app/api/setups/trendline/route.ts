@@ -1,7 +1,7 @@
 /**
  * GSPS — /api/setups/trendline?pass=session|nightly: the scheduled passes that
  * find the trendline break setups and carry them forward
- * (lib/setups/trendline/jobs.ts; migration 0180). Off every member's path:
+ * (lib/setups/trendline/jobs.ts; migrations 0182 and 0183). Off every member's path:
  * nobody waits on it, and it places no order.
  */
 

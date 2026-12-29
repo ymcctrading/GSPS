@@ -25,6 +25,8 @@ export interface LiveSetup {
   /** The last session closed out, and its close: a later split is scaled out by it. */
   closedThrough: string;
   closedThroughPrice: number;
+  /** The last price read: the close of the last bar applied, or of the session closed out. */
+  lastPrice: number;
   endedOn: string | null;
 }
 
@@ -111,7 +113,8 @@ export function advance(setup: LiveSetup, daily: DaySeries, sessions: Map<string
   const at = daily.dates.indexOf(cur.closedThrough);
   if (at < 0) return { setup: cur, held: `no daily bar for ${cur.closedThrough}` };
   if (!sameScale(cur.closedThroughPrice, daily.c[at])) {
-    cur = { ...cur, state: rescale(cur.state, daily.c[at] / cur.closedThroughPrice), closedThroughPrice: daily.c[at] };
+    const factor = daily.c[at] / cur.closedThroughPrice;
+    cur = { ...cur, state: rescale(cur.state, factor), closedThroughPrice: daily.c[at], lastPrice: cur.lastPrice * factor };
   }
   const days = daily.dates.slice(at + 1);
   const lastDone = days[days.length - 1] ?? cur.closedThrough;
@@ -125,19 +128,20 @@ export function advance(setup: LiveSetup, daily: DaySeries, sessions: Map<string
     if (completed && all.length === 0) return { setup: cur, held: `no 5-minute bars for ${date}` };
     let st = cur.state;
     if (date !== cur.confirmDate) st = startSession(st, dayNumber(date) - dayNumber(daily.dates[p - 1]), daily.c[p - 1]);
-    let lastBar = cur.lastBar;
+    let { lastBar, lastPrice } = cur;
     for (const b of all) {
       if (st.phase === "ended") break;
       if (b.t <= lastBar) continue;
       st = applyBar(st, b, date);
       lastBar = b.t;
+      lastPrice = b.c;
     }
     if (completed && st.phase !== "ended") st = closeSession(st, daily, p, daily.dates.slice(0, p + 1).filter((d) => d > cur.confirmDate).length);
     cur = {
       ...cur,
       state: st,
       lastBar,
-      ...(completed ? { closedThrough: date, closedThroughPrice: daily.c[p] } : {}),
+      ...(completed ? { closedThrough: date, closedThroughPrice: daily.c[p], lastPrice: daily.c[p] } : { lastPrice }),
       endedOn: st.phase === "ended" ? date : null,
     };
     if (st.phase === "ended") break;

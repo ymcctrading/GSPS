@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { trendlineBreakView } from "../card";
 import { openSetup, type SearchContext, type TrendlineState } from "../engine";
 import { getEntitlementPolicy } from "@/lib/entitlements/policy";
+import type { LiveSetup } from "../live";
 import { getTrendlineBreaks } from "../read";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -10,11 +11,11 @@ const ctx: SearchContext = {
   tops: [118, 130], priorDate: "2026-03-02", priorClose: 101,
 };
 const waiting = openSetup(ctx, { bar: 0, high: 104 });
-const view = (state: TrendlineState) =>
+const view = (state: TrendlineState, setup: Partial<LiveSetup> = {}, now = "2026-03-03T15:40:00Z") =>
   trendlineBreakView({
     id: 1, symbol: "ABC", version: "early", confirmedAt: "2026-03-03T15:35:00Z",
-    setup: { state, confirmDate: "2026-03-03", lastBar: "2026-03-03T15:30:00Z", closedThrough: "2026-03-02", closedThroughPrice: 101, endedOn: null },
-  });
+    setup: { state, confirmDate: "2026-03-03", lastBar: "2026-03-03T15:30:00Z", closedThrough: "2026-03-02", closedThroughPrice: 101, lastPrice: 103, endedOn: null, ...setup },
+  }, new Date(now));
 const open: TrendlineState = { ...waiting, phase: "open", entry: 101, boughtOn: "dip", filledOn: "2026-03-03", tops: [] };
 const textOf = (v: ReturnType<typeof view>) => [v.statusLabel, v.confirmed, v.model.synopsis, ...v.notes.flatMap((n) => [n.title, ...n.items])].join(" ");
 
@@ -26,14 +27,50 @@ describe("the card", () => {
     expect(v.notes.map((n) => n.title)).toEqual(["Two ways in, take only the first", "What cancels it", "After you buy"]);
     expect(textOf(v)).toContain("No buy within 10 more sessions.");
   });
-  it("shows the stop in force after the buy, and the sale at the next open", () => {
+  it("shows the stop in force after the buy", () => {
     expect(view({ ...open, protecting: true, stopNow: 105 }).model.levels.stop).toBe(105);
-    expect(view({ ...open, sellAtOpen: true })).toMatchObject({ statusLabel: "Sell at the next open", notes: [] });
+  });
+  // Only the evening pass has run: everything stands as of the close on Friday, March 6.
+  const evening = { closedThrough: "2026-03-06", lastBar: "2026-03-06T20:55:00Z" };
+  const MONDAY_11AM = "2026-03-09T15:00:00Z"; // the first session on daylight time
+  it("says how far its prices go, and what to check once the market has traded since", () => {
+    const night = view(waiting, evening, "2026-03-08T02:45:00Z");
+    expect(night).toMatchObject({ checked: "Checked through the close on Mar 6", behind: null });
+    const midSession = view(waiting, evening, MONDAY_11AM);
+    expect(midSession.checked).toBe("Checked through the close on Mar 6");
+    expect(midSession.behind).toContain("check whether price has already reached a buy price, the first target or the stop");
+    expect(view(open, evening, MONDAY_11AM).behind).toContain("the stop or the first target");
+    expect(view(waiting).checked).toBe("Checked through Mar 3, 10:35 AM ET");
+    expect(view(waiting).behind).toBeNull();
+  });
+  it("names the open to sell at, and says when it has passed", () => {
+    const st = { ...open, sellAtOpen: true };
+    const before = view(st, evening, "2026-03-09T13:29:00Z");
+    expect(before).toMatchObject({ statusLabel: "Sell at the open on Mar 9", notes: [] });
+    expect(before.model.synopsis).toContain("Sell at the open on Mar 9.");
+    const after = view(st, evening, MONDAY_11AM);
+    expect(after.statusLabel).toBe("Sale was due at the open on Mar 9");
+    expect(after.model.synopsis).toContain("which has passed");
+  });
+  it("doesn't call it a dip when price is already under the buy price", () => {
+    // The line at $100, a close at $100.40 after a high of $100.60.
+    const st = openSetup({ ...ctx, line: 100, highSinceBreak: 0, breakDay: true }, { bar: 0, high: 100.6 });
+    expect(st.newHigh).toBeLessThan(st.dip);
+    const v = view(st, { ...evening, lastPrice: 100.4 }, "2026-03-08T02:45:00Z");
+    expect(v.entryOrLower).toBe(true);
+    expect(v.model.synopsis).toMatch(/Buy at the open on Mar 9, at \$101\.\d\d or lower\./);
+    expect(textOf(v)).not.toMatch(/dip|new high/i);
+    // In the session the next price is the one to buy at, whatever the hour of the next open.
+    expect(view(st, { lastPrice: 100.4 }).model.synopsis).toMatch(/Buy at \$101\.\d\d or lower\./);
+    // Back over the buy price: the dip again, and still no "new high" under it.
+    const over = view(st, { ...evening, lastPrice: 103 }, "2026-03-08T02:45:00Z");
+    expect(over.model.synopsis).toContain("Buy on a dip");
+    expect(textOf(over)).not.toMatch(/new high/i);
   });
   it("claims nothing about results and names no source", () => {
     const states: TrendlineState[] = [
       waiting, { ...waiting, newHighTarget: null }, open, { ...open, halfSold: true, protecting: true }, { ...open, sellAtOpen: true },
-      ...(["expired", "target_first", "closed_back", "no_target", "data_gap", "stop", "raised_stop", "fell_back"] as const).map((ended) => ({ ...open, phase: "ended" as const, ended })),
+      ...(["expired", "target_first", "closed_back", "no_target", "opened_under_stop", "data_gap", "stop", "raised_stop", "fell_back"] as const).map((ended) => ({ ...open, phase: "ended" as const, ended })),
     ];
     for (const s of states) expect(textOf(view(s))).not.toMatch(/\bwin(s|ning)?\b|profit|%|gann|guarantee|undefined|null|NaN/i);
   });
@@ -45,7 +82,7 @@ describe("which version a member sees", () => {
     const asked: unknown[][] = [];
     const row = (id: number) => ({
       id, symbol: `A${id}`, version: "close", confirm_date: "2026-03-03", confirmed_at: "2026-03-03T21:00:00Z", last_bar: "2026-03-03T21:00:00Z",
-      closed_through: "2026-03-03", closed_through_price: 101, ended_on: null, state: waiting, updated_at: "2026-03-03T23:00:00Z",
+      closed_through: "2026-03-03", closed_through_price: 101, last_price: 103, ended_on: null, state: waiting, updated_at: "2026-03-03T23:00:00Z",
     });
     const q: Record<string, unknown> = { then: (ok: (v: unknown) => void) => ok({ data: Array.from({ length: 8 }, (_, i) => row(i + 1)), error: null }) };
     for (const m of ["select", "eq", "or", "order", "limit"]) q[m] = (...a: unknown[]) => (asked.push([m, ...a]), q);

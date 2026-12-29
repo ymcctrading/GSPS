@@ -126,7 +126,7 @@ describe("rows 5 to 7: the buy", () => {
     expect(closeSession(setup(), daysOf([101, 103]), 1, LIVE_SESSIONS)).toMatchObject({ ended: "expired" });
   });
   it("buys nothing on a gap through the stop", () => {
-    expect(applyBar(setup(), { o: 80, h: 81, l: 79 }, day)).toMatchObject({ phase: "ended", ended: "no_target", entry: null });
+    expect(applyBar(setup(), { o: 80, h: 81, l: 79 }, day)).toMatchObject({ phase: "ended", ended: "opened_under_stop", entry: null });
   });
   it("ends on a long gap in the data", () => {
     expect(startSession(setup(), 10, 101).phase).toBe("waiting");

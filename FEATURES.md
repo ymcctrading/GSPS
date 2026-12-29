@@ -187,8 +187,10 @@ GSPS is a comprehensive trading application built with Next.js, Supabase, and Al
 - **Trendline Breaks**: Stocks in a long decline that broke up through their
   falling trendline, with an entry, a stop, a first target and what cancels
   each. Also on the stock's own page. Not scored, not traded automatically and
-  labelled as unproven. Expert and Wall Street see a break confirmed during the
-  session; Novice and Pro see it confirmed at the close
+  labelled as unproven. Novice and Pro see a break confirmed at the close; Expert
+  and Wall Street get the earlier confirmation, on a 5-minute bar during the
+  session. For now all are checked once, each evening, and each card says when
+  it was last checked
 - **Fed Meetings Calendar**: The Federal Reserve's scheduled policy meetings on
   the Dashboard, and a note on a symbol's page in the week of a meeting. Dates
   only, from the Fed's own published calendar

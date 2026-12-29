@@ -25,6 +25,8 @@ create table if not exists public.trendline_setups (
   -- the last session closed out, and its close: a later split is scaled out by it
   closed_through date not null,
   closed_through_price numeric not null,
+  -- the last price read: the close of the last bar applied
+  last_price numeric not null,
   ended_on date,
   -- the last session a finished setup used up
   resume_after date,
