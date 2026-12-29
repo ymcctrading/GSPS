@@ -28,8 +28,8 @@ export interface TrendlineBreakView {
   checked: string;
   /** Said when the market has traded since then: what the member has to look at themselves. */
   behind: string | null;
-  /** True when price is already under the buy price, so the entry is a most, not a level to wait for. */
-  entryOrLower: boolean;
+  /** The entry in words, when one price would mislead: "$101.66 or lower", or "at the open on Dec 29". Null otherwise. */
+  entryText: string | null;
   model: SetupCardModel;
   notes: { title: string; items: string[] }[];
 }
@@ -85,7 +85,10 @@ function checkedThrough(s: LiveSetup, now: Date): Checked {
 export function trendlineBreakView(row: { id: number; symbol: string; version: "early" | "close"; confirmedAt: string; setup: LiveSetup }, now = new Date()): TrendlineBreakView {
   const st = row.setup.state;
   const seen = checkedThrough(row.setup, now);
-  const under = st.phase === "waiting" && row.setup.lastPrice <= st.dip;
+  const waiting = st.phase === "waiting";
+  // The new high is under the buy price: whichever side of it the next price is, that is the buy.
+  const either = waiting && st.newHigh <= st.dip;
+  const under = waiting && row.setup.lastPrice <= st.dip;
   const status: TrendlineStatus = st.phase === "waiting" ? "waiting" : st.phase === "open" ? "bought" : "ended";
   const confirmed = row.version === "early" ? `Confirmed ${TIME.format(new Date(row.confirmedAt))} ET` : `Confirmed at the close on ${dayText(row.setup.confirmDate)}`;
   const statusLabel =
@@ -102,14 +105,14 @@ export function trendlineBreakView(row: { id: number; symbol: string; version: "
     confirmed,
     checked: seen.text,
     behind: behindOf(st, seen),
-    entryOrLower: under,
-    notes: notesOf(st, under, seen),
+    entryText: either ? nextPrice(seen) : under ? `${priceUsd(st.dip)} or lower` : null,
+    notes: notesOf(st, under, either, seen),
     model: {
       symbol: row.symbol,
       side: "buy",
       price: null,
       // After the buy the entry is the price paid and the stop is the one in force.
-      levels: { entry: st.entry ?? st.dip, stop: st.stopNow, tp1: st.target, mtp: null },
+      levels: { entry: either ? null : (st.entry ?? st.dip), stop: st.stopNow, tp1: st.target, mtp: null },
       verdict: statusLabel,
       checks: [],
       stateNote: null,
@@ -118,7 +121,7 @@ export function trendlineBreakView(row: { id: number; symbol: string; version: "
       continuation: false,
       resting: null,
       setAsideNote: null,
-      synopsis: synopsisOf(st, under, seen),
+      synopsis: synopsisOf(st, under, either, seen),
       tickerHref: tickerHref(row.symbol),
     },
   };
@@ -135,16 +138,18 @@ function behindOf(st: TrendlineState, seen: Checked): string | null {
 const buyUnder = (st: TrendlineState, seen: Checked) =>
   seen.atClose ? `Buy at the open on ${dayText(seen.nextOpenOn)}, at ${priceUsd(st.dip)} or lower` : `Buy at ${priceUsd(st.dip)} or lower`;
 
-/** A new high under the buy price is no second way in. */
-const newHighApplies = (st: TrendlineState) => st.newHigh > st.dip;
+const nextPrice = (seen: Checked) => (seen.atClose ? `at the open on ${dayText(seen.nextOpenOn)}` : "at the next price");
 
-function synopsisOf(st: TrendlineState, under: boolean, seen: Checked): string {
+function synopsisOf(st: TrendlineState, under: boolean, either: boolean, seen: Checked): string {
   const what = "Price broke up through the falling trendline of a long decline.";
   if (st.phase === "ended") {
     return st.entry == null ? `${what} ${ENDED[st.ended!]}` : `Bought at ${priceUsd(st.entry)}. ${ENDED[st.ended!]}`;
   }
   if (st.phase === "waiting") {
-    const high = st.newHighTarget != null && newHighApplies(st) ? `, or on a new high at ${priceUsd(st.newHigh)}, whichever comes first` : "";
+    if (either) {
+      return `${what} Buy ${nextPrice(seen)}, whichever side of ${priceUsd(st.dip)} it is. Exit at ${priceUsd(st.stop)} if it fails. First target ${priceUsd(st.target!)}, or a higher one if the buy is higher.`;
+    }
+    const high = st.newHighTarget != null ? `, or on a new high at ${priceUsd(st.newHigh)}, whichever comes first` : "";
     return `${what} ${under ? buyUnder(st, seen) : `Buy on a dip to ${priceUsd(st.dip)}`}${high}. Exit at ${priceUsd(st.stop)} if it fails. First target ${priceUsd(st.target!)}${multiple(st, st.dip, st.target)}.`;
   }
   const bought = `Bought ${st.boughtOn === "dip" ? "on the dip" : "on the new high"} at ${priceUsd(st.entry!)} on ${dayText(st.filledOn!)}.`;
@@ -157,7 +162,7 @@ function synopsisOf(st: TrendlineState, under: boolean, seen: Checked): string {
   return `${bought} The stop is at ${priceUsd(st.stopNow)} and the first target is ${priceUsd(st.target!)}.`;
 }
 
-function notesOf(st: TrendlineState, under: boolean, seen: Checked): TrendlineBreakView["notes"] {
+function notesOf(st: TrendlineState, under: boolean, either: boolean, seen: Checked): TrendlineBreakView["notes"] {
   if (st.phase === "ended") return [];
   const after = [
     ...(st.halfSold ? [] : [`Sell at the next open if a day closes at or under ${priceUsd(st.cancelClose)} before the first target.`, "Sell half at the first target and hold the rest."]),
@@ -169,10 +174,15 @@ function notesOf(st: TrendlineState, under: boolean, seen: Checked): TrendlineBr
   const left = LIVE_SESSIONS - st.sessions;
   return [
     {
-      title: newHighApplies(st) && st.newHighTarget != null ? "Two ways in, take only the first" : "The way in",
+      title: either || st.newHighTarget != null ? "Two ways in, take only the first" : "The way in",
       items: [
         `${under ? buyUnder(st, seen) : `A dip to ${priceUsd(st.dip)}`}. First target ${priceUsd(st.target!)}${multiple(st, st.dip, st.target)}.`,
-        ...(st.newHighTarget != null && newHighApplies(st) ? [`A new high at ${priceUsd(st.newHigh)}. First target ${priceUsd(st.newHighTarget)}${multiple(st, st.newHigh, st.newHighTarget)}.`] : []),
+        ...(either
+          ? [
+              `If ${seen.atClose ? "it opens" : "the next price is"} above ${priceUsd(st.dip)}, buy there: it counts as the new high. The first target is then the nearest earlier high that pays for the risk.`,
+            ]
+          : []),
+        ...(st.newHighTarget != null && !either ? [`A new high at ${priceUsd(st.newHigh)}. First target ${priceUsd(st.newHighTarget)}${multiple(st, st.newHigh, st.newHighTarget)}.`] : []),
       ],
     },
     {
@@ -180,7 +190,8 @@ function notesOf(st: TrendlineState, under: boolean, seen: Checked): TrendlineBr
       items: [
         `A day closing at or under ${priceUsd(st.cancelClose)}.`,
         `Price reaching ${priceUsd(st.target!)} before the buy.`,
-        ...(st.newHighTarget == null && newHighApplies(st) ? [`A new high at ${priceUsd(st.newHigh)} before the dip: nothing above it pays for the risk.`] : []),
+        ...(either ? ["A price so high that no earlier high pays for the risk."] : []),
+        ...(st.newHighTarget == null && !either ? [`A new high at ${priceUsd(st.newHigh)} before the dip: nothing above it pays for the risk.`] : []),
         `No buy within ${left} more session${left === 1 ? "" : "s"}.`,
       ],
     },

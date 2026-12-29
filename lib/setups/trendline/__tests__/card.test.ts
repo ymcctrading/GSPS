@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { trendlineBreakView } from "../card";
-import { openSetup, type SearchContext, type TrendlineState } from "../engine";
+import { applyBar, openSetup, type SearchContext, type TrendlineState } from "../engine";
 import { getEntitlementPolicy } from "@/lib/entitlements/policy";
 import type { LiveSetup } from "../live";
 import { getTrendlineBreaks } from "../read";
@@ -53,19 +53,28 @@ describe("the card", () => {
     expect(after.model.synopsis).toContain("which has passed");
   });
   it("doesn't call it a dip when price is already under the buy price", () => {
+    const v = view(waiting, { ...evening, lastPrice: waiting.dip - 0.2 }, "2026-03-08T02:45:00Z");
+    expect(v.entryText).toMatch(/^\$\d+\.\d\d or lower$/);
+    expect(v.model.synopsis).toMatch(/Buy at the open on Mar 9, at \$\d+\.\d\d or lower, or on a new high at \$104\.01/);
+    expect(textOf(v)).not.toMatch(/on a dip|A dip/);
+  });
+  it("offers the next open on either side of the buy price when the new high is under it, as the rules buy it", () => {
     // The line at $100, a close at $100.40 after a high of $100.60.
     const st = openSetup({ ...ctx, line: 100, highSinceBreak: 0, breakDay: true }, { bar: 0, high: 100.6 });
     expect(st.newHigh).toBeLessThan(st.dip);
     const v = view(st, { ...evening, lastPrice: 100.4 }, "2026-03-08T02:45:00Z");
-    expect(v.entryOrLower).toBe(true);
-    expect(v.model.synopsis).toMatch(/Buy at the open on Mar 9, at \$101\.\d\d or lower\./);
-    expect(textOf(v)).not.toMatch(/dip|new high/i);
-    // In the session the next price is the one to buy at, whatever the hour of the next open.
-    expect(view(st, { lastPrice: 100.4 }).model.synopsis).toMatch(/Buy at \$101\.\d\d or lower\./);
-    // Back over the buy price: the dip again, and still no "new high" under it.
-    const over = view(st, { ...evening, lastPrice: 103 }, "2026-03-08T02:45:00Z");
-    expect(over.model.synopsis).toContain("Buy on a dip");
-    expect(textOf(over)).not.toMatch(/new high/i);
+    expect(v.entryText).toBe("at the open on Mar 9");
+    expect(v.model.levels.entry).toBeNull();
+    expect(v.notes[0].items[0]).toMatch(/Buy at the open on Mar 9, at \$101\.\d\d or lower\./);
+    expect(v.notes[0].items[1]).toMatch(/If it opens above \$101\.\d\d, buy there: it counts as the new high/);
+    // And the rules do buy both.
+    expect(applyBar(st, { o: 103, h: 103.2, l: 102.8 }, "2026-03-09")).toMatchObject({ phase: "open", boughtOn: "newHigh", entry: 103, target: 118 });
+    expect(applyBar(st, { o: 100.5, h: 100.7, l: 100.3 }, "2026-03-09")).toMatchObject({ phase: "open", boughtOn: "dip", entry: 100.5 });
+    // No buy at the first target, or where no earlier high pays, as the card says.
+    expect(applyBar(st, { o: 118, h: 119, l: 117 }, "2026-03-09")).toMatchObject({ phase: "ended", entry: null });
+    expect(v.notes[1].items).toEqual(expect.arrayContaining(["Price reaching $118.00 before the buy.", "A price so high that no earlier high pays for the risk."]));
+    // In the session the next price is the one to buy at.
+    expect(view(st, { lastPrice: 100.4 }).entryText).toBe("at the next price");
   });
   it("claims nothing about results and names no source", () => {
     const states: TrendlineState[] = [

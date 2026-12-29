@@ -105,11 +105,8 @@ function Row({ view, open }: { view: TrendlineBreakView; open: boolean }) {
       {view.behind && <p className="text-xs text-warn">{view.behind}</p>}
       {view.status !== "ended" && (
         <div className="flex flex-wrap items-center gap-3 font-mono text-xs text-muted">
-          {levels.entry != null && (
-            <span className="text-accent">
-              Entry {priceUsd(levels.entry)}
-              {view.entryOrLower && " or lower"}
-            </span>
+          {(view.entryText != null || levels.entry != null) && (
+            <span className="text-accent">Entry {view.entryText ?? priceUsd(levels.entry!)}</span>
           )}
           {levels.stop != null && (
             <span className="text-bear">
