@@ -1,10 +1,11 @@
-"""Account engine for the owner's 20-rule list on futures. ref: SRC-047; PLAN-FUTURES-v3.
-Rule ids (E1, S1, ...) are the plan's.
+"""Account engine for the forum variant on futures. ref: SRC-048; PREREG-FUTURES-v4 section 6.
+
+A list a member posted on a public forum, whose management declined to endorse it. It is NOT the source document's
+rules (ref: SRC-047) and not from its authors. Separately labelled variant only; the main arm is src047f.
 
 The owner's numbers of 2026-12-28 are in: E4 and A3 (sideways: 20-day efficiency ratio 0.15 or lower), M3 (half now,
-half at the add), M6 (sizing only) and
-M2, M4 (each market on its own). M2 and M4 hold by construction: a market carries one
-piece until that piece's stop is at breakeven, and then at most one more.
+half at the add), M6 (sizing only) and M2, M4 (each market on its own). M2 and M4 hold by construction: a market
+carries one piece until that piece's stop is at breakeven, and then at most one more.
 
 Prices are in signed space (a short is a long on negated prices). A bar is a trading day; intraday rows are hours.
 Inside one hour the order is unknown: stops first, then re-entries, adds and new entries, then a unit filled in that

@@ -1,4 +1,4 @@
-"""The 20-rule set goes through the shared report, baselines and guards."""
+"""The forum variant (ref: SRC-048) goes through the shared report, baselines and guards."""
 import json
 
 import pytest
@@ -17,13 +17,13 @@ def test_report_has_every_field_and_one_arm(tmp_path):
     ds = sorted({d for m in ms for c in m.contracts for d in c.dates})
     kw = dict(n_random=6, n_boot=50, arms=run.ARMS, lab=LAB)
     r = study.run_window(ms, ds[0], ds[-1], {"code": "x"}, chunk_dir=str(tmp_path), **kw)
-    assert list(r["arms"]) == ["RULES20"]
-    arm = r["arms"]["RULES20"]
+    assert list(r["arms"]) == ["FORUM-VARIANT"]
+    arm = r["arms"]["FORUM-VARIANT"]
     assert study.missing_fields(arm) == [] and arm["label"]["label"] in study.stats.ALL_LABELS
     assert arm["net_profit"] == pytest.approx(arm["long_pnl"] + arm["short_pnl"], abs=1e-3)
     assert "PASS" not in json.dumps(r, default=str)
     two = study.run_window(ms, ds[0], ds[-1], {"code": "x"}, workers=2, **kw)
-    assert two["arms"]["RULES20"]["random_entries"] == arm["random_entries"]
+    assert two["arms"]["FORUM-VARIANT"]["random_entries"] == arm["random_entries"]
 
 
 def test_random_entries_differ_by_seed_and_match_the_count():

@@ -1,4 +1,4 @@
-"""One or more tests per rule id of the 20-rule list, on made-up data only."""
+"""One or more tests per rule id of the forum variant (ref: SRC-048), on made-up data only."""
 import numpy as np
 import pytest
 
