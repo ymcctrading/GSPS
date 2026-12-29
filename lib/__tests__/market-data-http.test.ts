@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  __marketDataCacheSize,
   __resetMarketDataCache,
   cachedFetch,
   describeDataError,
@@ -141,6 +142,24 @@ describe("cachedFetch", () => {
     ]);
     expect(load).toHaveBeenCalledTimes(1);
     expect(results).toEqual([{ price: 1 }, { price: 1 }, { price: 1 }]);
+  });
+
+  it("drops expired entries on the next store, and keeps live ones", async () => {
+    vi.useFakeTimers({ now: 0, toFake: ["Date"] });
+    try {
+      const load = vi.fn().mockResolvedValue({ price: 1 });
+      for (let i = 0; i < 5; i++) await cachedFetch(`short${i}`, 1_000, load);
+      await cachedFetch("long", 60_000, load);
+      expect(__marketDataCacheSize()).toBe(6);
+      vi.setSystemTime(1_001);
+      await cachedFetch("next", 1_000, load);
+      expect(__marketDataCacheSize()).toBe(2);
+      load.mockClear();
+      await cachedFetch("long", 60_000, load);
+      expect(load).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not cache a failure", async () => {
