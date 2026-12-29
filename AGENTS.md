@@ -245,6 +245,9 @@ opening them:
   `AUTONOMOUS_PROVING_PERIOD` (`lib/automation/autonomous-live-gate.ts`)
   keeps every manager profile on paper. The `autonomous_live_trading` and
   `preentry_plan_retirement` sign-offs are human acts.
+- **No stock buying in the owner's own accounts, options only (owner,
+  2026-12-29).** Live and paper, both logins; don't ask him again.
+  `lib/automation/owner-options-only.ts` and `mirrorOpensPaused` hold it.
 - **One entry rule on every path:** `lib/trade/place-order.ts` places any
   entry carrying the protocol's levels only once it has confirmed on closed
   bars; a new placement path goes through it. Entry pricing is

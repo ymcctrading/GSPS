@@ -26,6 +26,7 @@ import { readUserLossSeries, LOSS_SERIES_LENGTH } from "@/lib/risk/lossSeries";
 import { capRefusal, capShares, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
 import { autoTradeRefusal, planStrategy } from "@/lib/automation/strategyRegistry";
 import { getUserTier } from "@/lib/tiers";
+import { automatedStockHold } from "@/lib/automation/owner-options-only";
 
 export type ExecutionMode = "paper" | "live";
 export type AutomationMode = "system_plan" | "guided_custom";
@@ -119,6 +120,10 @@ export async function activateAutomationProfile(
   if (plan.market !== "us_equity") {
     return { ok: false, error: `Automation is not yet supported for market "${plan.market}".` };
   }
+
+  // Every automated plan is a share entry, and the owner's accounts take none.
+  const stockHold = await automatedStockHold(userId);
+  if (stockHold) return { ok: false, error: stockHold };
 
   const eligibility = checkPlanEligibleForAutomation(plan);
   if (!eligibility.eligible) {
@@ -251,6 +256,16 @@ export async function authorizeAutomatedOrder(
 
   const plan = await getTradePlan(supabase, userId, profile.plan_id);
   if (!plan) return { authorized: false, reason: "Linked plan not found." };
+
+  // An activation made before the hold places nothing either. Logged once,
+  // like the registry's refusal below.
+  const stockHold = await automatedStockHold(userId);
+  if (stockHold) {
+    if (options.retry !== true || (await lastReason(supabase, profileId, "order_blocked")) !== stockHold) {
+      await recordAutomationEvent(supabase, userId, profileId, "order_blocked", { reason: stockHold });
+    }
+    return { authorized: false, reason: stockHold };
+  }
 
   const eligibility = checkPlanEligibleForAutomation(plan);
   if (!eligibility.eligible) {
