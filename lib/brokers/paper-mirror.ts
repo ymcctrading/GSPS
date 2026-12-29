@@ -281,7 +281,7 @@ export function planMirrorActions(
     gate.tradingHalted
       ? "Trading is halted (TRADING_DISABLED)."
       : gate.opensPaused
-        ? "New stock and crypto buys on the live account are paused by the owner."
+        ? "New stock and crypto buys on this account are paused by the owner."
         : !marketOpenFor(symbol)
           ? "Market closed."
           : gate.dayLossHold
@@ -991,18 +991,20 @@ export function scaleSimForLive(
 }
 
 /**
- * True when the owner has paused new copied stock and crypto lines on the live
- * account (owner, 2026-12-28: "stop the live stock trades. I desire for this
- * money to be used towards options (and futures) for the forseeable future.").
+ * True when the owner has paused new copied stock and crypto lines on this
+ * mode's account. Each account has its own markers. Live: owner, 2026-12-28,
+ * "stop the live stock trades. I desire for this money to be used towards
+ * options (and futures) for the forseeable future." Paper: owner, 2026-12-29,
+ * no stock buying in his accounts, options only.
  * The newest of the two marker events decides, as the option plan's own pause
  * does (`entriesPaused`, `option-plan.ts`); the two pauses are separate. It
  * holds opens only: closes, reductions and stops on a held line still run.
  */
-export async function mirrorOpensPaused(supabase: SupabaseClient): Promise<boolean> {
+export async function mirrorOpensPaused(supabase: SupabaseClient, mode: MirrorMode): Promise<boolean> {
   const { data, error } = await supabase
     .from("paper_mirror_events")
     .select("action, created_at")
-    .eq("mode", "live")
+    .eq("mode", mode)
     .in("action", ["mirror_opens_paused", "mirror_opens_resumed"])
     .order("created_at", { ascending: false })
     .limit(1);
@@ -1266,6 +1268,9 @@ async function mirrorPass(
       // "Paper trading should never be “locked out” or prevented from
       // practice trades").
       dayLossHold: false,
+      // The owner's accounts take options only (owner, 2026-12-29), so the
+      // paper account has its own pause. An unreadable one counts as paused.
+      opensPaused: await mirrorOpensPaused(supabase, "paper").catch(() => true),
       now: Date.now(),
     };
     if (dayLossHold(equity, lastEquity)) result.held.push(`Warning: paper account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today (or its equity unread). Nothing is held.`);
@@ -1282,7 +1287,7 @@ async function mirrorPass(
       disabled: false,
       tradingHalted: tradingDisabled(),
       // An unreadable pause counts as paused: no buy on a failed read.
-      opensPaused: await mirrorOpensPaused(supabase).catch(() => true),
+      opensPaused: await mirrorOpensPaused(supabase, "live").catch(() => true),
       marketOpen,
       // The equity floor still holds; a day's loss only warns (owner,
       // 2026-12-16: "the live trades should only give a warning. Never restrict.").

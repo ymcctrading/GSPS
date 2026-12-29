@@ -50,7 +50,10 @@ function fakeSupabase(tables: Record<string, unknown[]>, failWrites: string[] = 
         if (failWrites.includes(`${table}.${rec.op}`)) return { data: null, error: { message: "write failed" } };
         return { data: table === "paper_mirror_lock" ? (lockFree ? [{ id: 1 }] : []) : null, error: null };
       }
-      return { data: tables[table] ?? [], error: null };
+      // Rows that name a mode answer only a read of that mode.
+      const mode = rec.filters.map((f) => /^eq:\["mode","(\w+)"\]$/.exec(f)?.[1]).find(Boolean);
+      const rows = (tables[table] ?? []) as { mode?: string }[];
+      return { data: mode ? rows.filter((r) => r.mode == null || r.mode === mode) : rows, error: null };
     };
     const b: Record<string, unknown> = {};
     for (const m of ["select", "eq", "neq", "gte", "lt", "in", "not", "or", "order", "limit", "is"]) {
@@ -519,7 +522,7 @@ describe("runPaperMirror", () => {
     const r = await runLiveMirror(client);
     expect(alpaca.placeOrder).not.toHaveBeenCalled();
     expect(ops.some((o) => o.table === "paper_mirror_lines")).toBe(false);
-    expect(r.held.join(" ")).toMatch(/LOW: New stock and crypto buys on the live account are paused/);
+    expect(r.held.join(" ")).toMatch(/LOW: New stock and crypto buys on this account are paused/);
     expect(plan.optionPlanPass).toHaveBeenCalledTimes(1);
   });
 
@@ -569,11 +572,19 @@ describe("runPaperMirror", () => {
   });
 
   it("paper: the live pause doesn't touch the paper account's buys", async () => {
-    const { client } = fakeSupabase({ ...affordable, paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    const { client } = fakeSupabase({ ...affordable, paper_mirror_events: [{ ...pauseEvent("mirror_opens_paused"), mode: "live" }] });
     alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
     await runPaperMirror(client);
     expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ symbol: "LOW", side: "buy" }));
+  });
+
+  it("paper: the paper account's own pause holds a stock buy", async () => {
+    const { client, ops } = fakeSupabase({ ...affordable, paper_mirror_events: [{ ...pauseEvent("mirror_opens_paused"), mode: "paper" }] });
+    const r = await runPaperMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(ops.some((o) => o.table === "paper_mirror_lines")).toBe(false);
+    expect(r.held.join(" ")).toMatch(/LOW: New stock and crypto buys on this account are paused/);
   });
 
   it("live: an open spends settled cash only; today's sale proceeds wait for T+1 (owner, 2026-12-16)", async () => {
