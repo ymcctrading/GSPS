@@ -222,18 +222,20 @@ export async function managePaperStockStops(supabase: Supabase, now: () => numbe
     .eq("mode", "paper")
     .eq("status", "working")
     .eq("side", "long")
-    .limit(500);
+    .not("entry_order_id", "is", null) // levels attached by hand
+    .order("created_at", { ascending: false })
+    .limit(1000);
   if (error) {
     out.errors.push(`Could not list working paper exits: ${error.message}`);
     return out;
   }
   const buys = ((data ?? []) as { id: string; user_id: string; symbol: string; side: "long" | "short"; entry_order_id: string | null }[]).filter((r) => profitLockApplies(r.symbol, r.side));
-  const auto = await autoTraderOrders(supabase, buys.map((r) => r.entry_order_id));
+  const auto = await autoTraderTrades(supabase, buys);
   if (!auto) {
     out.errors.push("Could not read which trades the auto-trader placed.");
     return out;
   }
-  const rows = buys.filter((r) => r.entry_order_id != null && auto.has(r.entry_order_id));
+  const rows = buys.filter(auto);
   const users = [...new Set(rows.map((r) => r.user_id))].sort();
   // A pass cut short starts from a different account the next minute.
   const from = users.length > 0 ? Math.floor(now() / 60_000) % users.length : 0;
@@ -244,7 +246,9 @@ export async function managePaperStockStops(supabase: Supabase, now: () => numbe
       break;
     }
     out.accounts++;
-    const run = await manageSimulatedExits(supabase, userId, { planIds: rows.filter((r) => r.user_id === userId).map((r) => r.id), outOfTime: () => now() > deadline }).catch((err: unknown) => ({
+    const ids = rows.filter((r) => r.user_id === userId).map((r) => r.id);
+    const at = ids.length > ID_CHUNK ? Math.floor(now() / 60_000) % ids.length : 0; // more than one request names: a different part each minute
+    const run = await manageSimulatedExits(supabase, userId, { planIds: [...ids.slice(at), ...ids.slice(0, at)].slice(0, ID_CHUNK), outOfTime: () => now() > deadline }).catch((err: unknown) => ({
       ...idle(),
       error: err instanceof Error ? err.message : String(err),
     }));
@@ -255,21 +259,39 @@ export async function managePaperStockStops(supabase: Supabase, now: () => numbe
   return out;
 }
 
+/** Rows one request names by id. */
+const ID_CHUNK = 100;
+
+interface OpenedTrade {
+  user_id: string;
+  entry_order_id: string | null;
+}
+
 /**
- * Which of these entry orders the auto-trader placed, or null when that can't
- * be read. The raised stop covers its trades only (owner, 2026-12-29: "I meant
- * only the auto trader."). The orders it places carry the plan they came from
- * (`orders.source_plan_id`), and a ticket or Guided Mode order never does.
+ * Tells the auto-trader's trades from the rest, or null when that can't be
+ * read. The raised stop covers its trades only (owner, 2026-12-29: "I meant
+ * only the auto trader."). They are the trades opened with nobody pressing the
+ * button (`lib/automation/strategyRegistry.ts`): an entry order that carries
+ * the plan it came from (`orders.source_plan_id`, which a ticket or Guided
+ * Mode order never does), and every entry on a tier practice account, where no
+ * person can place an order (`lib/demo/practice.ts#practiceWriteRefused`).
  */
-async function autoTraderOrders(supabase: Supabase, orderIds: readonly (string | null)[]): Promise<Set<string> | null> {
-  const ids = [...new Set(orderIds.filter((id): id is string => id != null))];
-  const found = new Set<string>();
-  for (let i = 0; i < ids.length; i += 100) {
-    const { data, error } = await supabase.from("orders").select("id, source_plan_id").in("id", ids.slice(i, i + 100));
+export async function autoTraderTrades(supabase: Supabase, trades: readonly OpenedTrade[]): Promise<((t: OpenedTrade) => boolean) | null> {
+  const orders = [...new Set(trades.map((t) => t.entry_order_id).filter((id): id is string => id != null))];
+  const users = [...new Set(trades.map((t) => t.user_id))];
+  const planned = new Set<string>();
+  const practice = new Set<string>();
+  for (let i = 0; i < orders.length; i += ID_CHUNK) {
+    const { data, error } = await supabase.from("orders").select("id, source_plan_id").in("id", orders.slice(i, i + ID_CHUNK));
     if (error || !data) return null;
-    for (const o of data as { id: string; source_plan_id: string | null }[]) if (o.source_plan_id != null) found.add(o.id);
+    for (const o of data as { id: string; source_plan_id: string | null }[]) if (o.source_plan_id != null) planned.add(o.id);
   }
-  return found;
+  for (let i = 0; i < users.length; i += ID_CHUNK) {
+    const { data, error } = await supabase.from("profiles").select("id, is_demo").in("id", users.slice(i, i + ID_CHUNK));
+    if (error || !data) return null;
+    for (const p of data as { id: string; is_demo: boolean | null }[]) if (p.is_demo === true) practice.add(p.id);
+  }
+  return (t) => t.entry_order_id != null && (planned.has(t.entry_order_id) || practice.has(t.user_id));
 }
 
 /**
@@ -474,8 +496,9 @@ async function advance(
   // Whose trade it is, read only once there is a raised stop. One placed by
   // hand, or one the live account copies, keeps today's stop. Unread (null):
   // the raised stop neither moves nor closes this pass.
-  const auto = earned != null ? await autoTraderOrders(supabase, [plan.entry_order_id]) : null;
-  const byHand = auto == null ? null : plan.entry_order_id == null || !auto.has(plan.entry_order_id);
+  const opened = { user_id: userId, entry_order_id: plan.entry_order_id };
+  const auto = earned != null ? await autoTraderTrades(supabase, [opened]) : null;
+  const byHand = auto == null ? null : !auto(opened);
   const copied = byHand === false ? await copiedLive(supabase, userId, plan.symbol) : null;
   if (byHand === true || copied === true) raisedStop = null;
   else if (copied === false) raisedStop = earned;

@@ -36,7 +36,8 @@ export async function POST(req: NextRequest) {
   // Everything that actually happens to the money lives in
   // lib/trade/place-order.ts, so Guided Decision Mode submits through the same
   // path this ticket does rather than through a copy of it.
-  const placed = await placeSimulatedOrder(supabase, user.id, parsed.data);
+  // A ticket never carries an automated plan: only the auto-trader's orders do.
+  const placed = await placeSimulatedOrder(supabase, user.id, { ...parsed.data, sourcePlanId: undefined });
   return NextResponse.json(placed.body, { status: placed.status });}
 
 
