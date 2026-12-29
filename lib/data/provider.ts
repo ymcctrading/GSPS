@@ -63,6 +63,14 @@ export interface MarketDataProvider {
     assetClass: AssetClass,
   ): Promise<Map<string, Bar[]>>;
 
+  /**
+   * Daily US stock bars from every exchange, to the last completed session,
+   * for work done well after the close. The bars above come from one exchange, which carries
+   * a few percent of a stock's volume and can miss its true high, low or
+   * volume. Not for a decision during the session.
+   */
+  fetchFullTapeDaily?(symbols: string[], start: Date, now: Date): Promise<Map<string, Bar[]>>;
+
   fetchLatestPrice(symbol: string, assetClass: AssetClass): Promise<number>;
 
   /**

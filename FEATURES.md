@@ -184,6 +184,11 @@ GSPS is a comprehensive trading application built with Next.js, Supabase, and Al
 - **Shared Watchlists**: Share your Dashboard list by link, read-only, with
   anyone who has the link or only members you approve; a new link stops the old
   one. Viewers see symbols only and can keep the list as their own
+- **Trendline Breaks**: Stocks in a long decline that broke up through their
+  falling trendline, with an entry, a stop, a first target and what cancels
+  each. Also on the stock's own page. Not scored, not traded automatically and
+  labelled as unproven. Expert and Wall Street see a break confirmed during the
+  session; Novice and Pro see it confirmed at the close
 - **Fed Meetings Calendar**: The Federal Reserve's scheduled policy meetings on
   the Dashboard, and a note on a symbol's page in the week of a meeting. Dates
   only, from the Fed's own published calendar

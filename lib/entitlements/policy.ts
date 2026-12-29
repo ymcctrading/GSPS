@@ -48,6 +48,15 @@ export type EntitlementPolicy = {
    * same range, which every tier gets.
    */
   higherRiskAlertsEnabled: boolean;
+  /**
+   * Which version of the trendline break setups this tier sees
+   * (lib/setups/trendline/), one or the other, never both: "early" is
+   * confirmed during the session on a closed 5-minute bar, "close" on the
+   * completed day (owner, 2026-12-28: "earlier is better suited for expert and
+   * wall st tier, while safer is more for novice and pro"). Each is a designed
+   * pole: the quick entry, and the one that waits for the day to prove it.
+   */
+  trendlineBreakVersion: "early" | "close";
   guidedScansPerDay: Limit;
   maxDashboardSetupsPerScan: 6 | 12 | 20 | 30;
   universeScansEnabled: boolean;
@@ -216,6 +225,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     morningConfirmationScanEnabled: true,
     manualDashboardScansPerDay: 1,
     higherRiskAlertsEnabled: false,
+    trendlineBreakVersion: "close",
     guidedScansPerDay: 1,
     maxDashboardSetupsPerScan: 6,
     universeScansEnabled: true,
@@ -247,6 +257,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     morningConfirmationScanEnabled: true,
     manualDashboardScansPerDay: 3,
     higherRiskAlertsEnabled: false,
+    trendlineBreakVersion: "close",
     guidedScansPerDay: 2,
     maxDashboardSetupsPerScan: 12,
     universeScansEnabled: true,
@@ -278,6 +289,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     morningConfirmationScanEnabled: true,
     manualDashboardScansPerDay: 6,
     higherRiskAlertsEnabled: true,
+    trendlineBreakVersion: "early",
     guidedScansPerDay: 6,
     maxDashboardSetupsPerScan: 20,
     universeScansEnabled: true,
@@ -309,6 +321,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     morningConfirmationScanEnabled: true,
     manualDashboardScansPerDay: "unlimited",
     higherRiskAlertsEnabled: true,
+    trendlineBreakVersion: "early",
     guidedScansPerDay: "unlimited",
     maxDashboardSetupsPerScan: 30,
     universeScansEnabled: true,
