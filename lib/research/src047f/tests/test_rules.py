@@ -175,6 +175,46 @@ def test_filter_counts_a_breakout_that_was_skipped():
     assert r.last_won(i + 1, 0) is False                                # it lost, so the filter opens
 
 
+def _two_months(first, second, last_trade_day):
+    """Month A trades alone until month B, listed from the start, takes over the volume at A's expiry."""
+    ds = weekdays(len(second) + 30)
+    a = contract("A", first, last_trade=ds[last_trade_day], volume=1000.0)
+    b = contract("B", second, volume=[10.0] * last_trade_day + [2000.0] * (len(second) - last_trade_day))
+    return ReadyMarket(Market(spec(), [a, b]))
+
+
+def test_one_record_for_the_market_across_months():
+    """Month A's breakout wins; month B, flat and quiet, never had one. The market's record is still a winner."""
+    seq, _ = _winner_then_break()
+    n = N0 + len(seq)
+    rm = _two_months(CRUDE + seq, flat(n + 30, 28.29, 1.20), n + 5)
+    b = next(r for r in rm.contracts if r.name == "B")
+    d = rm.dates[n + 20]
+    assert rm.last_breakout(d, 10 ** 9) == (0, True) and b.last_won(b.idx[d], 0) is False
+
+
+def test_an_open_breakout_follows_the_roll_by_the_price_gap():
+    up = [(28.0 + k, 28.4 + k, 27.9 + k, 28.35 + k) for k in range(25)]
+    n = N0 + len(up)
+    lift = lambda rows, g: [tuple(x + g for x in r) for r in rows]
+    fall = [(52.0, 52.1, 30.0, 30.2)] + [(30.2, 30.3, 30.1, 30.2)] * 5
+    rm = _two_months(CRUDE + up, lift(CRUDE + up + fall, 10.0), n + 3)
+    assert rm.last_breakout(rm.dates[n - 1], 10 ** 9) is None                    # still open, on month B by now
+    assert (0, True) in [b for _, b in rm.breaks[n]]                              # B's 10-day exit, above the entry
+
+
+def test_failsafe_entry_leaves_by_the_ten_day_exit():
+    seq, top = _winner_then_break()
+    after = [(top, top + 1, top - .5, top + .9)] + [(top + 1 + k, top + 2 + k, top + .5 + k, top + 1.9 + k) for k in range(14)]
+    day = N0 + len(seq) + len(after)
+    drop = [(top + 14, top + 14, top, top + .5)]
+    e = walk(engine([crude(seq + after + drop + drop)], system="S1"), day)
+    mine = [t for t in e.trades if t["pos_entry_date"] == e.cal[N0 + len(seq)]]
+    r = e.u.m["CL"].contracts[0]
+    assert mine and {t["exit_date"] for t in mine} == {e.cal[day]}
+    assert r.x10[0][day] > r.x20[0][day] and mine[0]["exit"] == pytest.approx(r.x10[0][day])
+
+
 # ---- intraday order ------------------------------------------------------------------------------------------
 def test_order_inside_the_day_comes_from_the_bars():
     day = [(28.0, 28.4, 25.8, 28.3)]                                    # low through the stop, high through the entry

@@ -19,10 +19,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from src047f.market import SIDES, Ready, ReadyMarket, days_left, unit_contracts
+from src047f.market import LAST_HOLD, ROLL_WINDOW, SIDES, Market, Ready, ReadyMarket, days_left, unit_contracts
 from src047f.position import buy_fill, sell_fill
 
-ROLL_WINDOW, LAST_HOLD = 15, 3         # weekdays before the deadline: roll checked from, unrolled trade closed at
+CLOSE_CAP, LOOSE_CAP, SIDE_CAP = 6, 10, 12     # the source document's unit limits, restored; one piece = one unit
 SIDEWAYS_DAYS, SIDEWAYS_MAX = 20, 0.15  # E4, A3
 FIRST_PIECE = 0.5                      # M3
 
@@ -67,7 +67,6 @@ class Trade:
     pos_id: int
     entry_date: dt.date
     units: list = field(default_factory=list)
-    result: float = 0.0                # dollars, costs included, of finished units
     added: bool = False                # A1 is one add a trade
     best_r: float = float("-inf")      # best finished unit, in ATR
 
@@ -143,7 +142,6 @@ class Engine:
         self.banked = self.equity = cfg.start_equity
         self.open: dict = {}                    # symbol -> Trade
         self.held: dict = {}                    # symbol -> contract
-        self.last: dict = {}                    # symbol -> (side, result) of the last finished trade (E2, E5)
         self.ban: dict = {}                     # (symbol, side) -> market day number before which 20-bar is off (A2)
         self.trades, self.skips, self.daily, self.rolls, self.stepdowns = [], [], [], [], []
         self.zero_small = self.unit_orders = 0
@@ -199,6 +197,7 @@ class Engine:
         if self.solo is None:
             if kind == "entry" and self.cfg.schedule is None and not self._strongest(sym, side, d):
                 why = "not_strongest_in_complex"                                  # M5
+            why = why or self._capped(sym, side)
             pt = r.spec.point
             size = min(unit_contracts(self.equity * FIRST_PIECE, n, pt, self.cfg.unit),                 # M6, M3
                        unit_contracts(self.equity, 2.0 * n, pt, self.cfg.risk))                         # M1
@@ -237,7 +236,6 @@ class Engine:
         t, pt = self.open[sym], self.u.m[sym].spec.point
         pnl = u.realized * pt * u.size - u.costs
         t.units.remove(u)
-        t.result += pnl
         t.best_r = max(t.best_r, u.realized / u.n)
         self.trades.append({
             "symbol": sym, "system": "ALL", "dir": SIDES[t.side], "pos_id": t.pos_id, "pos_entry_date": t.entry_date,
@@ -245,20 +243,40 @@ class Engine:
             "exit": SIDES[t.side] * fill, "contracts": u.size, "n": u.n, "pnl": pnl, "costs": u.costs,
             "r": u.realized / u.n, "reason": why, "reentry": False})
         if not t.units:
-            self.last[sym] = (t.side, t.result)
             if t.best_r >= 10.0 - 1e-9:                                           # A2
                 self.ban[(sym, 1 - t.side)] = self._day_no(sym, d) + 45
             del self.open[sym], self.held[sym]
 
-    def _twenty_ok(self, sym, side, d, r, i):
+    def _last(self, sym, d, hour):
+        """The market's last finished 20-day breakout, traded or not: (side, won) or None (E2, E5)."""
+        if self.solo is None:
+            return self.u.m[sym].last_breakout(d, hour)
+        if getattr(self.solo, "alone", None) is None:
+            self.solo.alone = ReadyMarket(Market(self.solo.spec, [self.solo.c]))
+        return self.solo.alone.last_breakout(d, hour)
+
+    def _capped(self, sym, side):
+        """6 units closely correlated, 10 loosely, 12 one way. Four in one market can't be reached: A1 adds once."""
+        close = loose = total = 0
+        spec = self.u.m[sym].spec
+        for s, t in self.open.items():
+            if t.side == side:
+                k, sp = len(t.units), self.u.m[s].spec
+                total += k
+                close += k if sp.close_group == spec.close_group else 0
+                loose += k if sp.loose_group == spec.loose_group else 0
+        return "cap_close" if close >= CLOSE_CAP else "cap_loose" if loose >= LOOSE_CAP else \
+            "cap_direction" if total >= SIDE_CAP else None
+
+    def _twenty_ok(self, sym, side, d, r, i, hour):
         """May this side use the 20-bar breakout? None if so, else the reason. E4, A3, E2, E5 and A2.
         The 55-bar breakout never asks (E3)."""
         if r.sideways[i]:
             return "sideways_market"
         if self._day_no(sym, d) <= self.ban.get((sym, side), -1):
             return "within_45_bars_of_10_atr_win"
-        last = self.last.get(sym)
-        if last is not None and last[0] != side and last[1] >= 0:
+        last = self._last(sym, d, hour)
+        if last is not None and last[0] != side and last[1]:
             return "no_losing_trade_before_reversal"
         return None
 
@@ -299,10 +317,10 @@ class Engine:
             return (s, r.op[s][i]) if s in sides and k == 0 else None
         hits = []
         for s in sides:
-            _, o, h, _ = r.bars(i, s)[k]
+            hour, o, h, _ = r.bars(i, s)[k]
             if s in blocked or not h >= r.e20[s][i]:
                 continue
-            why = self._twenty_ok(sym, s, d, r, i)
+            why = self._twenty_ok(sym, s, d, r, i, hour)
             if why is not None and (s, why) not in blocked:
                 blocked.add((s, why))
                 self._skip(d, sym, why, "entry")
@@ -345,7 +363,7 @@ class Engine:
                 if sym in self.open:                                              # was waiting to re-enter: a loss
                     self._give_up(sym, d)
                     late = self.cfg.schedule is None and lv == r.e55[side][i]
-                    if late and self._twenty_ok(sym, side, d, r, i) is None:
+                    if late and self._twenty_ok(sym, side, d, r, i, t) is None:
                         lv = r.e20[side][i]
                 size = self._permit(sym, side, d, "entry", r, i)
                 if not size:

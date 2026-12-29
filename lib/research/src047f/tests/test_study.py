@@ -39,6 +39,18 @@ def test_every_listed_field_is_in_the_report(markets, tmp_path):
         study.run_window(markets, a, b, {"code": "z", "data": "y"}, n_random=6, n_boot=50, chunk_dir=str(tmp_path))
 
 
+def test_setups_count_positions_not_units(markets):
+    a, b = window(markets)
+    e = Engine(Universe(markets), Config(system="S1", start=a, end=b)).run()
+    got = study.setups(e)
+    ids = {t["pos_id"] for t in e.trades}
+    assert got["executable_entries"] == len(ids) < len(e.trades)
+    assert sum(p["pnl"] for p in got["positions"]) == pytest.approx(sum(t["pnl"] for t in e.trades))
+    assert sum(p["units"] for p in got["positions"]) == len(e.trades)
+    assert got["profitable_setups"] == sum(p["pnl"] > 0 for p in got["positions"])
+    assert got["refused_entry_signals"] == sum(s["kind"] == "entry" for s in e.skips)
+
+
 def test_a_missing_field_is_caught():
     assert study.missing_fields({k: 0 for k in study.REQUIRED[1:]}) == [study.REQUIRED[0]]
 

@@ -32,7 +32,7 @@ REQUIRED = (
     "commissions", "equity_stepdowns", "stepdown_events", "same_bar_stopouts", "exit_reasons", "refusals_by_reason",
     "refusals_by_reason_and_kind", "zero_contract_units", "unit_orders", "units_a_100k_account_could_not_buy",
     "rolls_taken", "rolls_refused_positions", "closed_at_expiry", "avg_gross_exposure", "portfolio_quarters",
-    "market_years_info_only", "bootstrap", "scaled_long_portfolio", "random_entries", "label")
+    "market_years_info_only", "setups", "bootstrap", "scaled_long_portfolio", "random_entries", "label")
 
 
 def longest_drawdown_days(dates, equity) -> int:
@@ -90,6 +90,30 @@ def label(arm_romdd, random_values, long_romdd, net_profit, quarters, holdout=Fa
     return {"label": pos if ok else none, "tests": tests, "random_threshold": thr}
 
 
+def setups(e: Engine) -> dict:
+    """The owner's two comparisons. A setup is one position, from its first fill to its last exit, all units, after
+    costs. An executable entry is a signal that passed every rule and bought at least one contract."""
+    pos: dict = {}
+    for t in e.trades:
+        p = pos.setdefault(t["pos_id"], {"symbol": t["symbol"], "system": t["system"], "side": t["dir"],
+                                         "entry": str(t["pos_entry_date"]), "exit": "", "units": 0, "pnl": 0.0})
+        p["exit"] = max(p["exit"], str(t["exit_date"]))
+        p["units"] += 1
+        p["pnl"] += t["pnl"]
+    pnl = np.array([p["pnl"] for p in pos.values()])
+    refused = Counter(s["reason"] for s in e.skips if s["kind"] == "entry")
+    won = pnl[pnl > 0]
+    return {
+        "executable_entries": len(pos), "refused_entry_signals": sum(refused.values()),
+        "refused_entry_signals_by_reason": dict(refused),
+        "executable_share_of_signals": len(pos) / (len(pos) + sum(refused.values())) if pos or refused else None,
+        "profitable_setups": len(won), "profitable_share": len(won) / len(pos) if pos else None,
+        "mean_net_profit_per_setup": float(pnl.mean()) if len(pnl) else None,
+        "median_net_profit_per_setup": float(np.median(pnl)) if len(pnl) else None,
+        "mean_win": float(won.mean()) if len(won) else None,
+        "mean_loss": float(pnl[pnl <= 0].mean()) if (pnl <= 0).any() else None, "positions": list(pos.values())}
+
+
 def summarize(e: Engine, n_boot=10_000) -> dict:
     dates = [r["date"] for r in e.daily]
     eq = np.array([e.cfg.start_equity] + [r["equity"] for r in e.daily])          # the first day's result counts
@@ -127,6 +151,7 @@ def summarize(e: Engine, n_boot=10_000) -> dict:
         "avg_gross_exposure": float(np.mean([r["gross"] / r["equity"] for r in e.daily if r["equity"] > 0])),
         "portfolio_quarters": stats.independent_quarters(e.trades),
         "market_years_info_only": len({(t["symbol"], t["exit_date"].year) for t in e.trades}),
+        "setups": setups(e),
         "bootstrap": stats.block_bootstrap(dates, rets, e.trades, n_boot=n_boot),
     }
 

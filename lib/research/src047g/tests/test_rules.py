@@ -57,6 +57,11 @@ def px(x, short):
     return x - 100 if short else x
 
 
+def record(e, last):
+    """Set the market's last finished 20-day breakout, (side, won), for every day."""
+    e.u.m["CL"].breaks = [[(float("-inf"), last)] for _ in e.u.m["CL"].dates]
+
+
 both = pytest.mark.parametrize("short", [False, True])
 
 
@@ -73,14 +78,13 @@ def test_e1_gap_fills_at_the_open():
 
 
 @both
-@pytest.mark.parametrize("last,ok", [(None, True), ("other_loss", True), ("other_win", False), ("other_even", False),
-                                     ("same_win", True), ("same_loss", True)])
+@pytest.mark.parametrize("last,ok", [(None, True), ("other_loss", True), ("other_win", False), ("same_win", True), ("same_loss", True)])
 def test_e2_e5_reversing_needs_a_prior_loss(last, ok, short):
     e = walk(eng(TWO + [UP], short=short), 0, N0 - 1)
     if last:
         who, how = last.split("_")
         s = int(short)
-        e.last["CL"] = (s if who == "same" else 1 - s, {"win": 500.0, "loss": -500.0, "even": 0.0}[how])
+        record(e, (s if who == "same" else 1 - s, how == "win"))
     walk(e, N0)
     assert ("CL" in e.open) is ok
     assert [x["reason"] for x in e.skips] == ([] if ok else ["no_losing_trade_before_reversal"])
@@ -90,7 +94,7 @@ def test_e2_e5_reversing_needs_a_prior_loss(last, ok, short):
 def test_e3_always_enters_on_a_55_bar_breakout(short):
     e = walk(eng(TWO + [(28.0, 29.5, 27.9, 29.4)], bars={0: [(28.0, 28.9, 28.0), (28.9, 29.5, 28.9)]}, short=short),
              0, N0 - 1)
-    e.last["CL"] = (1 - int(short), 500.0)
+    record(e, (1 - int(short), True))
     e.ban[("CL", int(short))] = 10 ** 6
     walk(e, N0)
     assert unit(e).base == pytest.approx(px(29.30, short))
@@ -206,10 +210,10 @@ def test_a2_no_opposite_20_bar_trade_for_45_bars(short):
     assert first["r"] < 10                                   # 9.69 / 1.2 = 8.1 ATR: no ban
     assert not e.ban
     e.ban[("CL", 1 - s)] = end + 45
-    e.last["CL"] = (s, -1.0)
+    record(e, (s, False))
     r = e.u.m["CL"].contracts[0]
     r.sideways = [False] * len(r.dates)
-    ok = lambda side, i: e._twenty_ok("CL", side, e.cal[i], r, i)
+    ok = lambda side, i: e._twenty_ok("CL", side, e.cal[i], r, i, 0)
     assert ok(1 - s, end + 45) == "within_45_bars_of_10_atr_win"
     assert ok(1 - s, end + 46) is None
     assert ok(s, end + 1) is None
@@ -250,6 +254,13 @@ def test_m2_m4_do_not_hold_back_other_markets():
     ms = [Market(spec(s), [contract(s + "A", BASE + [UP])]) for s in "ABC"]
     e = walk(Engine(Universe(ms, False), Config(slippage=False, commission=0.0)), 0)
     assert sorted(e.open) == ["A", "B", "C"] and e.skips == []
+
+
+def test_unit_limits_of_the_source_document_are_back():
+    ms = [Market(spec(s, close="g" if s < "I" else s), [contract(s + "A", BASE + [UP])]) for s in "ABCDEFGHIJKLMNOPQR"]
+    e = walk(Engine(Universe(ms, False), Config(slippage=False, commission=0.0)), 0)
+    why = [x["reason"] for x in e.skips]
+    assert len(e.open) == 12 and why.count("cap_close") == 2 and why.count("cap_direction") == 4
 
 
 def test_m3_half_at_entry_and_the_other_half_at_the_add():

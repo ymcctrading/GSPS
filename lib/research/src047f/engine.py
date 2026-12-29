@@ -12,11 +12,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .market import SIDES, Ready, ReadyMarket, days_left, unit_contracts
+from .market import LAST_HOLD, ROLL_WINDOW, SIDES, Ready, ReadyMarket, days_left, unit_contracts
 from .position import Position, bar_adds, bar_exits, bar_worst_case, buy_fill, sell_fill
 
-ROLL_WINDOW = 15       # weekdays before the deadline from which a roll is checked each close
-LAST_HOLD = 3          # weekdays before the deadline at which an unrolled position is closed
 
 
 @dataclass
@@ -288,14 +286,16 @@ class Engine:
         for s in sides:
             if s in blocked:
                 continue
-            _, o, h, _ = r.bars(i, s)[k]
+            hour, o, h, _ = r.bars(i, s)[k]
             if h < r.e20[s][i]:
                 continue
-            if book == "S1" and r.last_won(i, k) and ("skip", s) not in blocked:
+            last = self.u.m[sym].last_breakout(d, hour) if book == "S1" else None
+            won = last is not None and last[1]
+            if won and ("skip", s) not in blocked:
                 blocked.add(("skip", s))
                 self.skips.append({"date": d, "symbol": sym, "book": book, "reason": "s1_filter_last_winner",
                                    "kind": "entry"})
-            lv = r.entry_level(book, s, i, k)
+            lv = r.e55[s][i] if won or book == "S2" else r.e20[s][i]
             if h >= lv:
                 hits.append((abs(lv - o), s, lv))
         return min(hits)[1:] if hits else None

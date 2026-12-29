@@ -15,6 +15,7 @@ SIDES = (1, -1)
 MIN_BARS = 64          # 55-day channel, N seed, and the 63-bar strength lookback must all exist
 EPOCH = dt.date(1970, 1, 1).toordinal()
 VOLUME_DAYS = 5        # active month = highest volume over the last 5 sessions up to the day before
+ROLL_WINDOW, LAST_HOLD = 15, 3     # weekdays before the deadline: roll checked from, unrolled trade closed at
 LIQUID_SHARE = 0.5      # "sufficient volume": at least this share of the most active month's volume over those days
 
 
@@ -203,6 +204,7 @@ class Ready:
         return x if x == x else float("-inf")
 
     def last_won(self, i, k) -> bool:
+        """This month read on its own. Only the roll test uses it; new trades read the whole market's record."""
         state = False
         for b, w in self.winner_at[i]:
             if b <= k:
@@ -235,14 +237,15 @@ class ReadyMarket:
             self.recent[:, i] = cs[:, i] - cs[:, max(0, i - VOLUME_DAYS)]
         self.active = [self._best(i, d, None) for i, d in enumerate(self.dates)]
         self.pick = [[self._pick(i, d, s) for i, d in enumerate(self.dates)] for s in (0, 1)]
+        self.breaks = self._breakout_record()
 
-    def _best(self, i, d, after, min_left=4):
+    def _best(self, i, d, after, min_left=4, min_bars=MIN_BARS):
         best, bv = None, 0.0
         for j, r in enumerate(self.contracts):
             if after is not None and r.c.deadline <= after:
                 continue
             k = r.idx.get(d)
-            if k is None or k < MIN_BARS or days_left(d, r.c.deadline) < min_left:
+            if k is None or k < min_bars or days_left(d, r.c.deadline) < min_left:
                 continue
             if self.recent[j, i] > bv:
                 best, bv = r, self.recent[j, i]
@@ -264,6 +267,91 @@ class ReadyMarket:
             if best is None or key > best[0]:
                 best = (key, r)
         return best[1]
+
+    # ---- the last breakout in this market ------------------------------------------------------------------
+    def _breakout_record(self):
+        """breaks[t] = [(hour, last finished 20-day breakout or None)] in force from that hour; a breakout is (side, won).
+
+        One record for the whole market, not one per month: every 20-day breakout on the month a new trade would use
+        opens one hypothetical unit, whether the account took it or not. Loser: 2N against it before a profitable
+        10-day exit. A 10-day exit without a profit is also a loser (the document leaves that open). The unit follows
+        the contract rolls by the price gap; if it can't move on, it is judged at the month's last close."""
+        last, ph, out = None, None, []
+        for t, d in enumerate(self.dates):
+            steps = [(float("-inf"), last)]
+            out.append(steps)
+            if ph is not None:
+                s, entry, stop, r = ph
+                i = r.idx.get(d)
+                if i is None:
+                    if d > r.dates[-1]:                                    # this month trades no more
+                        last, ph = (s, bool(SIDES[s] * r.close[-1] > entry)), None
+                        steps.append((float("inf"), last))
+                    continue
+                walk = r.lo[s][i] <= max(stop, r._x(s, i))
+            else:
+                walk = True
+            if walk:
+                last, ph = self._walk_breakouts(t, d, last, ph, steps)
+            if ph is not None:
+                last, ph = self._carry(d, last, ph, steps)
+        return out
+
+    def _walk_breakouts(self, t, d, last, ph, steps):
+        months = [self.pick[s][t] or self._best(t, d, None, min_bars=21) for s in (0, 1)]
+        fresh = [(s, r, r.idx[d]) for s, r in enumerate(months)
+                 if r is not None and r.hi[s][r.idx[d]] >= r.e20[s][r.idx[d]]]
+        if ph is None and not fresh:
+            return last, ph
+        at: dict = {}
+        for s, r, i in fresh + ([] if ph is None else [(ph[0], ph[3], ph[3].idx[d])]):
+            for b in r.bars(i, s):
+                at.setdefault(b[0], {})[(s, r.name)] = (r, i, b)
+        for hour in sorted(at):
+            if ph is not None:
+                s, entry, stop, r = ph
+                got = at[hour].get((s, r.name))
+                if got is not None:
+                    x, (_, o, _, l) = r._x(s, got[1]), got[2]
+                    if l <= max(stop, x):
+                        last, ph = (s, bool(x > stop and min(o, x) > entry)), None        # the higher level is met first
+                        steps.append((hour, last))
+            if ph is None:
+                hits = [(abs(r.e20[s][i] - b[1]), s, r, i, b) for (s, _), (r, i, b) in at[hour].items()
+                        if (s, r, i) in fresh and b[2] >= r.e20[s][i]]
+                if hits:
+                    _, s, r, i, b = min(hits, key=lambda q: q[:2])
+                    entry = r.e20[s][i]
+                    stop = entry - 2.0 * r.n[i - 1]
+                    if b[3] <= stop:                                                  # same hour: worse case, a loser
+                        last = (s, False)
+                        steps.append((hour + 1, last))
+                    else:
+                        ph = (s, entry, stop, r)
+        return last, ph
+
+    def _carry(self, d, last, ph, steps):
+        s, entry, stop, r = ph
+        left = days_left(d, r.c.deadline)
+        if left > ROLL_WINDOW:
+            return last, ph
+        i, new = r.idx[d], self.next_active(d, r)
+        if new is not None:
+            gap = SIDES[s] * (new.close[new.idx[d]] - r.close[i])
+            return last, (s, entry + gap, stop + gap, new)
+        if left <= LAST_HOLD or i == len(r.dates) - 1:
+            last = (s, bool(SIDES[s] * r.close[i] > entry))
+            steps.append((float("inf"), last))
+            return last, None
+        return last, ph
+
+    def last_breakout(self, d, hour):
+        """(side, won) of the last finished 20-day breakout in this market as known in that hour, or None."""
+        got = None
+        for h, b in self.breaks[self.day[d]]:
+            if h <= hour:
+                got = b
+        return got
 
     def next_active(self, d, held: Ready):
         """Most active month expiring after the held one."""
