@@ -9,9 +9,12 @@
  *
  * Left out, and counted: trades with levels attached by hand (the fill's time
  * isn't on the row), a stop at or above the fill (moved by hand since), a
- * fill the candles don't match (a split since), and trades whose bars or
- * settings can't be read. Trades still open under today's stops are counted
- * apart. Not followed: shares sold by hand, bad-news offers, later adds.
+ * fill the candles don't match (a split since) or don't reach, and trades
+ * whose bars or settings can't be read. Trades still open under today's stops
+ * are counted apart, those the member still holds among them, so the winners a
+ * tighter stop would have cut are never passed over in silence. A stop moved
+ * by hand below the fill is used from the fill: the first one isn't kept. Not
+ * followed: shares sold by hand, bad-news offers, later adds.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -34,8 +37,14 @@ export const TEST_TRADES_MAX = 25;
 /** No further trade is started after this. */
 export const TEST_BUDGET_MS = 30_000;
 const TEST_AT_ONCE = 4;
-/** Most trades end within this, so later candles are read only for one that hasn't. */
-const FIRST_READ_MS = 14 * 86_400_000;
+/**
+ * Candles are read forward from the fill, this much at a time, until today's
+ * stops close the trade. One read holds 10,000 candles and drops the oldest
+ * past that, so a single read from an old fill would lose the fill itself.
+ */
+const READ_MS = 7 * 86_400_000;
+/** The first candle after the fill is no later than this: a long weekend. */
+const FIRST_CANDLE_MS = 5 * 86_400_000;
 const PRIOR_MS = 10 * 86_400_000; // the intraday trail's own swings
 
 export interface RaisedStopTest {
@@ -65,12 +74,12 @@ interface PastRow {
 }
 
 export interface TestDeps {
-  minutes?: (symbol: string, from: Date, to: Date | null) => Promise<Bar[]>;
+  minutes?: (symbol: string, from: Date, to: Date) => Promise<Bar[]>;
   charts?: (symbol: string, now: Date) => Promise<{ bars: Bar[]; monthly: Bar[] }>;
   now?: () => number;
 }
 
-async function readMinutes(symbol: string, from: Date, to: Date | null): Promise<Bar[]> {
+async function readMinutes(symbol: string, from: Date, to: Date): Promise<Bar[]> {
   const provider = getMarketDataProvider();
   assertLiveMarketData(`follow ${symbol}'s past paper trade`, provider);
   return provider.fetchBars(symbol, "1Min", from, to, "us_equity");
@@ -86,7 +95,6 @@ export async function testRaisedStop(supabase: SupabaseClient, userId: string, n
     .eq("user_id", userId)
     .eq("mode", "paper")
     .eq("side", "long")
-    .eq("status", "closed")
     .is("merged_into", null)
     .order("created_at", { ascending: false })
     .limit(500);
@@ -117,15 +125,25 @@ export async function testRaisedStop(supabase: SupabaseClient, userId: string, n
       profile: readStoredProfile(r.exit_profile), intraday, fast: style === "fast",
       protect: prefs.protectProfits ? { tp1: Number(r.take_profit_1), mtp: r.master_profit == null ? null : Number(r.master_profit) } : null,
     };
-    const from = new Date(filled.getTime() - (intraday ? PRIOR_MS : 0));
-    for (const to of [new Date(filled.getTime() + FIRST_READ_MS), null]) {
-      const bars = regularSessionBars(await minutes(r.symbol, from, to && to.getTime() < now() ? to : null), false);
+    let bars: Bar[] = [];
+    let from = filled.getTime() - (intraday ? PRIOR_MS : 0);
+    while (now() < deadline) {
+      const to = Math.min(from + READ_MS, now());
+      // The provider's end is inclusive; the next read starts on it.
+      const read = regularSessionBars(await minutes(r.symbol, new Date(from), new Date(to)), false);
+      const last = bars.length > 0 ? bars[bars.length - 1].t : "";
+      bars = [...bars, ...read.filter((b) => b.t > last)];
+      from = to;
       const first = bars.find((b) => Date.parse(b.t) >= filled.getTime());
-      if (!first || entry < first.l * 0.8 || entry > first.h * 1.25) return null;
+      if (!first) {
+        if (to >= now() || to - filled.getTime() > FIRST_CANDLE_MS) return null;
+        continue;
+      }
+      if (Date.parse(first.t) - filled.getTime() > FIRST_CANDLE_MS || entry < first.l * 0.8 || entry > first.h * 1.25) return null;
       const followed = followTrade(trade, bars, daily, monthly, arms);
-      if (!followed || !followed.today.open || to == null || to.getTime() >= now()) return followed;
+      if (!followed || !followed.today.open || to >= now()) return followed;
     }
-    return null;
+    return null; // out of time: left out, never half followed
   };
 
   const results: { row: PastRow; followed: Record<string, ArmResult> }[] = [];

@@ -200,11 +200,11 @@ export function RaisedStopSettings() {
                 "A good trade closed too early is one your numbers sold while today's stops went on to a larger profit. "}
               {test.placedByAutoTrader > 0 && "Your setting acts only on trades you place, so it wouldn't change the auto-trader's. "}
               {test.trades > 0 && test.trades < 30 && "This is a small number of trades, so the result can easily be chance. "}
-              {test.stillOpen > 0 && `${count(test.stillOpen, "trade")} would still be open and ${test.stillOpen === 1 ? "isn't" : "aren't"} counted. `}
+              {test.stillOpen > 0 && `${count(test.stillOpen, "trade")} would still be open with today's stops and ${test.stillOpen === 1 ? "isn't" : "aren't"} counted, so gains still running there don't show. `}
               {test.leftOut > 0 && `${count(test.leftOut, "trade")} couldn't be followed. `}
               {test.older > 0 && `${count(test.older, "older trade")} ${test.older === 1 ? "wasn't" : "weren't"} read. `}
               {test.trades > 0 &&
-                "Results are after estimated costs. Stops you moved and shares you sold by hand aren't replayed. Past trades don't tell you what the next one will do."}
+                "Results are after estimated costs. Shares you sold by hand aren't replayed, and a stop you moved counts from the start of the trade. Past trades don't tell you what the next one will do."}
             </p>
             <Button className="self-start" disabled={busy != null || same(on, picked)} onClick={() => save(picked)}>
               {same(on, picked) ? "These numbers are on" : busy === "save" ? "Saving…" : on ? "Save these numbers" : "Turn on with these numbers"}

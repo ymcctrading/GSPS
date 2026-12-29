@@ -11,6 +11,9 @@ vi.mock("@/lib/brokers/simulator", () => ({
   isOption: vi.fn((symbol: string) => /^[A-Z]+\d{6}[CP]\d{8}$/.test(symbol)),
 }));
 
+const profileColumnsFor = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock("@/lib/trade/exit-profile-plan", async (original) => ({ ...(await original<object>()), profileColumnsFor }));
+
 import { attachProtocolExit } from "@/lib/trade/attach-protocol-exit";
 
 const longPosition = {
@@ -59,6 +62,14 @@ describe("attachProtocolExit", () => {
   beforeEach(() => {
     getOpenPosition.mockReset();
     quotePrice.mockReset();
+  });
+
+  it("reads the member's settings as they stood when the shares were bought", async () => {
+    getOpenPosition.mockResolvedValue(longPosition);
+    quotePrice.mockResolvedValue(205);
+    const result = await attachProtocolExit(stubSupabase(), "u1", { symbol: "AAPL", stopLoss: 190, takeProfit: 220 });
+    expect(result.status).toBe(200);
+    expect(profileColumnsFor).toHaveBeenCalledWith(expect.anything(), "u1", expect.objectContaining({ boughtAt: new Date(longPosition.opened_at) }));
   });
 
   it("refuses an option symbol — no staged-exit plan for options", async () => {

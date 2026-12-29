@@ -669,7 +669,7 @@ describe("the raised stop (owner, 2026-12-28)", () => {
         if (t === "protocol_exits") {
           const q = from(t);
           q.in = () => q;
-          q.or = () => q;
+          q.or = (f: string) => (filters.push(["or", f]), q);
           const eq = q.eq as () => unknown;
           q.eq = (...a: unknown[]) => (filters.push(a), eq());
           const single = q.maybeSingle as () => Promise<unknown>;
@@ -869,11 +869,45 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     await manageSimulatedExits(client, "u");
     expect(updates[0]).not.toHaveProperty("applied_stop");
   });
+  const twentyDays = { bars: Array.from({ length: 20 }, (_, i) => ({ t: `2026-08-${String(i + 1).padStart(2, "0")}T04:00:00Z`, o: 100, h: 102, l: 98, c: 100, v: 1 })), monthly: [] } as never;
+  it("levels attached by hand take the setting that stood when the shares were bought, not when they were attached", async () => {
+    const daily = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    quotePrice.mockResolvedValue(100.5);
+    for (const [opened, chosen] of [["2026-08-25T15:00:00Z", false], ["2026-09-05T15:00:00Z", true]] as const) {
+      daily.mockResolvedValueOnce(twentyDays);
+      const stub = withLive(bought({ profit_lock: null, entry_order_id: null, created_at: "2026-09-08T14:00:00Z" }), {}, null);
+      const from = (stub.client as unknown as { from: (t: string) => Record<string, unknown> }).from;
+      const single = (data: unknown) => {
+        const q: Record<string, unknown> = { maybeSingle: async () => ({ data, error: null }) };
+        for (const m of ["select", "eq", "order", "limit"]) q[m] = () => q;
+        return q;
+      };
+      const client = {
+        ...(stub.client as object),
+        from: (t: string) =>
+          t === "positions" ? single({ opened_at: opened }) : t === "settings" ? single({ prefs: { gannRules: { raisedStopHistory: [{ since: "2026-09-01T00:00:00Z", numbers: own }] } } }) : from(t),
+      };
+      await manageSimulatedExits(client as never, "u");
+      const written = stub.updates.find((u) => "profit_lock" in u)?.profit_lock;
+      expect(written).toMatchObject({ start: 0.25, atr: 4 });
+      expect(written).toEqual(chosen ? expect.objectContaining({ own }) : expect.not.objectContaining({ own }));
+    }
+  });
+  it("a first reading isn't stored while whose trade it is can't be read", async () => {
+    const daily = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    daily.mockResolvedValueOnce(twentyDays);
+    quotePrice.mockResolvedValue(103);
+    const { client, updates } = withLive(bought({ profit_lock: null }), {}, "down");
+    await manageSimulatedExits(client, "u");
+    expect(updates.every((u) => !("profit_lock" in u))).toBe(true);
+  });
   it("the every-minute pass reads a hand trade that carries its owner's numbers, levels attached by hand included", async () => {
     quotePrice.mockResolvedValue(103);
     for (const entry_order_id of ["order-1", null]) {
       const mine = { ...bought({ entry_order_id, profit_lock: { start: 0.25, atr: 4, own } }), user_id: "u" };
-      expect(await managePaperStockStops(withLive(mine, {}, null).client)).toMatchObject({ accounts: 1, errors: [] });
+      const stub = withLive(mine, {}, null);
+      expect(await managePaperStockStops(stub.client)).toMatchObject({ accounts: 1, errors: [] });
+      expect(stub.filters).toContainEqual(["or", "entry_order_id.not.is.null,profit_lock->own.not.is.null"]);
     }
   });
   it("a practice account's automatic trade, which carries no plan, has its stop raised", async () => {

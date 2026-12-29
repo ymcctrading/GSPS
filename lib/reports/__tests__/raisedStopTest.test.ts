@@ -26,7 +26,7 @@ function db(rows: unknown[], orders: { id: string; source_plan_id: string | null
   };
   return { client: { from } as never, writes };
 }
-const deps = (bars: Bar[] = fade) => ({ minutes: vi.fn(async () => bars), charts: async () => ({ bars: daily, monthly: [] }), now: () => NOW });
+const deps = (bars: Bar[] = fade) => ({ minutes: vi.fn(async (_s: string, from: Date, to: Date) => bars.filter((b) => Date.parse(b.t) >= from.getTime() && Date.parse(b.t) <= to.getTime())), charts: async () => ({ bars: daily, monthly: [] }), now: () => NOW });
 
 describe("a member's test of their own raised stop", () => {
   it("follows each past trade from its fill, with today's stops and with their numbers", async () => {
@@ -44,12 +44,31 @@ describe("a member's test of their own raised stop", () => {
     const { client } = db([row({ entry_order_id: null }), row({ stop_loss: 101 }), row({ entry_price: 400, stop_loss: 380 }), row({ symbol: "BTC/USD" })]);
     expect(await testRaisedStop(client, "u", { start: 0.5, keep: 0.5 }, deps())).toMatchObject({ trades: 0, leftOut: 3, today: { averageNetPct: null } });
   });
-  it("reads on to now for a trade the first two weeks don't close, and counts one still open apart", async () => {
+  it("reads on to now for a trade no candle closes, and counts one still open apart", async () => {
     const { client } = db([row()], [{ id: "o1", source_plan_id: null }]);
     const d = deps(candles([[100, 101, 99.8, 100.5]]));
     expect(await testRaisedStop(client, "u", { start: 0.5, keep: 0.5 }, d)).toMatchObject({ trades: 0, stillOpen: 1, leftOut: 0 });
-    expect(d.minutes).toHaveBeenCalledTimes(2);
-    expect(d.minutes.mock.calls[1]).toEqual(["AAPL", new Date(FILL), null]);
+    expect(d.minutes.mock.calls.at(-1)![2]).toEqual(new Date(NOW));
+  });
+  it("follows a trade held for weeks from its fill, however few candles one read holds", async () => {
+    // Up 4 in the first minutes, back through 103, then quiet until today's stop goes weeks later.
+    const quiet = Array.from({ length: 24 }, (_, d) => ({ t: new Date(Date.parse(FILL) + (d + 1) * 86_400_000).toISOString(), o: 100, h: 100.5, l: 99.5, c: 100, v: 1 }));
+    const bars = [...fade.slice(0, 3), ...quiet, { t: new Date(Date.parse(FILL) + 26 * 86_400_000).toISOString(), o: 97, h: 97, l: 90, c: 91, v: 1 }];
+    const d = deps(bars);
+    const whole = d.minutes.getMockImplementation()!;
+    d.minutes.mockImplementation(async (...a) => (await whole(...a)).slice(-12)); // the newest only, as the provider's limit does
+    const { client } = db([row()], [{ id: "o1", source_plan_id: null }]);
+    const r = (await testRaisedStop(client, "u", { start: 0.5, keep: 0.75 }, d))!;
+    expect(r).toMatchObject({ trades: 1, leftOut: 0 });
+    expect(r.yours.averageNetPct).toBeCloseTo(2.98, 2);
+    expect(r.today.averageNetPct).toBeCloseTo(-4.02, 2);
+  });
+  it("leaves out a trade whose candles don't reach its fill, and one the time runs out on", async () => {
+    const { client } = db([row()], [{ id: "o1", source_plan_id: null }]);
+    const late = fade.map((b) => ({ ...b, t: new Date(Date.parse(b.t) + 8 * 86_400_000).toISOString() }));
+    expect(await testRaisedStop(client, "u", { start: 0.5, keep: 0.5 }, deps(late))).toMatchObject({ trades: 0, leftOut: 1 });
+    let t = NOW;
+    expect(await testRaisedStop(client, "u", { start: 0.5, keep: 0.5 }, { ...deps(), now: () => (t += 20_000) })).toMatchObject({ trades: 0, leftOut: 1 });
   });
   it("follows the most recent trades only and says how many are older; answers null when the trades can't be read", async () => {
     const { client } = db(Array.from({ length: TEST_TRADES_MAX + 3 }, () => row()), [{ id: "o1", source_plan_id: null }]);
