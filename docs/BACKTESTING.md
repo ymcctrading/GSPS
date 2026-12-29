@@ -33,6 +33,12 @@ npm run backtest -- --symbols SPY,AAPL --targetR 3  # a different universe and t
 npm run backtest -- --stdout                        # print instead of writing
 ```
 
+A paper stock buy's raised stop (`lib/trade/profit-lock.ts`, 2026-12-28) is
+measured with the `profitLock` option: `0.25` is the Novice and Pro start,
+`0.5` the Expert and Wall Street start. It is off by default, so earlier runs
+reproduce. Paper trades are followed three ways (today's stops, 0.25, 0.5) by
+`node scripts/profit-lock-record.mjs`.
+
 The CLI is the one that produces a committable record, and it refuses to write a report from
 synthetic bars or from a run with no trades. See `docs/REPLAY_RESULTS.md`.
 

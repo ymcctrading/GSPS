@@ -129,6 +129,8 @@ export interface BacktestRequest {
   protectProfits?: boolean;
   /** An exit profile (cautious, goldilocks, aggressive). See `ReplayOptions.exitProfile`. */
   exitProfile?: ReplayOptions["exitProfile"];
+  /** The raised stop on stock buys, by its start (0.25 or 0.5). See `ReplayOptions.profitLock`. */
+  profitLock?: ReplayOptions["profitLock"];
   /** Add to winners on Gann's pyramiding rules. See `ReplayOptions.pyramid`. */
   pyramid?: boolean;
   /** The trade style walked. See `ReplayOptions.tradeStyle`. Defaults to `"swing"`. */
@@ -582,6 +584,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     usePlanLevels,
     protectProfits,
     exitProfile,
+    profitLock,
     pyramid,
     entryRule,
     exitRule,
@@ -614,6 +617,10 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     throw new Error(`exitProfile applies to the swing profile's exit rules (got profile "${profile}")`);
   }
 
+  if (profitLock !== undefined && profile === "core") {
+    throw new Error("profitLock applies to the swing and intraday profiles; the core profile is not a paper trade's exit");
+  }
+
   const sinceMs = since === undefined ? null : Date.parse(since);
   if (sinceMs !== null && Number.isNaN(sinceMs)) {
     throw new Error(`Invalid 'since' timestamp: ${since}`);
@@ -629,6 +636,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
     ...(usePlanLevels !== undefined ? { usePlanLevels } : {}),
     ...(protectProfits !== undefined ? { protectProfits } : {}),
     ...(exitProfile !== undefined ? { exitProfile } : {}),
+    ...(profitLock !== undefined ? { profitLock } : {}),
     ...(pyramid !== undefined ? { pyramid } : {}),
     ...(tradeStyle !== undefined ? { tradeStyle } : {}),
     ...(entryRule !== undefined ? { entryRule } : {}),
@@ -704,6 +712,7 @@ export async function collectRun(request: BacktestRequest): Promise<RunOutcome> 
               ...(scaleOut === false ? { scaleOut } : {}),
               ...(reactionEntry ? { reactionEntry } : {}),
               ...(sessionPlans ? { sessionPlans } : {}),
+              ...(profitLock !== undefined ? { profitLock } : {}),
               ...(options.feedDelayMs !== undefined ? { feedDelayMs: options.feedDelayMs } : {}),
               dailyBars: daily,
             })
@@ -832,6 +841,7 @@ export function buildReport(
     tradeStyle,
     exitRule,
     disableExits: [...resolveDisableExits(disableExits)],
+    ...(request.profitLock !== undefined ? { profitLock: request.profitLock } : {}),
     reclaimPoints,
     profile,
     ...(profile === "core" ? { core: summariseCore(run.overall.trades) } : {}),

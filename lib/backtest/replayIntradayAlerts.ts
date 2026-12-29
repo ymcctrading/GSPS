@@ -117,6 +117,7 @@ import { entryCrossedLevel } from "@/lib/trade/gann-exit-live";
 import { DEFAULT_COST_PER_SHARE_USD } from "@/lib/trade/friction";
 import type { GannEntryKind } from "@/lib/gann/entryKind";
 import { scoreLineSession, type LineSessionRecord } from "./lineNotices";
+import { raisedStopFill, raiseStop, replayProfitLock, type ProfitLockStart, type StoredProfitLock } from "@/lib/trade/profit-lock";
 import { isTimeoutReason, rollUp, stopFill, timeoutReasonAt, walkGannExit, type IntradayExitReason, type ReplayTrade, type SessionDailyPlan, type TimeoutReason } from "./replay";
 import { INTRADAY_WINDOW_BARS, intradayWalker, sessionCloseFromMinutes } from "@/lib/gann/intradayExit";
 import { intradayPoint } from "@/lib/gann/pointScale";
@@ -203,6 +204,8 @@ export interface AlertReplayInput {
    * for comparison with the earlier runs.
    */
   exitStyle?: "intraday" | "structure";
+  /** The raised stop on stock buys, as `ReplayOptions.profitLock`. Off by default. */
+  profitLock?: ProfitLockStart;
   /** Record the line notices and their outcomes (`lib/backtest/lineNotices.ts`). */
   collectLineNotices?: boolean;
   /**
@@ -369,7 +372,7 @@ export function replayIntradayAlerts(input: AlertReplayInput): AlertReplayResult
       const entered = enterAlert({
         alert, bars, from: k + 1, at, sessionEnd: to, point, dailyBars, monthlyBars: input.monthlyBars ?? [], sharesOn: input.sharesOn,
         maxBarsHeld, costPerShare, symbol, kind, date, dailyPlan, planEntryKind: sessionPlan?.entryKind,
-        exitStyle: input.exitStyle ?? "intraday", priorDaily, feedDelayMs,
+        exitStyle: input.exitStyle ?? "intraday", profitLock: input.profitLock, priorDaily, feedDelayMs,
       });
       if (typeof entered === "string") {
         refused[entered] = (refused[entered] ?? 0) + 1;
@@ -409,6 +412,7 @@ export function enterAlert(input: {
   planEntryKind?: GannEntryKind;
   /** "structure" (the default here, for the existing tests) or "intraday"; see `AlertReplayInput.exitStyle`. */
   exitStyle?: "intraday" | "structure";
+  profitLock?: ProfitLockStart;
   /** The completed sessions before this one, for the intraday point (the "intraday" walk). */
   priorDaily?: Bar[];
   feedDelayMs?: number;
@@ -436,12 +440,13 @@ export function enterAlert(input: {
   if (point > 0 && risk < point) return "risk_under_point";
   const side = long ? "long" : "short";
   const crossedLevel = entryCrossedLevel(side, entry, bars[at].t, dailyBars, monthlyBars);
+  const lock = replayProfitLock(symbol, long, input.profitLock, dailyBars, bars[at].t);
   const walked =
     input.exitStyle === "intraday"
-      ? walkAlertIntradayExit({ bars, at, long, stop, priorDaily: input.priorDaily ?? [], crypto: kind === "crypto", feedDelayMs: input.feedDelayMs ?? 0, maxBarsHeld })
+      ? walkAlertIntradayExit({ bars, at, long, stop, priorDaily: input.priorDaily ?? [], crypto: kind === "crypto", feedDelayMs: input.feedDelayMs ?? 0, maxBarsHeld, profitLock: lock })
       : walkGannExit({
           bars, from: at, maxBarsHeld, long, entry, stop, dailyBars, crossedLevel,
-          sharesOn, isStock: kind !== "crypto",
+          sharesOn, isStock: kind !== "crypto", profitLock: lock,
         });
   const r = (dir * (walked.exit - entry) - costPerShare) / risk;
   const exitReason = walked.reason;
@@ -507,7 +512,9 @@ export function walkAlertIntradayExit(input: {
   crypto: boolean;
   feedDelayMs: number;
   maxBarsHeld: number;
-}): { exit: number; finalExit: number; barsHeld: number; reason: IntradayExitReason | TimeoutReason; best: number | null } {
+  /** The raised stop (`ReplayOptions.profitLock`), read on the candles before the one walked. */
+  profitLock?: StoredProfitLock | null;
+}): { exit: number; finalExit: number; barsHeld: number; reason: IntradayExitReason | "profit_lock" | TimeoutReason; best: number | null } {
   const { bars, at, long } = input;
   const filledAt = Date.parse(bars[at].t);
   const quarters = rollUp(bars, (b) => String(Math.floor(Date.parse(b.t) / BAR_15_MS)));
@@ -523,6 +530,9 @@ export function walkAlertIntradayExit(input: {
   if (q < 0) q = quarters.length;
   let started = false;
   let best: number | null = null;
+  let raised: number | null = null;
+  const lock = long ? (input.profitLock ?? null) : null;
+  const entry = bars[at].o;
   const end = Math.min(bars.length, at + input.maxBarsHeld);
   const day = etDateKey(new Date(filledAt));
   for (let j = at; j < end; j++) {
@@ -548,12 +558,15 @@ export function walkAlertIntradayExit(input: {
       }
     }
     const stop = walker.stop;
+    const banked = raisedStopFill(b, raised, stop);
+    if (banked != null) return { exit: banked, finalExit: banked, barsHeld: held, reason: "profit_lock", best };
     if (long ? b.l <= stop : b.h >= stop) {
       const fill = stopFill(long, stop, b.o);
       return { exit: fill, finalExit: fill, barsHeld: held, reason: walker.trailed ? "intraday_trailing_stop" : "intraday_initial_stop", best };
     }
     const extreme = long ? b.h : b.l;
     if (best === null || (long ? extreme > best : extreme < best)) best = extreme;
+    if (lock) raised = raiseStop(raised, { entry, best, lock });
   }
   const last = bars[end - 1];
   return { exit: last.c, finalExit: last.c, barsHeld: end - at, reason: timeoutReasonAt(at, input.maxBarsHeld, bars.length), best };

@@ -179,6 +179,13 @@ export type EntitlementPolicy = {
    * still held to Gann's capital rules (`lib/risk/gannCapital.ts`).
    */
   percentRiskCeilings: boolean;
+  /**
+   * How far ahead a paper stock buy must be before its stop is raised to keep
+   * half the best gain, as a share of the stock's 14-session average true
+   * range (owner, 2026-12-28: "1/4 for novice and pro, and 1/2 for expert and
+   * wall st"; `lib/trade/profit-lock.ts`). Read once, at the fill.
+   */
+  profitLockStart: 0.25 | 0.5;
   maxActiveWatchMonitors: Limit;
   maxAutomationWorkflows: Limit;
   maxCustomAlertRules: Limit;
@@ -226,6 +233,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exitProfiles: { default: "cautious", allowed: ["cautious", "goldilocks", "stepped"] },
     maxCorrelatedRiskGroups: MAX_CORRELATED_RISK_GROUPS,
     percentRiskCeilings: true,
+    profitLockStart: 0.25,
     maxActiveWatchMonitors: 15,
     maxAutomationWorkflows: 0,
     maxCustomAlertRules: 10,
@@ -256,6 +264,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exitProfiles: { default: "cautious", allowed: ["cautious", "goldilocks", "stepped"] },
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
+    profitLockStart: 0.25,
     maxActiveWatchMonitors: 50,
     maxAutomationWorkflows: 0,
     maxCustomAlertRules: 50,
@@ -286,6 +295,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exitProfiles: { default: "aggressive", allowed: ["cautious", "goldilocks", "aggressive", "stepped"] },
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
+    profitLockStart: 0.5,
     maxActiveWatchMonitors: 150,
     maxAutomationWorkflows: 0,
     maxCustomAlertRules: 200,
@@ -316,6 +326,7 @@ const ENTITLEMENT_POLICY: Record<PlatformTier, EntitlementPolicy> = {
     exitProfiles: { default: "aggressive", allowed: ["cautious", "goldilocks", "aggressive", "stepped"] },
     maxCorrelatedRiskGroups: "unlimited",
     percentRiskCeilings: false,
+    profitLockStart: 0.5,
     maxActiveWatchMonitors: "unlimited",
     maxAutomationWorkflows: "unlimited",
     maxCustomAlertRules: "unlimited",
