@@ -6,6 +6,7 @@ import { walkIntradayExit } from "@/lib/backtest/replayIntraday";
 import { walkAlertIntradayExit } from "@/lib/backtest/replayIntradayAlerts";
 import { followTrade, summariseRecord } from "@/lib/reports/profitLockRecord";
 import { reversesOn } from "@/lib/gann/reverse";
+import { lockInForce } from "@/lib/trade/profit-lock";
 
 const quarter = { start: 0.25, atr: 4 };
 const half = { start: 0.5, atr: 4 };
@@ -57,9 +58,27 @@ describe("which trades, and the range", () => {
     const bars = async () => ({ bars: Array.from({ length: 20 }, (_, i) => day(i)) });
     const input = { symbol: "AAPL", side: "long" as const, filledAt: new Date("2026-11-25T15:00:00Z") };
     for (const [tier, start] of [["PRACTICE", 0.25], ["STANDARD", 0.25], ["INVESTOR_MODE", 0.5], ["SYSTEM_MASTERY", 0.5]] as const) {
-      expect(await profitLockFor({} as never, "u", input, { tier: async () => tier, bars })).toEqual({ start, atr: 4 });
+      expect(await profitLockFor({} as never, "u", input, { tier: async () => tier, own: async () => null, bars })).toEqual({ start, atr: 4 });
     }
     expect(await profitLockFor({} as never, "u", { ...input, side: "short" }, { tier: async () => "PRACTICE", bars })).toBeNull();
+  });
+  it("stores the member's own numbers beside the tier's, as they stood when the shares were bought", async () => {
+    const bars = async () => ({ bars: Array.from({ length: 20 }, (_, i) => day(i)) });
+    const history = [{ since: "2026-11-20T00:00:00Z", numbers: { start: 1, keep: 0.75 } }, { since: "2026-11-26T00:00:00Z", numbers: null }];
+    const db = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { prefs: { gannRules: { raisedStopHistory: history } } }, error: null }) }) }) }) } as never;
+    const at = (iso: string) => profitLockFor(db, "u", { symbol: "AAPL", side: "long", filledAt: new Date(iso) }, { tier: async () => "PRACTICE", bars });
+    expect(await at("2026-11-25T15:00:00Z")).toEqual({ start: 0.25, atr: 4, own: { start: 1, keep: 0.75 } });
+    expect(await at("2026-11-27T15:00:00Z")).toEqual({ start: 0.25, atr: 4 });
+    const down = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: "down" } }) }) }) }) } as never;
+    expect(await profitLockFor(down, "u", { symbol: "AAPL", side: "long", filledAt: new Date("2026-11-25T15:00:00Z") }, { tier: async () => "PRACTICE", bars })).toBeNull();
+  });
+  it("a stored tier start alone is never the member's choice", () => {
+    const own = { start: 1, keep: 0.25 } as const;
+    expect(lockInForce({ ...quarter, own }, true)).toEqual(quarter);
+    expect(lockInForce({ ...quarter, own }, false)).toEqual({ start: 1, atr: 4, keep: 0.25 });
+    expect(lockInForce(quarter, false)).toBeNull();
+    expect(readStoredProfitLock({ ...quarter, own })).toEqual({ ...quarter, own });
+    expect(readStoredProfitLock({ ...quarter, own: { start: 0.3, keep: 0.25 } })).toEqual(quarter);
   });
   it("leaves an unread tier for the next pass, never the wrong start", async () => {
     const maybeSingle = vi.fn(async () => ({ data: null, error: { message: "down" } }));

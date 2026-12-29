@@ -5,7 +5,11 @@
  * allowed to happen."). Paper only until the owner gives a separate yes, and
  * the auto-trader's trades only (owner, 2026-12-29: "I meant only the auto
  * trader."): the exit manager reads whose trade it is (`autoTraderTrades`,
- * `lib/trade/exit-manager-sim.ts`). A trade placed by hand keeps today's stop.
+ * `lib/trade/exit-manager-sim.ts`). A trade placed by hand keeps today's stop,
+ * unless its owner had switched on their own raised stop when it was filled
+ * (owner, 2026-12-29; `lib/trade/raised-stop-setting.ts`). Every stock buy
+ * stores the tier's start, so that alone never means a member chose it: only
+ * `StoredProfitLock.own` does (`lockInForce`).
  * -----------------------------------------------------------------------------
  * The approved rule table, row by row:
  *   - Starts once the best price since the fill is above the fill by the
@@ -13,7 +17,8 @@
  *     novice and pro, and 1/2 for expert and wall st";
  *     `lib/entitlements/policy.ts#profitLockStart`). Tier and range are read
  *     once, for the fill, and stay for that trade (`StoredProfitLock`).
- *   - Stop = the fill plus half of the gain to the best price.
+ *   - Stop = the fill plus half of the gain to the best price (a member's own
+ *     setting may keep 1/4 or 3/4 instead).
  *   - It only rises, and the tighter of it and today's rules is used.
  *   - Never less than $0.04 a share above the fill.
  *   - Until the trade closes. Partial sales, TP1 and the MTP are unchanged.
@@ -39,8 +44,10 @@ import { getEntitlementPolicy } from "@/lib/entitlements/policy";
 import { etDateKey } from "@/lib/market/session";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { TIER_ORDER, type PlatformTier } from "@/lib/tiers";
+import { readGannRulePrefs } from "@/lib/trade/away-notice";
+import { raisedStopAt, readRaisedStopNumbers, type RaisedStopNumbers } from "@/lib/trade/raised-stop-setting";
 
-/** Share of the best gain the stop keeps. */
+/** Share of the best gain the stop keeps, unless a member's own setting says otherwise. */
 export const PROFIT_LOCK_KEEP = 0.5;
 /** The least the stop sits above the fill, a share: a normal fill is then a net profit. */
 export const PROFIT_LOCK_MIN_ABOVE_FILL = 0.04;
@@ -53,6 +60,10 @@ export interface StoredProfitLock {
   start: number;
   /** The 14-session average true range before the fill's session, in dollars. */
   atr: number;
+  /** Share of the best gain kept; `PROFIT_LOCK_KEEP` when absent. Set by `lockInForce`, never stored. */
+  keep?: number;
+  /** The member's own numbers, stored only when they had them switched on at the fill. Used only on a trade placed by hand. */
+  own?: RaisedStopNumbers;
   /**
    * Set only on a trade whose raised stop was first worked out after price had
    * already come back through it (one open before the rule began): prices
@@ -69,9 +80,26 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
 /** The stored column, validated; null for anything unusable. */
 export function readStoredProfitLock(raw: unknown): StoredProfitLock | null {
   if (raw == null || typeof raw !== "object") return null;
-  const { start, atr: range, since } = raw as Record<string, unknown>;
+  const { start, atr: range, since, own: ownRaw } = raw as Record<string, unknown>;
   if (!positive(start) || !positive(range)) return null;
-  return typeof since === "string" && Number.isFinite(Date.parse(since)) ? { start, atr: range, since } : { start, atr: range };
+  const own = readRaisedStopNumbers(ownRaw);
+  return {
+    start,
+    atr: range,
+    ...(own ? { own } : {}),
+    ...(typeof since === "string" && Number.isFinite(Date.parse(since)) ? { since } : {}),
+  };
+}
+
+/**
+ * The lock a trade runs on: the auto-trader's keeps the tier's start and half
+ * the gain; one placed by hand runs on its owner's numbers, or on none.
+ */
+export function lockInForce(stored: StoredProfitLock | null, autoTrader: boolean): StoredProfitLock | null {
+  if (!stored) return null;
+  const { own, ...tier } = stored;
+  if (autoTrader) return tier;
+  return own ? { ...tier, start: own.start, keep: own.keep } : null;
 }
 
 /** Whether the rule covers this trade: a stock bought, not a short, a coin or an option contract. */
@@ -80,22 +108,22 @@ export function profitLockApplies(symbol: string, side: "long" | "short"): boole
 }
 
 /**
- * The stop that keeps half of the best gain, or null while the trade is not
- * far enough ahead. To the cent: the half rounds down, the least gain rounds
+ * The stop that keeps its share of the best gain, or null while the trade is not
+ * far enough ahead. To the cent: the share rounds down, the least gain rounds
  * up, so rounding never takes it under $0.04.
  */
 export function profitLockStop(input: { entry: number; best: number | null; lock: StoredProfitLock | null }): number | null {
   const { entry, best, lock } = input;
   if (!lock || !positive(entry) || !positive(best)) return null;
   if (best - entry < lock.start * lock.atr - 1e-9) return null;
-  const half = Math.floor((entry + PROFIT_LOCK_KEEP * (best - entry)) * 100 + 1e-6) / 100;
+  const share = Math.floor((entry + (lock.keep ?? PROFIT_LOCK_KEEP) * (best - entry)) * 100 + 1e-6) / 100;
   const least = Math.ceil((entry + PROFIT_LOCK_MIN_ABOVE_FILL) * 100 - 1e-6) / 100;
-  const stop = Math.max(half, least);
+  const stop = Math.max(share, least);
   // A gain too small to hold the least stop under the best price sets none.
   return stop < best ? stop : null;
 }
 
-/** The two starts the owner approved; nothing else is measured without his yes. */
+/** The two starts the owner approved for the auto-trader's record and the replay; nothing else is measured without his yes. */
 export const PROFIT_LOCK_STARTS = [0.25, 0.5] as const;
 export type ProfitLockStart = (typeof PROFIT_LOCK_STARTS)[number];
 
@@ -141,22 +169,34 @@ async function readTier(supabase: SupabaseClient, userId: string): Promise<Platf
   return tier;
 }
 
+/** The member's own numbers as they stood at `at`, null when switched off; throws when they can't be read. */
+async function readOwn(supabase: SupabaseClient, userId: string, at: Date): Promise<RaisedStopNumbers | null> {
+  const prefs = await readGannRulePrefs(supabase, userId);
+  if (!prefs) throw new Error("settings unread");
+  return raisedStopAt(prefs.raisedStopHistory, at.toISOString());
+}
+
 /**
  * The lock a paper trade carries from its fill, or null (not a stock buy, or
- * the tier or bars can't be read: the exit manager tries again next pass).
+ * the tier, the member's setting or the bars can't be read: the exit manager
+ * tries again next pass). `filledAt` is when the shares were bought.
  */
 export async function profitLockFor(
   supabase: SupabaseClient,
   userId: string,
   input: { symbol: string; side: "long" | "short"; filledAt: Date },
-  deps: { tier?: typeof readTier; bars?: (symbol: string, now: Date) => Promise<{ bars: Bar[] }> } = {},
+  deps: { tier?: typeof readTier; own?: typeof readOwn; bars?: (symbol: string, now: Date) => Promise<{ bars: Bar[] }> } = {},
 ): Promise<StoredProfitLock | null> {
   if (!profitLockApplies(input.symbol, input.side)) return null;
   try {
     const read = deps.bars ?? (await import("@/lib/trade/gann-exit-live")).completedDailyBars;
-    const [tier, { bars }] = await Promise.all([(deps.tier ?? readTier)(supabase, userId), read(input.symbol, new Date())]);
+    const [tier, own, { bars }] = await Promise.all([
+      (deps.tier ?? readTier)(supabase, userId),
+      (deps.own ?? readOwn)(supabase, userId, input.filledAt),
+      read(input.symbol, new Date()),
+    ]);
     const range = profitLockAtr(bars, etDateKey(input.filledAt));
-    return range == null ? null : { start: getEntitlementPolicy(tier).profitLockStart, atr: range };
+    return range == null ? null : { start: getEntitlementPolicy(tier).profitLockStart, atr: range, ...(own ? { own } : {}) };
   } catch {
     return null;
   }

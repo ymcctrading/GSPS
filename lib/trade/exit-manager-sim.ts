@@ -37,7 +37,7 @@ import type { ReversalCause } from "@/lib/gann/reverse";
 import { completedDailyBars, readLiveBadNews, readLiveBestSinceFill, readLiveGannExit, readLiveRebuy } from "@/lib/trade/gann-exit-live";
 import { planProfileSteps, readStoredProfile, stepTotals, withSteps, type StoredProfile } from "@/lib/trade/exit-profile-plan";
 import { firstPartialConfirmed, trailedStop } from "@/lib/trade/exit-profiles";
-import { profitLockApplies, profitLockFor, raiseStop, readStoredProfitLock, type StoredProfitLock } from "@/lib/trade/profit-lock";
+import { lockInForce, profitLockApplies, profitLockFor, raiseStop, readStoredProfitLock, type StoredProfitLock } from "@/lib/trade/profit-lock";
 import { badNewsOffer } from "@/lib/gann/badNews";
 import { laterOf, positionExitStyle, traderExitPrefs } from "@/lib/trade/exit-style";
 import type { TradeStyleChange } from "@/lib/gann/traderPrefs";
@@ -206,9 +206,10 @@ export async function manageAllSimulatedExits(supabase: Supabase): Promise<{ acc
 export const PAPER_STOPS_BUDGET_MS = 12_000;
 
 /**
- * The every-minute pass on the auto-trader's paper stock buys (owner,
- * 2026-12-28: the raised stop is read each minute of the regular session). A
- * trade placed by hand is not read here. The same exit rules as
+ * The every-minute pass on the paper stock buys that carry a raised stop
+ * (owner, 2026-12-28: it is read each minute of the regular session): the
+ * auto-trader's, and those whose owner had their own setting on at the fill
+ * (`StoredProfitLock.own`). No other trade is read here. The same exit rules as
  * `manageAllSimulatedExits`, on the trades the raised stop covers only; the
  * 30-minute pass still reads every trade. Reads nothing outside the session.
  */
@@ -218,24 +219,24 @@ export async function managePaperStockStops(supabase: Supabase, now: () => numbe
   const deadline = now() + PAPER_STOPS_BUDGET_MS;
   const { data, error } = await supabase
     .from("protocol_exits")
-    .select("id, user_id, symbol, side, entry_order_id")
+    .select("id, user_id, symbol, side, entry_order_id, profit_lock")
     .eq("mode", "paper")
     .eq("status", "working")
     .eq("side", "long")
-    .not("entry_order_id", "is", null) // levels attached by hand
+    .or("entry_order_id.not.is.null,profit_lock->own.not.is.null") // levels attached by hand carry no order
     .order("created_at", { ascending: false })
     .limit(1000);
   if (error) {
     out.errors.push(`Could not list working paper exits: ${error.message}`);
     return out;
   }
-  const buys = ((data ?? []) as { id: string; user_id: string; symbol: string; side: "long" | "short"; entry_order_id: string | null }[]).filter((r) => profitLockApplies(r.symbol, r.side));
+  const buys = ((data ?? []) as { id: string; user_id: string; symbol: string; side: "long" | "short"; entry_order_id: string | null; profit_lock: unknown }[]).filter((r) => profitLockApplies(r.symbol, r.side));
   const auto = await autoTraderTrades(supabase, buys);
   if (!auto) {
     out.errors.push("Could not read which trades the auto-trader placed.");
     return out;
   }
-  const rows = buys.filter(auto);
+  const rows = buys.filter((r) => auto(r) || readStoredProfitLock(r.profit_lock)?.own != null);
   const users = [...new Set(rows.map((r) => r.user_id))].sort();
   // A pass cut short starts from a different account the next minute.
   const from = users.length > 0 ? Math.floor(now() / 60_000) % users.length : 0;
@@ -269,8 +270,9 @@ interface OpenedTrade {
 
 /**
  * Tells the auto-trader's trades from the rest, or null when that can't be
- * read. The raised stop covers its trades only (owner, 2026-12-29: "I meant
- * only the auto trader."). They are the trades opened with nobody pressing the
+ * read. The tier's raised stop covers its trades only (owner, 2026-12-29: "I
+ * meant only the auto trader."); any other trade runs on its owner's own
+ * setting, or on none (`lockInForce`). They are the trades opened with nobody pressing the
  * button (`lib/automation/strategyRegistry.ts`): an entry order that carries
  * the plan it came from (`orders.source_plan_id`, which a ticket or Guided
  * Mode order never does), and every entry on a tier practice account, where no
@@ -292,6 +294,23 @@ export async function autoTraderTrades(supabase: Supabase, trades: readonly Open
     for (const p of data as { id: string; is_demo: boolean | null }[]) if (p.is_demo === true) practice.add(p.id);
   }
   return (t) => t.entry_order_id != null && (planned.has(t.entry_order_id) || practice.has(t.user_id));
+}
+
+/** When a plan's shares were bought: its own time, or the position's for levels attached by hand, so a setting switched on in between never counts. */
+async function boughtAt(supabase: Supabase, userId: string, plan: { symbol: string; entry_order_id: string | null; created_at: string }): Promise<Date> {
+  if (plan.entry_order_id != null) return new Date(plan.created_at);
+  const { data } = await supabase
+    .from("positions")
+    .select("opened_at")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .eq("closed", false)
+    .eq("symbol", plan.symbol.toUpperCase())
+    .order("opened_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  // Unread: an invalid date reads no lock, so the next pass tries again.
+  return new Date(String((data as { opened_at?: string } | null)?.opened_at));
 }
 
 /**
@@ -480,27 +499,32 @@ async function advance(
   // raised stop sits on top, and the tighter of the two is the stop in force.
   const covered = profitLockApplies(plan.symbol, plan.side);
   const baseStop = plan.stop_without_lock ?? plan.applied_stop;
-  let lock = plan.profit_lock;
-  if (covered && !lock) lock = await profitLockFor(supabase, userId, { symbol: plan.symbol, side: plan.side, filledAt: new Date(plan.created_at) });
+  const stored = !covered
+    ? null
+    : (plan.profit_lock ?? (await profitLockFor(supabase, userId, { symbol: plan.symbol, side: plan.side, filledAt: await boughtAt(supabase, userId, plan) })));
   // The raised stop already in force, which never moves down.
   let raisedStop = plan.stop_without_lock != null ? plan.applied_stop : null;
+  // Whose trade it is, read only once there is a raised stop on it: the
+  // auto-trader's runs on the tier's start, one placed by hand on its owner's
+  // own numbers or on none. One the live account copies keeps today's stop.
+  // Unread (null): the raised stop neither moves nor closes this pass.
+  const earns = (l: StoredProfitLock | null) => raiseStop(raisedStop, { entry: plan.entry_price, best: highWater, lock: l }) != null;
+  const opened = { user_id: userId, entry_order_id: plan.entry_order_id };
+  const raising = earns(lockInForce(stored, true)) || earns(lockInForce(stored, false));
+  const auto = raising ? await autoTraderTrades(supabase, [opened]) : null;
+  const acting = auto == null ? null : lockInForce(stored, auto(opened));
+  const uncovered = auto == null || stored == null ? null : acting == null;
   // A trade the rule reads for the first time after price already came back
   // through its raised stop starts from the price now (`StoredProfitLock.since`).
-  if (lock && !plan.profit_lock && (raiseStop(raisedStop, { entry: plan.entry_price, best: highWater, lock }) ?? -Infinity) >= price) {
-    lock = { ...lock, since: new Date().toISOString() };
-  }
+  const fresh = acting != null && !plan.profit_lock && (raiseStop(raisedStop, { entry: plan.entry_price, best: highWater, lock: acting }) ?? -Infinity) >= price;
+  // What the trade stores. A first reading waits while whose trade it is can't be read.
+  const lock: StoredProfitLock | null = stored && fresh ? { ...stored, since: new Date().toISOString() } : raising && auto == null ? plan.profit_lock : stored;
   const lockBest = !lock?.since
     ? highWater
     : extendHighWater(plan.side, price, plan.profit_lock ? await readLiveBestSinceFill({ symbol: plan.symbol, side: plan.side, openedAt: lock.since }) : null);
-  const earned = covered ? raiseStop(raisedStop, { entry: plan.entry_price, best: lockBest, lock }) : null;
-  // Whose trade it is, read only once there is a raised stop. One placed by
-  // hand, or one the live account copies, keeps today's stop. Unread (null):
-  // the raised stop neither moves nor closes this pass.
-  const opened = { user_id: userId, entry_order_id: plan.entry_order_id };
-  const auto = earned != null ? await autoTraderTrades(supabase, [opened]) : null;
-  const byHand = auto == null ? null : !auto(opened);
-  const copied = byHand === false ? await copiedLive(supabase, userId, plan.symbol) : null;
-  if (byHand === true || copied === true) raisedStop = null;
+  const earned = acting ? raiseStop(raisedStop, { entry: plan.entry_price, best: lockBest, lock: acting }) : null;
+  const copied = uncovered === false && earned != null ? await copiedLive(supabase, userId, plan.symbol) : null;
+  if (uncovered === true || copied === true) raisedStop = null;
   else if (copied === false) raisedStop = earned;
 
   const list = tranches(plan);

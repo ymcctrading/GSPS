@@ -135,6 +135,7 @@ export async function attachProtocolExit(
             stop: stop.price,
             tp1: target.price,
             mtp: input.masterProfit ?? null,
+            boughtAt: new Date(position.opened_at),
           })
         : {}),
     })

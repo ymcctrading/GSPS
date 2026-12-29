@@ -220,18 +220,20 @@ export function profileIdFor(tier: Parameters<typeof exitProfileFor>[0], picked:
  * The `protocol_exits` columns a new paper plan takes at its fill: the
  * member's exit profile (`readProfileColumns`) and, on a stock buy, the raised
  * stop's start (`lib/trade/profit-lock.ts`), which the exit manager uses on
- * the auto-trader's trades only. Every paper fill writes its plan
+ * the auto-trader's trades, with the member's own numbers when they had
+ * switched them on, for a trade placed by hand. `boughtAt`: when the shares
+ * were bought, for levels attached later. Every paper fill writes its plan
  * through here. Never throws.
  */
 export async function profileColumnsFor(
   supabase: SupabaseClient,
   userId: string,
-  input: Parameters<typeof readProfileColumns>[2],
+  input: Parameters<typeof readProfileColumns>[2] & { boughtAt?: Date },
   deps: Parameters<typeof readProfileColumns>[3] & { lock?: typeof profitLockFor } = {},
 ): Promise<{ exit_profile?: StoredProfile; profit_lock?: StoredProfitLock }> {
   const [columns, lock] = await Promise.all([
     readProfileColumns(supabase, userId, input, deps),
-    (deps.lock ?? profitLockFor)(supabase, userId, { symbol: input.symbol, side: input.side, filledAt: input.now ?? new Date() }),
+    (deps.lock ?? profitLockFor)(supabase, userId, { symbol: input.symbol, side: input.side, filledAt: input.boughtAt ?? input.now ?? new Date() }),
   ]);
   return lock ? { ...columns, profit_lock: lock } : columns;
 }

@@ -52,7 +52,10 @@ history and rationale.
    AUTONOMOUS_PROVING_PERIOD, and merges to main.
 7. After every correction by the owner, add the rule here.
 8. The raised stop (`lib/trade/profit-lock.ts`) covers the auto-trader's paper
-   trades only (owner, 2026-12-29: "I meant only the auto trader.").
+   trades only (owner, 2026-12-29: "I meant only the auto trader."), and a trade
+   placed by hand only when its owner had switched on their own numbers before the
+   fill ("Users should be given the option to test and set their own parameters
+   however."; `lib/trade/raised-stop-setting.ts`). Off at first, paper only.
 
 ## Context efficiency — standing (2026-10-30, project owner)
 
@@ -512,3 +515,13 @@ the last two days of its month.
 - **Delete the branch immediately after its PR merges.**
 - A PR whose branch diverged from `main` more than 30 days ago fails the `stale-branch` gate. Merge `main` in (or rebase onto it) and push.
 - `bash scripts/audit-stale-branches.sh` reports merged, stale, and active remote branches; see `CONTRIBUTING.md` → "Branch hygiene".
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
