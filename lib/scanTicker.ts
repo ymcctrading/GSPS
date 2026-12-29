@@ -5,6 +5,8 @@
  * execution mechanics, producing entry / SL / TP1 / master profit + score /9.
  */
 
+import { readNineSetup } from "@/lib/scoring/nine/setup";
+import type { ScanDecision } from "@/lib/types";
 import type {
   AssetClass,
   GannLevels,
@@ -587,10 +589,10 @@ export async function scanTicker(
         });
 
     const criterionWeights = await getActiveCriterionWeights();
-    const decide = (earlyPoints?: ScoreInputs["earlyPoints"]) =>
+    const decide = (earlyPoints?: ScoreInputs["earlyPoints"], holdsOnly?: ScanDecision) =>
       withDecisionState(applyStandAsideHold(applyPlanExpiredHold(applyStopBreachHold(applyReadyNowHold(applyDataLagHold(
       applyFigureCrossingHold(applyMainTrendHold(applyCampaignSectionHold(applyWeakStockHold(applyRuleFollowingHold(applyTimeWindowHold(applyFailedTopHold(applyDistributionBreakdownHold(applyMonthlyBreakHold(applyTwoSidedDoubtHold(applyBreakawayHold(
-        computeScore({
+        holdsOnly ?? computeScore({
           direction: scoreDirection,
           macroTrends: [monthlyTrend, weeklyTrend, dailyTrend],
           hourlyTrend,
@@ -646,7 +648,7 @@ export async function scanTicker(
         // already says so; only a crossing still to close is read here.
         indicationShown: gannTrigger === null || gannTrigger.direction !== scoreDirection || indicationShownBy(gannTrigger),
         price: currentPrice,
-        dayRange: recentAtr > 0 ? recentAtr : null,
+        dayRange: !holdsOnly && recentAtr > 0 ? recentAtr : null,
         levels,
       },
     ), stopBreach), planExpiry), standAside), direction);
@@ -662,6 +664,18 @@ export async function scanTicker(
       onPatternAngle: earlyFactors.onPatternAngle,
     });
 
+
+    // The nine-point score's plan facts and gates (owner, 2026-12-29), for its
+    // own log (lib/scoring/nine/record.ts). The holds are read on a setup that
+    // scores in full, so any that fires is today's and not the score's; the
+    // distance to the entry is that score's own gate, so it is left out here.
+    const nineSetup = readNineSetup({
+      trigger: gannTrigger,
+      sessions,
+      levels,
+      indicationShown: indicationShownBy(gannTrigger),
+      held: decide(undefined, { score: 9, outputState: "Execute", breakdown: [] }),
+    });
 
     // ---- Signal and Regime Engine (lib/signals) — a separate decision layer
     // from the Gann/STRAT verdict above, never merged into it. This is a
@@ -843,6 +857,7 @@ export async function scanTicker(
       executionBar: closedExecutionBars[closedExecutionBars.length - 1],
       decision,
       shadowEarly: { score: earlyDecision.score, outputState: earlyDecision.outputState },
+      ...(nineSetup ? { nineSetup } : {}),
       setAsideEntry,
       brief: briefBuilt?.brief ?? null,
       ...(briefBuilt ? { briefTrace: briefBuilt.trace } : {}),

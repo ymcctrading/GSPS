@@ -8,6 +8,7 @@ import type { GannConfluenceResult, SaraConfluenceResult } from "@/lib/signals/c
 import type { NoviceEligibility } from "@/lib/universe/types";
 import type { ConfluenceType } from "@/lib/gann/digitalRoot";
 import type { PlanExpiredNotice } from "@/lib/gann/planExpiry";
+import type { NineSetup } from "@/lib/scoring/nine/setup";
 import type { BriefTrace, SetupBrief } from "@/lib/setups/brief";
 
 /**
@@ -506,6 +507,12 @@ export interface ScanResult {
    * (owner, 2026-12-08). Nothing a member sees or any order reads it.
    */
   shadowEarly?: { score: number; outputState: ScanResult["decision"]["outputState"] };
+  /**
+   * Server only, never sent (`redactScanResult`): what the nine-point score's
+   * own log needs of this plan (`lib/scoring/nine/setup.ts`; owner,
+   * 2026-12-29). Buys only. Nothing a member sees or any order reads it.
+   */
+  nineSetup?: NineSetup;
 }
 
 /**
@@ -551,7 +558,7 @@ type ScanSignals = NonNullable<ScanResult["signals"]>;
  * and the chart levels and context come as plain names and sentences.
  * Client components read this type, never `ScanResult`.
  */
-export type PublicScanResult = Omit<ScanResult, "gann" | "signals" | "shadowEarly"> & {
+export type PublicScanResult = Omit<ScanResult, "gann" | "signals" | "shadowEarly" | "nineSetup"> & {
   chartLevels: ChartLevels;
   signals?: Omit<ScanSignals, "gannConfluence" | "saraConfluence"> & { context: PublicContext };
 };
