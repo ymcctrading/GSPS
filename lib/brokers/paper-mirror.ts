@@ -660,6 +660,37 @@ async function readTestSetups(supabase: SupabaseClient, userId: string): Promise
   });
 }
 
+/**
+ * Marks the setups the live account may not buy because the owner's paper
+ * trade in the same stock closed on the raised stop, which is paper only
+ * until the owner says yes to it live (`lib/trade/profit-lock.ts`). While that
+ * paper trade was open the setup was left out; it stays unbought until price
+ * has traded at the stop today's rules held, when the trade would have ended
+ * anyway. Anything unread leaves the setup unbought.
+ */
+async function markRaisedStopCloses(supabase: SupabaseClient, userId: string, lines: PlanStockLine[]): Promise<PlanStockLine[]> {
+  const symbols = lines.filter((l) => l.side === "long").map((l) => l.symbol);
+  if (symbols.length === 0) return lines;
+  const { data, error } = await supabase
+    .from("protocol_exits")
+    .select("symbol, closed_at, stop_without_lock")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .eq("status", "closed")
+    .eq("profit_lock->>closed", "true")
+    .in("symbol", symbols)
+    .order("closed_at", { ascending: false })
+    .limit(100);
+  const blocked = new Set<string>(error ? symbols : []);
+  const { readLiveBestSinceFill } = await import("@/lib/trade/gann-exit-live");
+  for (const row of (error ? [] : (data ?? [])) as { symbol: string; closed_at: string; stop_without_lock: unknown }[]) {
+    if (blocked.has(row.symbol)) continue;
+    const low = await readLiveBestSinceFill({ symbol: row.symbol, side: "short", openedAt: row.closed_at }).catch(() => null);
+    if (low == null || !(low <= num(row.stop_without_lock))) blocked.add(row.symbol);
+  }
+  return blocked.size === 0 ? lines : lines.map((l) => (l.side === "long" && blocked.has(l.symbol) ? { ...l, noBuy: true } : l));
+}
+
 /** Every open line, plus any line (missed, closed, stopped) for a position the simulator still holds. */
 async function readMirrorLines(supabase: SupabaseClient, mode: MirrorMode, simIds: string[]): Promise<MirrorLine[]> {
   const cols = "position_id, symbol, side, status, target_qty, sim_qty, open_order_id, add_order_id, add_seq, stop_order_id, stop_price, stop_qty, opened_at";
@@ -1074,11 +1105,15 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       // (the owner's open monitors read since the evening before), each as
       // its own trade keyed by its monitor; a setup that leaves Execute is sold.
       const sameDayDay = (mode === "paper" ? PAPER_TEST_DAYS : LIVE_SAME_DAY_DAYS).includes(nyDate(Date.now()));
-      if (sameDayDay) lines.push(...(await readTestSetups(supabase, userId)));
+      const setups = async () => {
+        const read = await readTestSetups(supabase, userId);
+        return mode === "live" ? markRaisedStopCloses(supabase, userId, read) : read;
+      };
+      if (sameDayDay) lines.push(...(await setups()));
       // The live account follows the owner's Execute setups on any day (its
       // shares cost more than the cash above the reserve, so options are its
       // only way in): each is a plan line once price clears its entry level.
-      else if (mode === "live") lines.push(...(await readTestSetups(supabase, userId)).filter((l) => !lines.some((x) => x.symbol === l.symbol && x.side === l.side)).map((l) => ({ ...l, requireCleared: true })));
+      else if (mode === "live") lines.push(...(await setups()).filter((l) => !lines.some((x) => x.symbol === l.symbol && x.side === l.side)).map((l) => ({ ...l, requireCleared: true })));
       const [account2, positions2] = m.placed > 0 ? await Promise.all([getAccount(planCreds), getPositions(planCreds)]) : [account, positions];
       const testDay = mode === "paper" && PAPER_TEST_DAYS.includes(nyDate(Date.now()));
       const planBudget = testDay ? { fixedBudget: PAPER_TEST_BUDGET } : budget;

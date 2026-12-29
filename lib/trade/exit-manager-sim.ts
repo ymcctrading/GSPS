@@ -154,7 +154,7 @@ export async function manageSimulatedExits(
       run.error = "Out of time: the rest of this account's trades wait for the next pass.";
       break;
     }
-    const held: { release?: () => Promise<void> } = {};
+    const held: LiveCopyHold = {};
     try {
       await advance(supabase, userId, plan, run, styleHistory, protectProfits, protectProfitsSince, held);
     } catch (err) {
@@ -255,7 +255,8 @@ export async function managePaperStockStops(supabase: Supabase, now: () => numbe
  * (`lib/brokers/option-plan.ts`, whose contract is sold when the paper trade
  * closes). Such a trade keeps today's stop on paper too, so the raised stop
  * never reaches the live account, until the owner says yes to it there. A
- * copy counts for the paper trade's whole life, sold or not.
+ * copy counts for the paper trade's whole life, sold or not; a line the live
+ * account passed over ("missed") is no copy.
  */
 async function copiedLive(supabase: Supabase, userId: string, symbol: string): Promise<boolean | null> {
   const { data: held, error } = await supabase
@@ -269,8 +270,8 @@ async function copiedLive(supabase: Supabase, userId: string, symbol: string): P
   const ids = (held as { id: string }[]).map((p) => p.id);
   if (ids.length === 0) return null; // the plan's position isn't there to check
   const [lines, contracts] = await Promise.all([
-    supabase.from("paper_mirror_lines").select("position_id").eq("mode", "live").in("position_id", ids).limit(1),
-    supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").eq("action", "plan_open").in("position_id", ids).limit(1),
+    supabase.from("paper_mirror_lines").select("position_id").eq("mode", "live").neq("status", "missed").in("position_id", ids).limit(1),
+    supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").in("action", ["plan_claim", "plan_open"]).in("position_id", ids).limit(1),
   ]);
   if (lines.error || contracts.error || !lines.data || !contracts.data) return null;
   return lines.data.length > 0 || contracts.data.length > 0;
@@ -278,6 +279,13 @@ async function copiedLive(supabase: Supabase, userId: string, symbol: string): P
 
 /** How long a close on the raised stop may hold the live copy off; it is released as soon as the close is written. */
 const LIVE_COPY_HOLD_MS = 30_000;
+/** The close is written only with this much of the hold left; otherwise it waits for the next pass. */
+const LIVE_COPY_HOLD_LEFT_MS = 10_000;
+/** The live copy held off for a close on the raised stop, and until when (epoch ms). */
+interface LiveCopyHold {
+  release?: () => Promise<void>;
+  until?: number;
+}
 
 /**
  * Holds the live copy off while a trade of the owner's closes on the raised
@@ -374,7 +382,7 @@ async function advance(
   /** When the switch was turned on (ISO): prices before it never act. */
   protectProfitsSince: string | null = null,
   /** The live copy held off for a close on the raised stop; the caller releases it (`holdLiveCopy`). */
-  held: { release?: () => Promise<void> } = {},
+  held: LiveCopyHold = {},
 ): Promise<void> {
   // Paper keeps live's hours (owner, 2026-12-10): a stop or target at the
   // broker acts only in the regular session, so a paper one does too.
@@ -552,6 +560,7 @@ async function advance(
     // copy is held off and read again first, so none can open on this trade
     // between the check and the close.
     if (stopAction.kind !== "close_all" && raisedStop != null && copied === false && raisedStop > stopAction.stop && price <= raisedStop) {
+      held.until = Date.now() + LIVE_COPY_HOLD_MS;
       const release = await holdLiveCopy(supabase, userId);
       if (!release) return;
       held.release = release;
@@ -668,6 +677,12 @@ async function advance(
     }
   }
   if (lock && !plan.profit_lock) patch.profit_lock = lock;
+  if (lockClosed && lock) {
+    // Today's stop as it stood: the live account buys no setup in this stock
+    // until price has traded there (`lib/brokers/paper-mirror.ts`).
+    patch.profit_lock = { ...lock, closed: true };
+    patch.stop_without_lock = baseStop ?? plan.stop_loss;
+  }
   if (profileAfter) {
     patch.exit_profile = profileAfter;
     if (reducedQty > 0) patch.runner_qty = runnerBefore - reducedQty;
@@ -675,6 +690,7 @@ async function advance(
   if (highWater !== plan.high_water) patch.high_water = highWater;
 
   if (Object.keys(patch).length === 0) return; // nothing to do this pass
+  if (lockClosed && (held.until ?? 0) - Date.now() < LIVE_COPY_HOLD_LEFT_MS) return; // the hold is running out
 
   let query = ledgerWriter(supabase)
     .from("protocol_exits")

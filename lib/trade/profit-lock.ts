@@ -57,6 +57,8 @@ export interface StoredProfitLock {
    * can't sell the trade.
    */
   since?: string;
+  /** Set when the raised stop closed the trade; `stop_without_lock` then keeps today's stop as it stood. */
+  closed?: true;
 }
 
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;

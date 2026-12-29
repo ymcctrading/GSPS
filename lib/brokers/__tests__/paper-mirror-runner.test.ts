@@ -32,6 +32,9 @@ vi.mock("@/lib/brokers/option-plan", () => plan);
 const pm = vi.hoisted(() => ({ readPlanScores: vi.fn(async () => ({ scores: new Map<string, number>([["LOW:bullish", 8]]), error: null as string | null })) }));
 vi.mock("@/lib/automation/portfolio-manager", () => pm);
 
+const since = vi.hoisted(() => ({ readLiveBestSinceFill: vi.fn(async (): Promise<number | null> => null) }));
+vi.mock("@/lib/trade/gann-exit-live", () => since);
+
 import { readSimLines, runLiveMirror, runPaperMirror } from "@/lib/brokers/paper-mirror";
 
 type Op = { table: string; op: string; payload?: unknown; filters: string[] };
@@ -401,6 +404,23 @@ describe("runPaperMirror", () => {
     expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
       paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), [], new Set(), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
     );
+  });
+
+  it.each([
+    ["still above today's stop", 99, true],
+    ["unread", null, true],
+    ["been at today's stop", 95.5, false],
+  ])("live buys no setup whose paper trade closed on the raised stop until price has traded at today's stop (%s)", async (_w, low, noBuy) => {
+    liveSetup({ daytrade_count: 0 });
+    since.readLiveBestSinceFill.mockResolvedValue(low);
+    const live = fakeSupabase({
+      active_monitors: [{ id: "m1", symbol: "NVS", direction: "bullish", score: "8", stop_loss: "96", take_profit_1: "110", last_evaluated_at: "2026-11-16T14:18:00Z" }],
+      protocol_exits: [{ symbol: "NVS", status: "closed", closed_at: "2026-11-16T14:40:00Z", stop_without_lock: "96" }],
+    }).client;
+    await runLiveMirror(live);
+    const lines = (plan.optionPlanPass.mock.calls.at(-1) as unknown[])[5] as { noBuy?: boolean }[];
+    expect(lines).toHaveLength(1);
+    expect(Boolean(lines[0].noBuy)).toBe(noBuy);
   });
 
   it("a paper same-day test day adds the day's Execute-grade setups at the live size; live adds them on any day, each held until price clears its entry", async () => {

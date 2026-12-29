@@ -682,10 +682,13 @@ describe("the raised stop (owner, 2026-12-28)", () => {
         }
         if (!["positions", "paper_mirror_lines", "paper_mirror_events", "paper_mirror_lock"].includes(t)) return from(t);
         const q: Record<string, unknown> = {};
+        let skip: unknown = null;
         for (const m of ["select", "eq", "in", "lt", "limit"]) q[m] = () => q;
+        q.neq = (_c: string, v: unknown) => ((skip = v), q);
         q.update = (patch: unknown) => (lockWrites.push(patch), q);
         q.then = (resolve: (v: unknown) => unknown) => {
-          const data = rows(t);
+          const all = rows(t);
+          const data = Array.isArray(all) ? all.filter((r) => skip == null || (r as { status?: string }).status !== skip) : all;
           return resolve(data === "down" ? { data: null, error: { message: "down" } } : { data, error: null });
         };
         return q;
@@ -726,13 +729,14 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     expect(held.updates).toEqual([]);
 
     quotePrice.mockResolvedValue(101.45);
-    const { client, inserts, lockWrites, filters } = withLive(raised, {}, "tp-1");
+    const { client, inserts, updates, lockWrites, filters } = withLive(raised, {}, "tp-1");
     expect((await manageSimulatedExits(client, "u")).closed).toBe(1);
     expect(executeFill).toHaveBeenCalledWith(expect.anything(), "u", expect.objectContaining({ side: "sell", qty: 10, price: 101.45 }));
     expect(inserts.find((i) => i.table === "trade_logs")?.row).toMatchObject({ outcome: "profit", exit_condition: "stop_loss" });
     // The live copy was held off for the close and released after it.
     expect(lockWrites).toHaveLength(2);
     expect(lockWrites[1]).toEqual({ held_until: "1970-01-01T00:00:00.000Z" });
+    expect(updates[0]).toMatchObject({ profit_lock: { start: 0.25, atr: 4, closed: true }, stop_without_lock: 96 });
     // Claimed against the stop this pass read, so an older pass can't write over a newer stop.
     expect(filters).toContainEqual(["applied_stop", 101.5]);
     // The automated plan ends, with no reversal and no re-buy.
@@ -761,6 +765,11 @@ describe("the raised stop (owner, 2026-12-28)", () => {
       expect(updates[0]).toMatchObject({ applied_stop: 96, applied_stop_reason: "protocol", stop_without_lock: null });
     },
   );
+  it("a trade the live account passed over isn't a copy: the raised stop stays and sells", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client } = withLive(raisedPlan(), { lines: [{ position_id: "p1", status: "missed" }] });
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(1);
+  });
   it.each([["lines", { lines: "down" as const }], ["contracts", { contracts: "down" as const }]])("when the live %s can't be read, the raised stop neither moves nor closes", async (_what, live) => {
     quotePrice.mockResolvedValue(101.2);
     const { client, updates } = withLive(raisedPlan(), live);
