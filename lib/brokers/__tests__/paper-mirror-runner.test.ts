@@ -32,7 +32,7 @@ vi.mock("@/lib/brokers/option-plan", () => plan);
 const pm = vi.hoisted(() => ({ readPlanScores: vi.fn(async () => ({ scores: new Map<string, number>([["LOW:bullish", 8]]), error: null as string | null })) }));
 vi.mock("@/lib/automation/portfolio-manager", () => pm);
 
-import { runLiveMirror, runPaperMirror } from "@/lib/brokers/paper-mirror";
+import { readSimLines, runLiveMirror, runPaperMirror } from "@/lib/brokers/paper-mirror";
 
 type Op = { table: string; op: string; payload?: unknown; filters: string[] };
 
@@ -659,5 +659,20 @@ describe("runPaperMirror", () => {
     const restored = ops.find((o) => o.table === "paper_mirror_lines" && (o.payload as { stop_order_id?: string })?.stop_order_id === "s2");
     expect(restored?.filters.join(" ")).toMatch(/"mode","live"/);
     expect(r.errors.join(" ")).toMatch(/day trading/);
+  });
+});
+
+describe("readSimLines: the raised stop on a paper buy (owner, 2026-12-28: paper only)", () => {
+  const position = { id: "p1", symbol: "AAA", side: "long", qty: "10", avg_entry_price: "100", stop_loss: "96", opened_at: opened, asset_class: "us_equity" };
+  const exit = (over: Record<string, unknown>) => ({ symbol: "AAA", applied_stop: "96", stop_without_lock: null, stop_loss: "96", take_profit_1: "110", status: "working", created_at: opened, ...over });
+  const stopFor = async (mode: "paper" | "live", over: Record<string, unknown>) =>
+    (await readSimLines(fakeSupabase({ positions: [position], protocol_exits: [exit(over)] }).client, "u", mode))[0].stop;
+  it("the paper account takes it; the live account keeps the stop today's rules hold", async () => {
+    expect(await stopFor("paper", { applied_stop: "101.5", stop_without_lock: "96" })).toBe(101.5);
+    expect(await stopFor("live", { applied_stop: "101.5", stop_without_lock: "96" })).toBe(96);
+  });
+  it("with no raised stop both take the stop in force", async () => {
+    expect(await stopFor("live", { applied_stop: "99" })).toBe(99);
+    expect(await stopFor("paper", { applied_stop: "99" })).toBe(99);
   });
 });

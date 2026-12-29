@@ -1,0 +1,11 @@
+-- The raised stop is read every minute of the regular session (owner,
+-- 2026-12-28; the approved rule table: "Every minute from 9:30 AM to 4:00 PM
+-- ET, instead of every 30"). 13-21 UTC covers the session in standard and
+-- daylight time; the route returns at once outside it. The 15-second wait
+-- keeps a slow pass from holding up the other every-minute calls (0176).
+--
+-- DEPLOY ORDER: apply after the route is live.
+--
+-- Rollback:
+--   select cron.unschedule('gsps-paper-stops');
+select cron.schedule('gsps-paper-stops', '* 13-21 * * 1-5', $$select gsps_ops.call_endpoint('/api/automation/paper-stops', 15000)$$);

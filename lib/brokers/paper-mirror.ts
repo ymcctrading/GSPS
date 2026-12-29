@@ -486,7 +486,14 @@ export async function ownerUserId(supabase: SupabaseClient): Promise<string | nu
   return u?.id ?? null;
 }
 
-export async function readSimLines(supabase: SupabaseClient, userId: string): Promise<SimLine[]> {
+/**
+ * The simulator's open lines as `mode`'s account copies them. The live account
+ * never takes the raised stop on a paper buy (owner, 2026-12-28: paper only
+ * until his separate yes; `lib/trade/profit-lock.ts`): it reads the stop
+ * today's other rules hold (`stop_without_lock`). The paper account reads the
+ * stop in force.
+ */
+export async function readSimLines(supabase: SupabaseClient, userId: string, mode: MirrorMode): Promise<SimLine[]> {
   const { data: positions, error } = await supabase
     .from("positions")
     .select("id, symbol, side, qty, avg_entry_price, stop_loss, opened_at, asset_class")
@@ -501,7 +508,7 @@ export async function readSimLines(supabase: SupabaseClient, userId: string): Pr
   const [exitsRes, entriesRes] = await Promise.all([
     supabase
       .from("protocol_exits")
-      .select("symbol, applied_stop, stop_loss, take_profit_1, status, created_at")
+      .select("symbol, applied_stop, stop_without_lock, stop_loss, take_profit_1, status, created_at")
       .eq("user_id", userId)
       .eq("mode", "paper")
       .neq("status", "closed")
@@ -526,7 +533,8 @@ export async function readSimLines(supabase: SupabaseClient, userId: string): Pr
     const exit = (exitsRes.data ?? []).find(
       (e) => e.symbol === p.symbol && Date.parse(e.created_at as string) >= openedMs - FIVE_MIN,
     );
-    const applied = exit && exit.applied_stop != null ? num(exit.applied_stop) : NaN;
+    const inForce = mode === "live" ? (exit?.stop_without_lock ?? exit?.applied_stop) : exit?.applied_stop;
+    const applied = inForce != null ? num(inForce) : NaN;
     const exitStop = Number.isFinite(applied) ? applied : exit ? num(exit.stop_loss) : NaN;
     const stop = Number.isFinite(exitStop) ? exitStop : num(p.stop_loss);
     // Automated: a plan-carrying entry order for the symbol within five
@@ -1044,7 +1052,7 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       result.errors.push(...m.errors);
       if (!clock.isOpen) return;
       // A failed read stops the pass: with no lines, every contract would read as closed.
-      const sim = await readSimLines(supabase, userId);
+      const sim = await readSimLines(supabase, userId, mode);
       const { scores, error } = await readPlanScores(supabase, userId, sim.map((l) => l.symbol));
       if (error) throw new Error(`scores: ${error}`);
       const lines: PlanStockLine[] = sim.map((l) => ({
@@ -1143,7 +1151,7 @@ async function mirrorPass(
   deadline: number,
   result: MirrorRunResult,
 ): Promise<void> {
-  const simAll = await readSimLines(supabase, userId);
+  const simAll = await readSimLines(supabase, userId, mode);
   const [mirror, marketOpen, account, positions] = await Promise.all([
     readMirrorLines(supabase, mode, simAll.map((s) => s.positionId)),
     isMarketOpen(creds),
