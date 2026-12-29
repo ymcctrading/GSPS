@@ -51,6 +51,8 @@ history and rationale.
 6. Enforced elsewhere (do not try to bypass): edits to place-order.ts, kill switches,
    AUTONOMOUS_PROVING_PERIOD, and merges to main.
 7. After every correction by the owner, add the rule here.
+8. The raised stop (`lib/trade/profit-lock.ts`) covers the auto-trader's paper
+   trades only (owner, 2026-12-29: "I meant only the auto trader.").
 
 ## Context efficiency — standing (2026-10-30, project owner)
 
