@@ -1,6 +1,7 @@
 /**
  * Alpaca Market Data client (stocks + crypto bars, snapshots, most-actives).
- * Uses the free IEX feed for stocks. All calls are plain fetch — no SDK.
+ * Uses the free IEX feed for stocks; a daily bar's volume is the consolidated
+ * tape's (./consolidatedVolume). All calls are plain fetch — no SDK.
  *
  * Consumers should reach this through the provider seam (`getMarketDataProvider`
  * in ./provider), not import these functions directly, so the data source stays
@@ -14,6 +15,7 @@ import { ALPACA_PROVIDER_LABEL, cachedFetch, fetchWithRetry, MarketDataError } f
 import type { AlertQuote } from "@/lib/alerts/rules";
 import { equitySession, etDateKey } from "@/lib/market/session";
 import { isCryptoSymbol as isCrypto } from "@/lib/market/cryptoSymbol";
+import { consolidatedEnd, KEEP_PAD_MS, packSeries, sameUnits, WholeSeriesCache, withConsolidatedVolume, type WholeSeries } from "./consolidatedVolume";
 
 const DATA_BASE = "https://data.alpaca.markets";
 
@@ -179,6 +181,9 @@ function minuteFloor(d: Date): string {
   return new Date(Math.floor(d.getTime() / 60_000) * 60_000).toISOString();
 }
 
+/** "iex" is the free real-time feed; "sip" the consolidated tape, free once 15 minutes old. */
+type StockFeed = "iex" | "sip";
+
 /** Shared param-building for the bars endpoint — one or many symbols. */
 function barsRequest(
   symbols: string,
@@ -189,6 +194,7 @@ function barsRequest(
   limit: number,
   pageToken?: string,
   asOf?: string,
+  feed: StockFeed = "iex",
 ): { path: string; params: Record<string, string> } {
   assertAlpacaSupports(assetClass);
   const crypto = assetClass === "crypto";
@@ -203,7 +209,7 @@ function barsRequest(
   if (end) params.end = minuteFloor(end);
   if (!crypto) {
     params.adjustment = "split";
-    params.feed = "iex";
+    params.feed = feed;
     if (asOf) params.asof = asOf;
   }
   params.limit = String(Math.min(limit, PAGE_LIMIT));
@@ -230,6 +236,7 @@ export async function fetchBars(
   // doc comment for why it's not turned into a query param.
   _includeExtendedHours = false,
   asOf?: string,
+  feed: StockFeed = "iex",
 ): Promise<Bar[]> {
   const crypto = assetClass === "crypto";
   const sym = crypto ? normalizeCryptoSymbol(symbol) : symbol.toUpperCase();
@@ -240,7 +247,7 @@ export async function fetchBars(
   do {
     const remaining = limit - collected.length;
     const { path, params } = barsRequest(
-      sym, timeframe, start, end, assetClass, remaining, pageToken, asOf,
+      sym, timeframe, start, end, assetClass, remaining, pageToken, asOf, feed,
     );
 
     const data = await get(path, params);
@@ -425,6 +432,7 @@ export async function fetchBarsBatch(
   end: Date | null,
   assetClass: AssetClass,
   limit = 10000,
+  feed: StockFeed = "iex",
 ): Promise<Map<string, Bar[]>> {
   const crypto = assetClass === "crypto";
   const syms = Array.from(
@@ -446,7 +454,7 @@ export async function fetchBarsBatch(
     let pageToken: string | undefined;
 
     do {
-      const { path, params } = barsRequest(group.join(","), timeframe, start, end, assetClass, limit, pageToken);
+      const { path, params } = barsRequest(group.join(","), timeframe, start, end, assetClass, limit, pageToken, undefined, feed);
       const data = await get(path, params);
       pages += 1;
 
@@ -808,6 +816,127 @@ export async function fetchDayRanges(symbols: string[]): Promise<Map<string, { p
   return out;
 }
 
+const wholeSeriesCache = new WholeSeriesCache();
+
+/** Test hook. */
+export function __resetWholeSeriesCache() {
+  wholeSeriesCache.clear();
+}
+
+/**
+ * The consolidated sessions behind each symbol's daily volume, handed to `take`
+ * a request's worth of symbols at a time, so one failed request costs only its
+ * own symbols. A failure is logged, never thrown: the volume floors read far
+ * too low without this, but prices still stand.
+ */
+async function readWholeSeries(
+  symbols: string[],
+  start: Date,
+  end: Date,
+  asOf: string | undefined,
+  now: number,
+  take: (symbol: string, series: WholeSeries) => void,
+): Promise<void> {
+  const groups = chunk(symbols, batchChunkSize("1Day", start, end, "us_equity", PAGE_LIMIT));
+  await mapWithConcurrency(groups, CHUNK_CONCURRENCY, async (group) => {
+    try {
+      const bars =
+        group.length === 1
+          ? new Map([[group[0], await fetchBars(group[0], "1Day", start, end, "us_equity", undefined, false, asOf, "sip")]])
+          : await fetchBarsBatch(group, "1Day", start, end, "us_equity", undefined, "sip");
+      for (const [sym, b] of bars) take(sym, packSeries(b, now));
+    } catch (err) {
+      console.warn(
+        `[market-data] consolidated volume unavailable for ${group.length === 1 ? group[0] : `${group.length} symbols`}: ` +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
+  });
+}
+
+/** How long a page or a scan waits for the volume once its bars are in. */
+const WHOLE_VOLUME_GRACE_MS = 6_000;
+
+/**
+ * Wait for the volume read, but on the server no longer than the grace: a slow
+ * second feed must not cost a scan its prices. What arrives later is still kept
+ * for the next read. A script (a replay) always waits, so its result never
+ * depends on how fast the feed answered.
+ */
+async function withinGrace(read: Promise<void>, deadline: number): Promise<void> {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return read;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const grace = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+  });
+  await Promise.race([read, grace]);
+  clearTimeout(timer);
+}
+
+/**
+ * Daily stock bars with the whole market's volume (`./consolidatedVolume`),
+ * which is read alongside the bars themselves. A stock whose volume can't be
+ * read uses the last series kept for it, and with none keeps the real-time
+ * feed's own.
+ */
+async function withWholeVolume(symbols: string[], own: Promise<Map<string, Bar[]>>, start: Date, end: Date | null, asOf?: string): Promise<Map<string, Bar[]>> {
+  const now = Date.now();
+  const wholeEnd = consolidatedEnd(start, end, now);
+  if (!wholeEnd || symbols.length === 0) return own;
+  const keeps = WholeSeriesCache.keeps(end, now, asOf);
+  const from = keeps ? new Date(start.getTime() - KEEP_PAD_MS) : start;
+  const series = new Map<string, WholeSeries>();
+  const read = (wanted: string[]) =>
+    readWholeSeries(wanted, from, wholeEnd, asOf, now, (sym, s) => {
+      series.set(sym, s);
+      if (keeps) wholeSeriesCache.set(sym, from, now, s);
+    });
+  const missing: string[] = [];
+  for (const sym of symbols) {
+    const kept = keeps ? wholeSeriesCache.get(sym, start, now) : undefined;
+    if (kept) series.set(sym, kept);
+    else missing.push(sym);
+  }
+  const reading = read(missing);
+  const bars = await own;
+  const deadline = Date.now() + WHOLE_VOLUME_GRACE_MS;
+  await withinGrace(reading, deadline);
+  const fresh = new Set(missing);
+  const split = symbols.filter((sym) => !fresh.has(sym) && !sameUnits(bars.get(sym) ?? [], series.get(sym)!));
+  if (split.length > 0) {
+    for (const sym of split) series.delete(sym);
+    await withinGrace(read(split), deadline);
+  }
+  return new Map(
+    [...bars].map(([sym, b]) => {
+      const last = keeps && !series.has(sym) ? wholeSeriesCache.last(sym) : undefined;
+      return [sym, withConsolidatedVolume(b, series.get(sym) ?? (last && sameUnits(b, last) ? last : undefined))];
+    }),
+  );
+}
+
+const readsVolumeWhole = (timeframe: Timeframe, assetClass: AssetClass) => timeframe === "1Day" && assetClass === "us_equity";
+
+/**
+ * The provider's bars: `fetchBars`, with the whole market's volume on a
+ * stock's daily bars. The frozen paper tests call `fetchBars` above directly
+ * and keep the bars their rules were frozen on.
+ */
+const fetchProviderBars: MarketDataProvider["fetchBars"] = async (symbol, timeframe, start, end, assetClass, limit, extended, asOf) => {
+  const bars = fetchBars(symbol, timeframe, start, end, assetClass, limit, extended, asOf);
+  if (!readsVolumeWhole(timeframe, assetClass)) return bars;
+  const sym = symbol.toUpperCase();
+  const out = await withWholeVolume([sym], bars.then((b) => new Map([[sym, b]])), start, end, asOf);
+  return out.get(sym) ?? [];
+};
+
+/** Batch form of `fetchProviderBars`. */
+const fetchProviderBarsBatch: NonNullable<MarketDataProvider["fetchBarsBatch"]> = async (symbols, timeframe, start, end, assetClass) => {
+  const bars = fetchBarsBatch(symbols, timeframe, start, end, assetClass);
+  if (!readsVolumeWhole(timeframe, assetClass)) return bars;
+  return withWholeVolume([...new Set(symbols.map((s) => s.toUpperCase()))], bars, start, end);
+};
+
 /**
  * Adapter exposing this module as a `MarketDataProvider`. The options chain is
  * the listed contracts with their real quotes (`lib/options/liveChain.ts`).
@@ -817,8 +946,8 @@ export async function fetchDayRanges(symbols: string[]): Promise<Map<string, { p
 export const alpacaProvider: MarketDataProvider = {
   name: "alpaca",
   isLive: true,
-  fetchBars,
-  fetchBarsBatch,
+  fetchBars: fetchProviderBars,
+  fetchBarsBatch: fetchProviderBarsBatch,
   fetchLatestPrice,
   fetchLatestPrices,
   fetchMostActives,

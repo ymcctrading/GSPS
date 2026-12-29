@@ -1127,4 +1127,13 @@
 // 15 minutes for a comparison run. The forward test and the evening recap keep
 // the delay on the days live had it (`liveFeedDelayMsAt`). Replay trades on
 // intraday bars move; daily-bar replays and live setups don't.
-export const STRATEGY_VERSION = "2026-12-23-replays-no-delay";
+// (was STRATEGY_VERSION "2026-12-23-replays-no-delay")
+//
+// 2026-12-23-whole-market-volume (owner, 2026-12-23: "Stage 1 and the volume
+// fix"). A stock's daily bars carry the whole market's volume instead of one
+// exchange's, about 5% of it (`lib/data/consolidatedVolume.ts`). Prices are
+// unchanged. The liquidity floors, the large-cap stop treatment, turnover
+// against shares outstanding and the volume readings all move with it, live and
+// in the replay, which reads the same provider. Live verdicts and replay trades
+// move.
+export const STRATEGY_VERSION = "2026-12-23-whole-market-volume";

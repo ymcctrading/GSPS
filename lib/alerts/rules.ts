@@ -88,7 +88,7 @@ export const FIELD_HELP: Record<AlertField, string> = {
   pct_change: "Last trade against the prior session's close, in percent.",
   day_high: "Today's high so far on the free IEX feed: catches a touch between checks.",
   day_low: "Today's low so far on the free IEX feed: catches a touch between checks.",
-  volume: "Shares traded today on the free IEX feed, a small part of all trading: set it from this figure, not a broker's.",
+  volume: "Shares traded today on the free IEX feed, a small part of all trading: set it from this figure, not a broker's or the daily chart's.",
 };
 
 /** Fields measured in price, which can be drawn on the chart. */

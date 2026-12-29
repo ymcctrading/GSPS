@@ -136,6 +136,15 @@ volume against the symbol's own recent IEX volume), indicative option quotes
 are modelled prices (sell against the bid), and the official options feed
 (OPRA) is not available on this account. To go back, remove the two lines.
 
+**Whole-market volume on daily bars (owner, 2026-12-23).** A stock's daily bars
+keep the real-time feed's prices and take the consolidated tape's volume, which
+the free account may read once it is 15 minutes old
+(`lib/data/consolidatedVolume.ts`). Until 16 minutes after the close, today's
+volume is an estimate: the IEX figure scaled by the stock's own IEX share over
+its last 20 sessions. If the consolidated read fails, the whole series keeps its
+IEX volume and the server logs it. Intraday bars, weekly and monthly bars,
+snapshots and the volume alert still read IEX.
+
 **One bars window everywhere (owner, 2026-12-23: "Yes, everywhere").** The
 policy above was verified, but fifteen call sites (the chart's `/api/bars`, the
 scan's bar fetches, the market scan's coarse pass, the intraday scan, the cards,

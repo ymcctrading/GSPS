@@ -1853,7 +1853,9 @@ export function CandleChart({
             : crypto
             ? "Crypto: live, up-to-the-second."
             : feedDelayMs === 0
-              ? "Stocks: live candles from one exchange's feed, so volume is that exchange's share and some minutes have no candle."
+              ? timeframe === "1Day"
+                ? "Stocks: live candles from one exchange's feed. Daily volume is the whole market's; today's is an estimate until after the close."
+                : "Stocks: live candles from one exchange's feed, so volume is that exchange's share and some minutes have no candle."
               : `Stocks: candles are ~${Math.round((feedDelayMs ?? 15 * 60_000) / 60_000)} min delayed on the data feed; last price ticks live.`}
         </span>
       </div>
