@@ -650,18 +650,51 @@ describe("the raised stop (owner, 2026-12-28)", () => {
       symbol: "AMD", qty: 10, entry_price: 100, stop_loss: 96, applied_stop: 96, applied_stop_reason: "protocol", take_profit_1: 110, master_profit: 120,
       scale_out_qty: 0, master_qty: 0, runner_qty: 10, high_water: 100, entry_order_id: "order-1", profit_lock: { start: 0.25, atr: 4 }, stop_without_lock: null, ...over,
     });
-  /** `stubSupabase` with rows for the live copy's lines and the paper positions they copy. */
-  const withLive = (plan: Record<string, unknown>, lines: unknown, positions: unknown[] = [], sourcePlanId: string | null = null) => {
+  type Live = { lines?: unknown[] | "down"; contracts?: unknown[] | "down"; lock?: "free" | "held"; copiedOnRecheck?: boolean; claimError?: string };
+  /** `stubSupabase` with the paper position, the live account's copies of it and the live copy's lock. */
+  const withLive = (plan: Record<string, unknown>, live: Live = {}, sourcePlanId: string | null = null) => {
     const stub = stubSupabase(plan, sourcePlanId);
-    const from = (stub.client as unknown as { from: (t: string) => unknown }).from;
-    const listOf = (data: unknown) => {
-      const q: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in"]) q[m] = () => q;
-      q.then = (resolve: (v: unknown) => unknown) => resolve(lines === "down" ? { data: null, error: { message: "down" } } : { data, error: null });
-      return q;
+    const from = (stub.client as unknown as { from: (t: string) => Record<string, unknown> }).from;
+    const lockWrites: unknown[] = [];
+    const filters: unknown[][] = [];
+    let lineReads = 0;
+    const rows = (t: string) => {
+      if (t === "positions") return [{ id: "p1" }];
+      if (t === "paper_mirror_lock") return live.lock === "held" ? [] : [{ id: 2 }];
+      if (t === "paper_mirror_events") return live.contracts ?? [];
+      return lineReads++ > 0 && live.copiedOnRecheck ? [{ position_id: "p1" }] : (live.lines ?? []);
     };
-    return { ...stub, client: { from: (t: string) => (t === "paper_mirror_lines" ? listOf(lines) : t === "positions" ? listOf(positions) : from(t)) } as never };
+    const client = {
+      from: (t: string) => {
+        if (t === "protocol_exits") {
+          const q = from(t);
+          const eq = q.eq as () => unknown;
+          q.eq = (...a: unknown[]) => (filters.push(a), eq());
+          const single = q.maybeSingle as () => Promise<unknown>;
+          if (live.claimError) q.maybeSingle = async () => ({ data: null, error: { message: live.claimError } });
+          else q.maybeSingle = single;
+          return q;
+        }
+        if (t === "profiles") {
+          const q: Record<string, unknown> = { maybeSingle: async () => ({ data: { tier: "PRACTICE" }, error: null }) };
+          for (const m of ["select", "eq"]) q[m] = () => q;
+          return q;
+        }
+        if (!["positions", "paper_mirror_lines", "paper_mirror_events", "paper_mirror_lock"].includes(t)) return from(t);
+        const q: Record<string, unknown> = {};
+        for (const m of ["select", "eq", "in", "lt", "limit"]) q[m] = () => q;
+        q.update = (patch: unknown) => (lockWrites.push(patch), q);
+        q.then = (resolve: (v: unknown) => unknown) => {
+          const data = rows(t);
+          return resolve(data === "down" ? { data: null, error: { message: "down" } } : { data, error: null });
+        };
+        return q;
+      },
+      auth: { admin: { listUsers: async () => ({ data: { users: [] }, error: { message: "unread" } }) } },
+    };
+    return { ...stub, client: client as never, lockWrites, filters };
   };
+  const raisedPlan = (over: Record<string, unknown> = {}) => bought({ applied_stop: 101.5, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 103, ...over });
   beforeEach(() => {
     quotePrice.mockReset();
     executeFill.mockReset();
@@ -673,7 +706,7 @@ describe("the raised stop (owner, 2026-12-28)", () => {
 
   it("moves the stop to half of the best gain and keeps today's stop beside it", async () => {
     quotePrice.mockResolvedValue(103);
-    const { client, updates } = stubSupabase(bought());
+    const { client, updates } = withLive(bought());
     const run = await manageSimulatedExits(client, "u");
     expect(run.closed).toBe(0);
     expect(updates[0]).toMatchObject({ applied_stop: 101.5, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 103 });
@@ -686,46 +719,89 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     expect(updates[0].applied_stop).toBeUndefined();
   });
   it("never lowers it as the price falls back, and closes in profit at it", async () => {
-    const raised = bought({ applied_stop: 101.5, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 103 });
+    const raised = raisedPlan();
     quotePrice.mockResolvedValue(101.8);
-    const held = stubSupabase(raised);
+    const held = withLive(raised);
     expect((await manageSimulatedExits(held.client, "u")).closed).toBe(0);
     expect(held.updates).toEqual([]);
 
     quotePrice.mockResolvedValue(101.45);
-    const { client, inserts } = stubSupabase(raised, "tp-1");
+    const { client, inserts, lockWrites, filters } = withLive(raised, {}, "tp-1");
     expect((await manageSimulatedExits(client, "u")).closed).toBe(1);
     expect(executeFill).toHaveBeenCalledWith(expect.anything(), "u", expect.objectContaining({ side: "sell", qty: 10, price: 101.45 }));
     expect(inserts.find((i) => i.table === "trade_logs")?.row).toMatchObject({ outcome: "profit", exit_condition: "stop_loss" });
-    // A win banked: the automated plan ends, with no reversal and no re-buy.
+    // The live copy was held off for the close and released after it.
+    expect(lockWrites).toHaveLength(2);
+    expect(lockWrites[1]).toEqual({ held_until: "1970-01-01T00:00:00.000Z" });
+    // Claimed against the stop this pass read, so an older pass can't write over a newer stop.
+    expect(filters).toContainEqual(["applied_stop", 101.5]);
+    // The automated plan ends, with no reversal and no re-buy.
     expect(handleAutomatedStopOut).toHaveBeenCalledWith(expect.anything(), "u", expect.objectContaining({ cause: null }));
   });
   it("a drop through today's stop too is today's stop, reversed as today", async () => {
     quotePrice.mockResolvedValue(95);
-    const { client } = stubSupabase(bought({ applied_stop: 101.5, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 103 }), "tp-1");
+    const { client } = withLive(raisedPlan(), {}, "tp-1");
     await manageSimulatedExits(client, "u");
     expect(handleAutomatedStopOut).toHaveBeenCalledWith(expect.anything(), "u", expect.objectContaining({ cause: "initial" }));
   });
   it("uses today's rule when that gives the higher stop", async () => {
     quotePrice.mockResolvedValue(103);
     readLiveGannExit.mockResolvedValue({ stop: 102, stopReason: "day_low", exit: null } as never);
-    const { client, updates } = stubSupabase(bought({ applied_stop: 101.4, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 102.8 }));
+    const { client, updates } = withLive(bought({ applied_stop: 101.4, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 102.8 }));
     await manageSimulatedExits(client, "u");
     expect(updates[0]).toMatchObject({ applied_stop: 102, stop_without_lock: null });
   });
-  it("a trade the live account copies keeps today's stop, and gets it back if it was raised", async () => {
+  it.each([["shares", { lines: [{ position_id: "p1" }] }], ["an option contract", { contracts: [{ position_id: "p1" }] }]])(
+    "a trade the live account follows with %s keeps today's stop, and gets it back if it was raised",
+    async (_what, live) => {
+      quotePrice.mockResolvedValue(101.2);
+      const { client, updates } = withLive(raisedPlan(), live);
+      expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+      expect(executeFill).not.toHaveBeenCalled();
+      expect(updates[0]).toMatchObject({ applied_stop: 96, applied_stop_reason: "protocol", stop_without_lock: null });
+    },
+  );
+  it.each([["lines", { lines: "down" as const }], ["contracts", { contracts: "down" as const }]])("when the live %s can't be read, the raised stop neither moves nor closes", async (_what, live) => {
     quotePrice.mockResolvedValue(101.2);
-    const { client, updates } = withLive(bought({ applied_stop: 101.5, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 103 }), [{ position_id: "p1" }], [{ symbol: "AMD" }]);
-    const run = await manageSimulatedExits(client, "u");
-    expect(run.closed).toBe(0);
-    expect(executeFill).not.toHaveBeenCalled();
-    expect(updates[0]).toMatchObject({ applied_stop: 96, applied_stop_reason: "protocol", stop_without_lock: null });
-  });
-  it("when the live copies can't be read, the raised stop neither moves nor closes", async () => {
-    quotePrice.mockResolvedValue(101.2);
-    const { client, updates } = withLive(bought({ applied_stop: 101.5, applied_stop_reason: "trailing", stop_without_lock: 96, high_water: 103 }), "down");
+    const { client, updates } = withLive(raisedPlan(), live);
     expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
     expect(updates).toEqual([]);
+  });
+  it("waits for the next pass while the live copy runs, or when one opened since the first look", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const running = withLive(raisedPlan(), { lock: "held" });
+    expect((await manageSimulatedExits(running.client, "u")).closed).toBe(0);
+    expect(running.updates).toEqual([]);
+    const opened = withLive(raisedPlan(), { copiedOnRecheck: true });
+    expect((await manageSimulatedExits(opened.client, "u")).closed).toBe(0);
+    expect(opened.updates).toEqual([]);
+    expect(opened.lockWrites).toHaveLength(2); // held, then released
+    expect(executeFill).not.toHaveBeenCalled();
+  });
+  it("a trade open before the rule, already back through its raised stop, isn't sold: it starts from the price now", async () => {
+    // Best 103 would hold the stop at 101.50; price is 101.2 and no lock was ever stored.
+    const daily = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    daily.mockResolvedValueOnce({ bars: Array.from({ length: 20 }, (_, i) => ({ t: `2026-08-${String(i + 1).padStart(2, "0")}T04:00:00Z`, o: 100, h: 102, l: 98, c: 100, v: 1 })), monthly: [] } as never);
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(bought({ profit_lock: null, high_water: 103 }));
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+    expect(executeFill).not.toHaveBeenCalled();
+    expect(updates[0]).toMatchObject({ applied_stop: 100.6, stop_without_lock: 96, profit_lock: { start: 0.25, atr: 4, since: expect.any(String) } });
+  });
+  it("and from then on only prices since that time raise it", async () => {
+    const since = "2026-09-08T15:00:00.000Z";
+    readLiveBestSinceFill.mockImplementation(async (...a: unknown[]) => ((a[0] as { openedAt: string }).openedAt === since ? 102 : 103));
+    quotePrice.mockResolvedValue(101.2);
+    const { client, updates } = withLive(bought({ profit_lock: { start: 0.25, atr: 4, since }, high_water: 103, applied_stop: 100.6, applied_stop_reason: "trailing", stop_without_lock: 96 }));
+    await manageSimulatedExits(client, "u");
+    expect(updates[0]).toMatchObject({ applied_stop: 101 });
+    expect(updates[0]).not.toHaveProperty("stop_without_lock"); // 96, as it was
+  });
+  it("reports a write the database refused, and sells nothing", async () => {
+    quotePrice.mockResolvedValue(101.2);
+    const { client } = withLive(raisedPlan(), { claimError: "column does not exist" });
+    expect((await manageSimulatedExits(client, "u")).error).toMatch(/exit not recorded/);
+    expect(executeFill).not.toHaveBeenCalled();
   });
   it("leaves a short alone", async () => {
     quotePrice.mockResolvedValue(97);

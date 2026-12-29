@@ -992,6 +992,11 @@ export async function runLiveMirror(supabase: SupabaseClient): Promise<MirrorRun
   return runMirror(supabase, "live");
 }
 
+/** The live copy's row in `paper_mirror_lock`; the paper copy's is 1. */
+export const LIVE_MIRROR_LOCK_ID = 2;
+/** The lease is asked for this many times, a second apart: a paper trade closing on its raised stop holds the live one for a moment (`lib/trade/exit-manager-sim.ts`). */
+const LEASE_TRIES = 4;
+
 async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<MirrorRunResult> {
   const started = Date.now();
   const deadline = started + MIRROR_BUDGET_MS;
@@ -1017,14 +1022,19 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
   // One run at a time per account: overlapping runs would each act on the
   // same snapshot. The lease lapses on its own, so a run cut off mid-way
   // never locks the mirror for good.
-  const lockId = mode === "paper" ? 1 : 2;
-  const nowIso = new Date().toISOString();
-  const lease = await supabase
-    .from("paper_mirror_lock")
-    .update({ held_until: new Date(Date.now() + LEASE_MS).toISOString() })
-    .eq("id", lockId)
-    .lt("held_until", nowIso)
-    .select("id");
+  const lockId = mode === "paper" ? 1 : LIVE_MIRROR_LOCK_ID;
+  const askLease = () =>
+    supabase
+      .from("paper_mirror_lock")
+      .update({ held_until: new Date(Date.now() + LEASE_MS).toISOString() })
+      .eq("id", lockId)
+      .lt("held_until", new Date().toISOString())
+      .select("id");
+  let lease = await askLease();
+  for (let i = 1; mode === "live" && i < LEASE_TRIES && !lease.error && !lease.data?.length; i++) {
+    await sleep(1000);
+    lease = await askLease();
+  }
   if (lease.error) throw new Error(`paper_mirror_lock: ${lease.error.message}`);
   if (!lease.data || lease.data.length === 0) {
     // Reported as an error so the route logs it: a lock row that never

@@ -50,6 +50,13 @@ export interface StoredProfitLock {
   start: number;
   /** The 14-session average true range before the fill's session, in dollars. */
   atr: number;
+  /**
+   * Set only on a trade whose raised stop was first worked out after price had
+   * already come back through it (one open before the rule began): prices
+   * before this time (ISO) don't raise it, so a stop that was never in force
+   * can't sell the trade.
+   */
+  since?: string;
 }
 
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
@@ -57,8 +64,9 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
 /** The stored column, validated; null for anything unusable. */
 export function readStoredProfitLock(raw: unknown): StoredProfitLock | null {
   if (raw == null || typeof raw !== "object") return null;
-  const { start, atr: range } = raw as Record<string, unknown>;
-  return positive(start) && positive(range) ? { start, atr: range } : null;
+  const { start, atr: range, since } = raw as Record<string, unknown>;
+  if (!positive(start) || !positive(range)) return null;
+  return typeof since === "string" && Number.isFinite(Date.parse(since)) ? { start, atr: range, since } : { start, atr: range };
 }
 
 /** Whether the rule covers this trade: a stock bought, not a short, a coin or an option contract. */
