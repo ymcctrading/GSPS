@@ -8,6 +8,7 @@ const alpaca = vi.hoisted(() => ({
   closePosition: vi.fn(),
   getOpenOrdersNested: vi.fn(async () => [] as unknown[]),
   getOrder: vi.fn(),
+  getOrderByClientId: vi.fn<(c: unknown, ref: string) => Promise<unknown>>(async () => null),
   listOptionContracts: vi.fn(async () => [] as unknown[]),
   listOrders: vi.fn(async () => [] as unknown[]),
   placeOrder: vi.fn(),
@@ -232,12 +233,39 @@ describe("autoLossCap", () => {
 describe("optionPlanPass", () => {
   const events: Record<string, unknown>[] = [];
   let armedRows: Record<string, unknown>[] = [];
+  /** Buys recorded as sent and not yet accounted for; what was written about them; what each read or write fails with. */
+  let claims: Record<string, unknown>[] = [];
+  let opens: Record<string, unknown>[] = [];
+  let caps: Record<string, unknown>[] | null = null;
+  let closedTrades: { id: string }[] = [];
+  let claimsError: { message: string } | null = null;
+  let insertError: (row: Record<string, unknown>) => { message: string } | null = () => null;
+  const patches: Record<string, unknown>[] = [];
   const supabase = {
-    from: () => {
+    from: (table: string) => {
       const b: Record<string, unknown> = {};
-      for (const m of ["select", "eq", "in", "order", "limit"]) b[m] = () => b;
-      b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: armedRows, error: null }).then(res);
-      b.insert = async (row: Record<string, unknown>) => (events.push(row), { error: null });
+      const f: Record<string, unknown> = {};
+      let patch: Record<string, unknown> | null = null;
+      for (const m of ["select", "order", "limit", "not", "gte"]) b[m] = () => b;
+      b.eq = (k: string, v: unknown) => ((f[k] = v), b);
+      b.in = (k: string, v: unknown) => ((f[`${k}s`] = v), b);
+      b.update = (row: Record<string, unknown>) => ((patch = row), b);
+      b.then = (res: (v: unknown) => unknown) => {
+        if (patch) patches.push({ ...patch, ref: f.client_order_id });
+        const read = () => {
+          if (table === "positions") return { data: f.closed === true ? closedTrades : [], error: null };
+          if (f.action === "plan_claim") return { data: f.status === "sending" ? claims : [], error: claimsError };
+          if (f.action === "plan_open" || (f.actions as string[] | undefined)?.includes("plan_claim")) return { data: opens, error: null };
+          if (f.action === "plan_loss_cap" && caps) return { data: caps, error: null };
+          return { data: armedRows, error: null };
+        };
+        return Promise.resolve(patch ? { data: null, error: null } : read()).then(res);
+      };
+      b.insert = async (row: Record<string, unknown>) => {
+        const error = insertError(row);
+        if (!error) events.push(row);
+        return { error };
+      };
       return b;
     },
   } as unknown as SupabaseClient;
@@ -250,11 +278,20 @@ describe("optionPlanPass", () => {
     positionId: ID, symbol: "RUN", side: "long", stop: 18, tp1: 24, openedAt: new Date(MON_11 - 20 * 60_000).toISOString(), automated: true, score: 8, ...o,
   });
   const CALL = "RUN261127C00022000";
+  const REF = `gsps-plan-${ID}-${MON_11}`;
 
   beforeEach(() => {
     vi.clearAllMocks();
     events.length = 0;
     armedRows = [];
+    claims = [];
+    opens = [];
+    caps = null;
+    closedTrades = [];
+    claimsError = null;
+    insertError = () => null;
+    patches.length = 0;
+    alpaca.getOrderByClientId.mockResolvedValue(null);
     alpaca.listOrders.mockResolvedValue([]);
     alpaca.getOpenOrdersNested.mockResolvedValue([]);
     alpaca.listOptionContracts.mockResolvedValue([{ symbol: CALL, open_interest: "350" }]);
@@ -268,14 +305,15 @@ describe("optionPlanPass", () => {
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
     const r = await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
     expect(r.errors).toEqual([]);
-    expect(alpaca.placeOrder).toHaveBeenNthCalledWith(1, creds, expect.objectContaining({ symbol: CALL, side: "buy", qty: 1, type: "limit", limitPrice: 0.1, clientOrderId: `gsps-plan-${ID}-${MON_11}` }));
+    expect(alpaca.placeOrder).toHaveBeenNthCalledWith(1, creds, expect.objectContaining({ symbol: CALL, side: "buy", qty: 1, type: "limit", limitPrice: 0.09, clientOrderId: `gsps-plan-${ID}-${MON_11}` }));
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(2, creds, expect.objectContaining({ symbol: CALL, side: "sell", qty: 1, limitPrice: 0.14 }));
     expect(String(events[3].note)).toMatch(/\+50%/);
     // Every live buy carries its own loss cap at half the premium paid: 0.09 x 100 x 1 x 0.5.
     expect(events.map((e) => e.action)).toEqual(["plan_claim", "plan_open", "plan_loss_cap", "plan_take_profit"]);
     expect(events[0]).toMatchObject({ position_id: ID, mode: "live", status: "sending" });
     expect(events[2]).toMatchObject({ symbol: CALL, mode: "live", stop_price: 4.5, status: "active" });
-    expect(events[1]).toMatchObject({ position_id: ID, mode: "live", stop_price: 18 });
+    expect(events[1]).toMatchObject({ position_id: ID, mode: "live", stop_price: 18, client_order_id: REF });
+    expect(patches).toEqual([{ status: "accounted", broker_order_id: "b1", ref: REF }]);
   });
 
   it("marks the trade as copied before the order goes out, even when the broker's reply is lost", async () => {
@@ -284,7 +322,142 @@ describe("optionPlanPass", () => {
       throw new Error("socket closed");
     });
     await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
-    expect(events).toEqual([expect.objectContaining({ action: "plan_claim", position_id: ID })]);
+    expect(events).toEqual([expect.objectContaining({ action: "plan_claim", position_id: ID, client_order_id: REF, status: "sending" })]);
+    // Nothing at the broker yet: it stays unaccounted for, for the next run.
+    expect(alpaca.getOrderByClientId).toHaveBeenCalledWith(creds, REF);
+    expect(patches).toEqual([]);
+  });
+
+  it("offers the ask, never what the budget allows (a $0.12 ask was once bid at $0.20)", async () => {
+    data.fetchOptionSnapshots.mockImplementation(async (q: unknown) => ("symbols" in (q as object) ? {} : { [CALL]: quote(0.12, 0.11, 0.3) }));
+    alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
+    await optionPlanPass(supabase, creds, { ...account, cash: "38.93", equity: "38.93" }, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11, { mode: "paper", fixedBudget: 20 });
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: CALL, side: "buy", qty: 1, limitPrice: 0.12 }));
+    // Paper records its buys before they are sent too.
+    expect(events[0]).toMatchObject({ action: "plan_claim", mode: "paper", client_order_id: REF });
+  });
+
+  it("never pays more than the approved premium, whatever the budget", async () => {
+    const rich = { ...account, equity: "3000", last_equity: "3000", cash: "3000" };
+    alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
+    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(1.43, 1.4, 0.3) });
+    const r = await optionPlanPass(supabase, creds, rich, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/an ask of \$1.42 or less/);
+    data.fetchOptionSnapshots.mockResolvedValue({ [CALL]: quote(1.42, 1.4, 0.3) });
+    await optionPlanPass(supabase, creds, rich, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ side: "buy", limitPrice: 1.42 }));
+  });
+
+  it("a lost reply whose order is at the broker is found by its reference and recorded in the same run", async () => {
+    alpaca.placeOrder.mockRejectedValueOnce(new Error("socket closed"));
+    alpaca.getOrderByClientId.mockResolvedValue({ id: "b1", status: "filled" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
+    const r = await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11, { contractRule: "tp1" });
+    expect(r.errors.filter((e) => /socket/.test(e))).toEqual([]);
+    expect(events.map((e) => e.action).slice(0, 3)).toEqual(["plan_claim", "plan_open", "plan_loss_cap"]);
+    expect(alpaca.placeOrder.mock.calls.filter((c) => c[1].side === "buy")).toHaveLength(1);
+  });
+
+  it("an order the broker won't confirm finished stays unaccounted for", async () => {
+    alpaca.placeOrder.mockResolvedValueOnce({ id: "b1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "b1", status: "pending_cancel" });
+    const r = await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.cancelOrder).toHaveBeenCalledWith(creds, "b1");
+    expect(events.map((e) => e.action)).toEqual(["plan_claim"]);
+    expect(patches).toEqual([]);
+    expect(r.held.join(" ")).toMatch(/still pending_cancel at the broker/);
+  }, 15_000);
+
+  describe("a buy whose outcome was never recorded", () => {
+    const OLD = `gsps-plan-${ID2}-1`;
+    const claim = (minutesAgo: number) => ({
+      position_id: ID2, symbol: CALL, qty: 1, sim_price: 0.09, stop_price: 18, client_order_id: OLD, note: "RUN long.", created_at: new Date(MON_11 - minutesAgo * 60_000).toISOString(),
+    });
+    const run = () => optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+
+    it("filled: records it with its loss cap, and buys nothing until the next run", async () => {
+      claims = [claim(30)];
+      alpaca.getOrderByClientId.mockResolvedValue({ id: "b0", status: "filled" });
+      alpaca.getOrder.mockResolvedValue({ id: "b0", status: "filled", filled_qty: "1", filled_avg_price: "0.09", filled_at: "2026-11-16T15:30:02Z" });
+      const r = await run();
+      expect(alpaca.getOrderByClientId).toHaveBeenCalledWith(creds, OLD);
+      expect(events).toEqual([
+        expect.objectContaining({ action: "plan_open", position_id: ID2, broker_order_id: "b0", client_order_id: OLD, fill_price: 0.09, stop_price: 18 }),
+        expect.objectContaining({ action: "plan_loss_cap", symbol: CALL, stop_price: 4.5 }),
+      ]);
+      expect(patches).toEqual([{ status: "accounted", broker_order_id: "b0", ref: OLD }]);
+      expect(alpaca.placeOrder).not.toHaveBeenCalled();
+      expect(r.held.join(" ")).toMatch(/accounted for this run/);
+    });
+
+    it("still working: cancels it, and records what had filled", async () => {
+      claims = [claim(30)];
+      alpaca.getOrderByClientId.mockResolvedValue({ id: "b0", status: "accepted" });
+      let cancelled = false;
+      alpaca.cancelOrder.mockImplementationOnce(async () => ((cancelled = true), null));
+      alpaca.getOrder.mockImplementation(async () => (cancelled ? { id: "b0", status: "canceled", filled_qty: "1", filled_avg_price: "0.09" } : { id: "b0", status: "partially_filled" }));
+      await run();
+      expect(events[0]).toMatchObject({ action: "plan_open", status: "canceled", filled_qty: 1, fill_price: 0.09 });
+      expect(events[1]).toMatchObject({ action: "plan_loss_cap" });
+      expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it("never received: closes it after two minutes, not before", async () => {
+      claims = [claim(1)];
+      const early = await run();
+      expect(alpaca.getOrderByClientId).not.toHaveBeenCalled();
+      expect(patches).toEqual([]);
+      expect(early.held.join(" ")).toMatch(/not yet accounted for/);
+      claims = [claim(2)];
+      await run();
+      expect(patches).toEqual([{ status: "not_received", ref: OLD }]);
+      expect(events).toEqual([]);
+      expect(alpaca.placeOrder).not.toHaveBeenCalled();
+      claims = [];
+      alpaca.placeOrder.mockResolvedValue({ id: "b1", status: "accepted" });
+      alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
+      await run();
+      expect(alpaca.placeOrder).toHaveBeenCalled();
+    });
+
+    it("broker or record unreadable: buys nothing and closes nothing", async () => {
+      claims = [claim(30)];
+      alpaca.getOrderByClientId.mockRejectedValue(new Error("503"));
+      const r = await run();
+      expect(r.errors.join(" ")).toMatch(/503/);
+      expect(patches).toEqual([]);
+      claimsError = { message: "column does not exist" };
+      const r2 = await run();
+      expect(r2.held.join(" ")).toMatch(/could not be read/);
+      expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    });
+
+    it("a record half written is finished, not written twice, and a cap set since stands", async () => {
+      claims = [claim(30)];
+      opens = [{ id: 1 }];
+      caps = [];
+      alpaca.getOrderByClientId.mockResolvedValue({ id: "b0", status: "filled" });
+      alpaca.getOrder.mockResolvedValue({ id: "b0", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
+      await run();
+      expect(events.map((e) => e.action)).toEqual(["plan_loss_cap"]);
+      events.length = 0;
+      caps = [{ id: 2 }];
+      await run();
+      expect(events).toEqual([]);
+    });
+
+    it("a loss cap that fails to write leaves the buy unaccounted for", async () => {
+      insertError = (row) => (row.action === "plan_loss_cap" ? { message: "timeout" } : null);
+      alpaca.placeOrder.mockResolvedValueOnce({ id: "b1", status: "accepted" });
+      alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
+      const r = await run();
+      expect(events.map((e) => e.action)).toEqual(["plan_claim", "plan_open"]);
+      expect(patches).toEqual([]);
+      expect(r.errors.join(" ")).toMatch(/timeout/);
+    });
   });
 
   it("buys nothing on a line marked not to be bought", async () => {
@@ -437,8 +610,40 @@ describe("optionPlanPass", () => {
     alpaca.listOrders.mockResolvedValue(bought("2026-11-13T15:00:00Z"));
     alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
     alpaca.getOrder.mockResolvedValue({ id: "x1", status: "filled", filled_qty: "1", filled_avg_price: "0.11" });
+    closedTrades = [{ id: ID }];
     await optionPlanPass(supabase, creds, account, [held() as never], OPEN, [], new Set(), Date.now() + 30_000, MON_11);
     expect(alpaca.closePosition).toHaveBeenCalledWith(creds, CALL);
+  });
+
+  it("holds a contract whose setup left Execute, on the stop it was bought on (owner, 2026-12-30)", async () => {
+    alpaca.listOrders.mockResolvedValue(bought("2026-11-13T15:00:00Z"));
+    opens = [{ position_id: ID, stop_price: 17 }, { position_id: ID, stop_price: "18" }];
+    const pass = (lines: PlanStockLine[] = []) => optionPlanPass(supabase, creds, account, [held() as never], OPEN, lines, new Set(), Date.now() + 30_000, MON_11, { contractRule: "expected_move" });
+    await pass();
+    // The same setup id now reads the other way: not this contract's trade, so its stop above the price sells nothing.
+    await pass([line({ side: "short", stop: 19, tp1: 16 })]);
+    expect(alpaca.closePosition).not.toHaveBeenCalled();
+    // The stock breaks the newest purchase's stop: sold for that.
+    data.fetchDayRanges.mockResolvedValue(new Map([["RUN", { price: 17.9, high: 21, low: 17.8 }]]));
+    alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "x1", status: "filled", filled_qty: "1", filled_avg_price: "0.06" });
+    await pass();
+    expect(alpaca.closePosition).toHaveBeenCalledWith(creds, CALL);
+    expect(String(events[0].note)).toMatch(/broke the trade's stop/);
+  });
+
+  it("reads its orders back past the longest contract, so one held for weeks is still managed", async () => {
+    await optionPlanPass(supabase, creds, account, [], OPEN, [], new Set(), Date.now() + 30_000, MON_11);
+    const since = (alpaca.listOrders.mock.calls as unknown[][])[0][1] as { since: Date };
+    expect((MON_11 - since.since.getTime()) / 86_400_000).toBeGreaterThan(OPTION_PLAN.maxDays);
+  });
+
+  it("still cuts at half cost with no line and no stop on record", async () => {
+    alpaca.listOrders.mockResolvedValue(bought("2026-11-13T15:00:00Z"));
+    alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "x1", status: "filled", filled_qty: "1", filled_avg_price: "0.05" });
+    await optionPlanPass(supabase, creds, account, [held({ current_price: "0.05" }) as never], OPEN, [], new Set(), Date.now() + 30_000, MON_11, { contractRule: "expected_move" });
+    expect(String(events[0].note)).toMatch(/half its cost/);
   });
 
   it("arms break-even at +50%, then sells back at the cost", async () => {
@@ -755,9 +960,11 @@ describe("live take-profit fills", () => {
     const sb = {
       from: (table: string) => {
         const b: Record<string, unknown> = {};
-        for (const m of ["select", "eq", "in", "order", "limit"]) b[m] = () => b;
+        let action: unknown;
+        for (const m of ["select", "in", "order", "limit", "not", "gte"]) b[m] = () => b;
+        b.eq = (k: string, v: unknown) => ((action = k === "action" ? v : action), b);
         b.maybeSingle = async () => ({ data: null, error: null });
-        b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: table === "paper_mirror_events" ? seen : [], error: null }).then(res);
+        b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: table === "paper_mirror_events" && action !== "plan_claim" ? seen : [], error: null }).then(res);
         b.insert = async (row: Record<string, unknown>) => (rows.push(row), { error: null });
         return b;
       },
