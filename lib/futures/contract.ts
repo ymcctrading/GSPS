@@ -56,7 +56,7 @@ const N_SESSIONS = 20;
  * Levels are rounded so that "one tick beyond" is the same number a quote at
  * that price reads as. Unrounded, 28.29 + 0.01 can land a hair above 28.30.
  */
-function onQuoteGrid(price: number): number {
+export function onQuoteGrid(price: number): number {
   return Number(price.toFixed(10));
 }
 

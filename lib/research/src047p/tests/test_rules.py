@@ -8,7 +8,7 @@ import pytest
 from src047p.engine import Config, Engine, Universe, system_sides
 from src047p.market import (SPECS, Contract, Market, Ready, ReadyMarket, Spec, days_left, n_series, true_range,
                             unit_contracts)
-from src047p.position import Position
+from src047p.position import Position, real_price
 from .synthetic import contract, engine, flat, random_universe, spec, until, walk, weekdays
 
 N0 = 70                                 # flat days before anything happens (55-day channel plus room)
@@ -93,8 +93,47 @@ def test_at07_at09_crude_entries_and_stops(top, want_f, want_s):
 
 
 def test_at06_gold_entries():
-    m = Market(spec("GC", 100.0, 0.10), [contract("GCA", flat(N0, 309.90, 2.50) + [(309, 314, 308.8, 314)])])
+    """The printed levels, on a tick that can quote them. Gold's own 0.10 can't quote 311.25: see the next test."""
+    m = Market(spec("GC", 100.0, 0.05), [contract("GCA", flat(N0, 309.95, 2.50) + [(309, 314, 308.8, 314)])])
     assert fills(walk(engine([m], system="S2"), N0).pos["GC"]) == [310.0, 311.25, 312.50, 313.75]
+
+
+# ---- stops and add levels at a real price (section 8, 2026-12-30) ----------------------------------------------
+def test_levels_round_to_the_first_real_price_at_or_past_them():
+    """Buys up, sells down. Gold in 0.10: adds at 311.25, 312.55 and 313.85 become 311.30, 312.60 and 313.90."""
+    m = Market(spec("GC", 100.0, 0.10), [contract("GCA", flat(N0, 309.90, 2.50) + [(309, 314, 309, 314)])])
+    p = walk(engine([m], system="S2"), N0).pos["GC"]
+    assert fills(p) == [310.0, 311.3, 312.6, 313.9]
+    assert stops(p) == [308.75, 308.8, 308.85, 308.9]                                           # kept exact
+    assert [p.stop_price(u) for u in p.units] == [308.7, 308.8, 308.8, 308.9]
+    q = Position(side=1, n=2.5, tick=0.10)                              # a short sells its adds and buys its stops
+    q.add(-310.0, 1)
+    assert -q.add_trigger() == 308.7 and -q.stop_price(q.units[0]) == 315.0
+    q.units[0].stop = -314.75
+    assert -q.stop_price(q.units[0]) == 314.8
+
+
+@pytest.mark.parametrize("sym", sorted(SPECS))
+def test_rounding_changes_no_trigger(sym):
+    """A quote reaches the rounded level exactly when it reaches the exact one, and a level on a tick stays there."""
+    t = SPECS[sym].tick
+    quote = lambda j: round(j * t, 10)
+    for k in range(3000, 3200):
+        assert real_price(quote(k), t, True) == real_price(quote(k), t, False) == quote(k)
+        for part in (0.01, 0.37, 0.5, 0.99):
+            level = (k + part) * t
+            up, down = real_price(level, t, True), real_price(level, t, False)
+            assert (up, down) == (quote(k + 1), quote(k))
+            for j in (k - 1, k, k + 1, k + 2):
+                assert (quote(j) >= up) == (quote(j) >= level) and (quote(j) <= down) == (quote(j) <= level)
+
+
+def test_a_skipped_add_counts_from_the_exact_level():
+    p = Position(side=0, n=1.23, tick=0.01)
+    p.add(28.30, 1)
+    assert p.add_trigger() == 28.92                                                             # 28.915
+    p.skip()
+    assert p.last_fill == pytest.approx(28.915) and p.add_trigger() == 29.53
 
 
 def test_at08_slipped_fill_moves_the_next_add_and_the_stop():
@@ -161,10 +200,10 @@ def test_d06_adds_and_stop_moves_use_mondays_n():
     p, r = e.pos["CL"], e.held["CL"]
     n = r.week_n[N0 + 8]
     assert n < 1.1 and p.n == n and fills(p) == [28.30] and stops(p) == [25.90]    # a quieter week moves no stop
-    assert p.add_trigger() == pytest.approx(28.30 + 0.5 * n)
+    assert p.add_trigger() == real_price(28.30 + 0.5 * n, 0.01, True)
     e = s2([(28.0, 28.35, 27.95, 28.3)] + calm + [(28.5, 28.95, 28.4, 28.9)])
     p, n = e.pos["CL"], e.held["CL"].week_n[N0 + 9]
-    second = 28.30 + 0.5 * n
+    second = real_price(28.30 + 0.5 * n, 0.01, True)
     assert p.units[1].fill == pytest.approx(second)
     assert p.units[0].stop == pytest.approx(25.90 + 0.5 * n) and p.units[1].stop == pytest.approx(second - 2 * n)
     assert p.units[0].size == 8 and p.units[1].size == unit_contracts(1_000_000, n, 1000.0) > 8     # none resized
@@ -571,7 +610,7 @@ def test_r34_roll_when_the_new_month_would_hold_the_same_side():
     p = e.pos["CL"]
     assert e.held["CL"].name == "NEW" and sum(r["taken"] for r in e.rolls) == 1 and len(p.units) == 1
     assert stops(p) == [pytest.approx(28.31 - 2.4 + 2.0)]
-    assert p.add_trigger() == pytest.approx(28.31 + 2.0 + 0.5 * p.n)
+    assert p.add_trigger() == real_price(28.31 + 2.0 + 0.5 * p.n, 0.01, True)
     size = p.units[0].size
     want = ((28.4 - 28.30) - 0.03) * 1000 * size - 3 * 3.0 * size       # no roll jump: three ticks, three commissions
     assert e.equity - 1_000_000 == pytest.approx(want)

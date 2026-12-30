@@ -63,12 +63,12 @@ export function sidesHeldAlone(month: PreparedContract, system: System): (Side |
   /** Everything that can happen to the open trade in one hour. */
   const runHour = (open: Trade, bar: HourBar, i: number, justOpened: boolean) => {
     const channel = month.exitLevel(system, open.side, i);
-    if (!justOpened) open.takeExits(bar, channel, month.tick);
+    if (!justOpened) open.takeExits(bar, channel);
     open.takeAdds(bar, (level) => {
       open.addUnit(buyFill(bar.open, level, month.tick), 1, month.sessions[i]);
       return true;
     });
-    open.takeWorstCase(bar, channel, month.tick);
+    open.takeWorstCase(bar, channel);
     return open.units.length > 0;
   };
 
@@ -94,7 +94,7 @@ export function sidesHeldAlone(month: PreparedContract, system: System): (Side |
         justClosed,
       );
       if (!hit) continue;
-      const opened: Trade = new Trade(hit.side, n, date);
+      const opened: Trade = new Trade(hit.side, n, date, month.tick);
       opened.addUnit(buyFill(hit.bar.open, hit.level, month.tick), 1, date);
       if (runHour(opened, hit.bar, i, true)) trade = opened;
     }
