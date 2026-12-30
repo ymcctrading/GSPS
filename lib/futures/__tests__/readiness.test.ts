@@ -69,4 +69,38 @@ describe("a market going into the coming session", () => {
     expect([r.system1, r.system2]).toEqual(["no_finished_breakout", null]);
     expect(r.long!.entry20).toBe(70.51);
   });
+
+  it("doesn't use a breakout that is only judged at the coming session's close", () => {
+    // The breakout is still open in a month that must be left that day, with no later month to roll into.
+    const ending = { ...made([...Array(68).fill(70), 71, 72]), lastTrade: "2026-12-07" };
+    const other = { ...made(Array(70).fill(70), "CLH2027"), lastTrade: "2026-12-16", volume: Array(70).fill(1) };
+    const r = ready([ending, other]);
+    expect(r.long!.contract).toBe("CLH2027");
+    expect([r.lastBreakout, r.system1]).toEqual([null, "no_finished_breakout"]);
+  });
+
+  it.each([
+    ["past its first notice day", "2026-11-30"],
+    ["not yet at its first notice day", "2026-12-04"],
+  ])("keeps the breakouts of a month that missed the last session, %s", (_, firstNotice) => {
+    // A long breakout that lost, then too few days for another.
+    const full = made([...Array(60).fill(70), 71, 72, 69, ...Array(7).fill(69)]);
+    const cut = <T>(list: T[]) => list.slice(0, -1);
+    const missed: ContractMonth = {
+      ...full, sessions: cut(full.sessions), open: cut(full.open), high: cut(full.high), low: cut(full.low),
+      close: cut(full.close), volume: cut(full.volume), firstNotice, lastTrade: "2026-12-29",
+    };
+    const other = { ...made(Array(70).fill(70), "CLH2027"), lastTrade: "2027-02-22", volume: Array(70).fill(1) };
+    const r = ready([missed, other]);
+    expect(r.long!.contract).toBe("CLH2027");
+    expect(r.lastBreakout).toEqual({ side: "long", won: false });
+    expect(r.system1).toBeNull();
+  });
+
+  it("says prices have stopped when only a thin month still has them", () => {
+    const thin = { ...made(Array(70).fill(70), "CLH2027"), lastTrade: "2027-02-22", volume: Array(70).fill(1) };
+    const main = { ...made(closes) };
+    const r = marketReadiness(CL, [{ ...main, sessions: main.sessions.map((d) => addDays(d, -7)) }, thin], "2026-12-02", "2026-12-01");
+    expect(r.system2).toBe("prices_stopped");
+  });
 });

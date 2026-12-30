@@ -111,6 +111,20 @@ function clean<T extends FeedPrices>(row: T, tick: number): T | null {
   return out.low <= out.open && out.open <= out.high && out.low <= out.high ? out : null;
 }
 
+/** Two rows of one clock hour as one. */
+function joinRows(a: FeedHour, b: FeedHour): FeedHour {
+  if (a.time === b.time) return b; // the same row sent twice
+  const [first, last] = a.time < b.time ? [a, b] : [b, a];
+  return {
+    time: first.time,
+    open: first.open,
+    high: Math.max(a.high, b.high),
+    low: Math.min(a.low, b.low),
+    close: last.close,
+    volume: a.volume + b.volume,
+  };
+}
+
 function monthTick(month: ListedMonth, spec: FuturesMarketSpec, date: string): number {
   return month.symbol === "SR3" && date >= sofrFineTickFrom(month) ? spec.tick / 2 : spec.tick;
 }
@@ -127,7 +141,7 @@ export function cleanMonth(
   { asOf, delay = 0 }: { asOf: number; delay?: number },
 ): CleanMonth | null {
   const known = asOf - delay;
-  const tick = monthTick(month, spec, sessionOf(known));
+  const tick = monthTick(month, spec, comingSession(known));
   const notes: FeedNotes = { sessions: 0, strayHours: [], missingHours: [], noHours: [], noDailyRow: [], badRows: 0 };
   const read = <T extends FeedPrices>(row: T): T | null => {
     const good = clean(row, tick);
@@ -155,7 +169,10 @@ export function cleanMonth(
       continue;
     }
     if (!hours.has(session)) hours.set(session, new Map());
-    hours.get(session)!.set(Math.floor(row.time / HOUR), hour);
+    // Around a short day's odd rows, two can start in the same clock hour.
+    const clockHour = Math.floor(row.time / HOUR);
+    const other = hours.get(session)!.get(clockHour);
+    hours.get(session)!.set(clockHour, other ? joinRows(other, hour) : hour);
   }
 
   const sessions = [...new Set([...days.keys(), ...hours.keys()])].filter((d) => d <= month.lastTrade).sort();

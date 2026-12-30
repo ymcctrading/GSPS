@@ -5,9 +5,10 @@
  * 2026-12-30 (stage 3; R-05, R-17, R-18, R-21, R-27, R-28, D-16).
  */
 
+import { weekdaysLeft } from "./calendar";
 import { SIDES, sign, type ContractMonth, type Side } from "./contract";
 import type { FuturesMarketSpec } from "./markets";
-import { PreparedMarket } from "./preparedMarket";
+import { LAST_HOLD, PreparedMarket } from "./preparedMarket";
 import { withComingSession } from "./sessions";
 
 export type NotReady =
@@ -43,6 +44,23 @@ export interface MarketReadiness {
   system2: NotReady | null;
 }
 
+/**
+ * True when the month that has been trading most, of those a new trade could
+ * use, has the last finished session. Without this, a stopped feed for the
+ * main month would quietly hand the market to a thin one.
+ */
+function busiestIsCurrent(contracts: ContractMonth[], session: string, previousSession: string): boolean {
+  let best: ContractMonth | null = null;
+  let most = -1;
+  for (const c of contracts) {
+    const deadline = c.firstNotice && c.firstNotice < c.lastTrade ? c.firstNotice : c.lastTrade;
+    if (weekdaysLeft(session, deadline) <= LAST_HOLD) continue;
+    const volume = c.volume.slice(-5).reduce((sum, v) => sum + v, 0);
+    if (volume > most) [best, most] = [c, volume];
+  }
+  return best !== null && best.sessions.at(-1)! >= previousSession;
+}
+
 /** `previousSession` is the session that must already be in the prices. */
 export function marketReadiness(
   spec: FuturesMarketSpec,
@@ -61,13 +79,13 @@ export function marketReadiness(
   };
   const blocked = (reason: NotReady) => ({ ...out, system1: reason, system2: reason });
   if (contracts.length === 0) return blocked("no_prices");
-  // A month that has stopped getting prices can't be read as if it were quiet.
-  const current = contracts.filter((c) => c.sessions.includes(previousSession) || c.lastTrade <= previousSession);
-  if (!current.some((c) => c.sessions.at(-1)! >= previousSession)) return blocked("prices_stopped");
+  if (!busiestIsCurrent(contracts, session, previousSession)) return blocked("prices_stopped");
 
+  // A month without the last session keeps its place in the breakout record, but gets no coming session, so no new
+  // trade can use it.
   const market = new PreparedMarket(
     spec,
-    current.map((c) => (c.sessions.at(-1)! >= previousSession ? withComingSession(c, session) : c)),
+    contracts.map((c) => (c.sessions.at(-1)! >= previousSession ? withComingSession(c, session) : c)),
   );
   if (!market.hasSession(session)) return blocked("prices_stopped");
   for (const side of SIDES) {
@@ -87,7 +105,8 @@ export function marketReadiness(
       exit20: quoted(levels.exit20[i]),
     };
   }
-  out.lastBreakout = market.lastBreakout(session, Infinity);
+  // As the session starts: what is judged at its close isn't known yet.
+  out.lastBreakout = market.lastBreakout(session, -Infinity);
   if (!out.lastBreakout) out.system1 = "no_finished_breakout";
   return out;
 }

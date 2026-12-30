@@ -140,6 +140,16 @@ describe("a finished day", () => {
     expect(contract.hours![0]).toHaveLength(2);
   });
 
+  it("joins two rows that start in the same clock hour, in either order", () => {
+    const rows = [hour("2026-12-01T17:00:00", 70, 75, 69.9, 71), hour("2026-12-01T17:30:00", 71, 71.5, 69.5, 70.4)];
+    for (const order of [rows, [...rows].reverse()]) {
+      const { contract } = clean([], order);
+      expect(contract.hours![0]).toEqual([{ hour: utc("2026-12-01T17:00:00") / 3600, open: 70, high: 75, low: 69.5 }]);
+      expect([contract.close[0], contract.volume[0]]).toEqual([70.4, 20]);
+    }
+    expect(clean([], [rows[0], rows[0]]).contract.volume).toEqual([10]);
+  });
+
   it("reads the half-hour rows of a short day as separate hours", () => {
     const { contract } = clean(
       [day("2026-12-24", 70, 71, 69.9, 70.75)],
@@ -179,7 +189,8 @@ describe("prices on the tick", () => {
     const month = listedMonth("SR3", 2026, "Z"); // ends 2027-03-16
     const rows = { days: [], hours: [hour("2026-11-13T15:00:00", 95.3725, 95.38, 95.37, 95.3725)] };
     const at = (asOf: string) => cleanMonth(month, spec("SR3"), rows, { asOf: utc(asOf) })!.contract;
-    expect(at("2026-11-13T20:00:00").tick).toBe(0.005);
+    expect(at("2026-11-13T21:59:59").tick).toBe(0.005);
+    expect(at("2026-11-13T22:00:00").tick).toBe(0.0025); // the next session is the first with the finer step
     expect(at("2026-11-16T15:00:00").tick).toBe(0.0025);
     expect(at("2026-11-16T15:00:00").close).toEqual([95.3725]);
   });
