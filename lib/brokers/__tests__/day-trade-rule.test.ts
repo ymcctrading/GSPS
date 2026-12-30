@@ -14,9 +14,7 @@ describe("the retired day-trade limit", () => {
   it("does not hold an options entry for want of a free day trade when the broker reports none", () => {
     // `free` becomes Infinity in the plan when the limit is off; the gate then passes.
     const hold = planEntryHold({
-      minutes: 600, toClose: 300, weekday: 2, today: "2026-12-08", marketOpen: true, halted: false,
-      equity: 50, lastEquity: 50, openContracts: 0, dayTradesFree: Number.POSITIVE_INFINITY,
-      lossStreakDate: null, sameDay: false, optionsLevel: 3,
+      toClose: 300, marketOpen: true, halted: false, equity: 50, openContracts: 0, dayTradesFree: Number.POSITIVE_INFINITY, optionsLevel: 3,
     });
     expect(hold).toBeNull();
   });

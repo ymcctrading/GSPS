@@ -27,11 +27,14 @@ const momo = vi.hoisted(() => ({
   nyDate: (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms)),
 }));
 vi.mock("@/lib/brokers/live-momentum", () => momo);
-const plan = vi.hoisted(() => ({ optionPlanPass: vi.fn(async () => ({ placed: 0, held: [] as string[], errors: [] as string[] })), PAPER_TEST_DAYS: [] as string[], LIVE_SAME_DAY_DAYS: [] as string[], readOptionPrefs: vi.fn(async () => ({ fridayCloseOut: false, bias: "BOTH" })) }));
+const plan = vi.hoisted(() => ({ optionPlanPass: vi.fn(async () => ({ placed: 0, held: [] as string[], errors: [] as string[] })), readOptionPrefs: vi.fn(async () => ({ fridayCloseOut: false, bias: "BOTH" })) }));
 vi.mock("@/lib/brokers/option-plan", () => plan);
-const pm = vi.hoisted(() => ({ readPlanScores: vi.fn(async () => ({ scores: new Map<string, number>([["LOW:bullish", 8]]), error: null as string | null })) }));
-vi.mock("@/lib/automation/portfolio-manager", () => pm);
-
+const setupsRead = vi.hoisted(() => ({ readExecuteSetups: vi.fn() }));
+vi.mock("@/lib/options/optionSetups", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/options/optionSetups")>("@/lib/options/optionSetups");
+  setupsRead.readExecuteSetups.mockImplementation(actual.readExecuteSetups);
+  return { ...actual, readExecuteSetups: setupsRead.readExecuteSetups };
+});
 const since = vi.hoisted(() => ({ readLiveBestSinceFill: vi.fn(async (): Promise<number | null> => null) }));
 vi.mock("@/lib/trade/gann-exit-live", () => since);
 
@@ -388,7 +391,7 @@ describe("runPaperMirror", () => {
     expect(alpaca.closePosition).toHaveBeenCalledWith(expect.anything(), "ETHUSD", 0.003325);
   });
 
-  it("runs the options plan on both accounts (paper at $10); momentum only manages what it holds", async () => {
+  it("runs the options plan on both accounts; momentum only manages what it holds", async () => {
     liveSetup({ daytrade_count: 0 });
     const live = fakeSupabase({ positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] }).client;
     await runLiveMirror(live);
@@ -397,7 +400,7 @@ describe("runPaperMirror", () => {
     );
     expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
       live, expect.objectContaining({ mode: "live" }), expect.anything(), expect.anything(), expect.objectContaining({ isOpen: true }),
-      [expect.objectContaining({ symbol: "LOW", side: "long", automated: true, score: 8 })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
+      [], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" } },
     );
     const paper = fakeSupabase({}).client;
     await runPaperMirror(paper);
@@ -405,7 +408,7 @@ describe("runPaperMirror", () => {
       paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), new Set(), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, entries: false },
     );
     expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
-      paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), [], new Set(), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
+      paper, expect.objectContaining({ mode: "paper" }), expect.anything(), [], expect.objectContaining({ isOpen: true }), [], new Set(), expect.any(Number), expect.any(Number), { mode: "paper", prefs: { fridayCloseOut: false, bias: "BOTH" } },
     );
   });
 
@@ -426,38 +429,19 @@ describe("runPaperMirror", () => {
     expect(Boolean(lines[0].noBuy)).toBe(noBuy);
   });
 
-  it("a paper same-day test day adds the day's Execute-grade setups at the live size; live adds them on any day, each held until price clears its entry", async () => {
-    plan.PAPER_TEST_DAYS.push("2026-11-16");
-    try {
-      liveSetup({ daytrade_count: 0 });
-      const monitors = [
-        { id: "m1", symbol: "NVS", direction: "bullish", score: "8", stop_loss: "160", take_profit_1: "172", last_evaluated_at: "2026-11-16T14:18:00Z" },
-        { id: "m2", symbol: "BAD", direction: null, score: "7", stop_loss: "10", take_profit_1: null, last_evaluated_at: "2026-11-16T14:18:00Z" },
-      ];
-      const paper = fakeSupabase({ active_monitors: monitors }).client;
-      await runPaperMirror(paper);
-      expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
-        paper, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
-        [expect.objectContaining({ positionId: "m1", symbol: "NVS", side: "long", stop: 160, tp1: 172, score: 8, automated: true })],
-        expect.any(Set), expect.any(Number), expect.any(Number), { mode: "paper", fixedBudget: 10, prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
-      );
-      const live = fakeSupabase({ active_monitors: monitors }).client;
-      await runLiveMirror(live);
-      expect(plan.optionPlanPass).toHaveBeenLastCalledWith(live, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
-        [expect.objectContaining({ positionId: "m1", symbol: "NVS", requireCleared: true })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" });
-      // A live same-day day adds them too, at the live budget.
-      plan.LIVE_SAME_DAY_DAYS.push("2026-11-16");
-      liveSetup({ daytrade_count: 0 });
-      const live2 = fakeSupabase({ active_monitors: monitors }).client;
-      await runLiveMirror(live2);
-      expect(plan.optionPlanPass).toHaveBeenLastCalledWith(
-        live2, expect.anything(), expect.anything(), expect.anything(), expect.anything(),
-        [expect.objectContaining({ positionId: "m1", symbol: "NVS", side: "long" })], expect.any(Set), expect.any(Number), expect.any(Number), { mode: "live", prefs: { fridayCloseOut: false, bias: "BOTH" }, contractRule: "expected_move" },
-      );
-    } finally {
-      plan.PAPER_TEST_DAYS.length = 0;
-      plan.LIVE_SAME_DAY_DAYS.length = 0;
-    }
+  it("both accounts read the same Execute setups; live leaves out a stock the paper book holds", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const monitor = (o: Record<string, unknown>) => ({ direction: "bullish", score: "8", stop_loss: "160", take_profit_1: "172", last_evaluated_at: "2026-11-16T14:18:00Z", ...o });
+    const tables = {
+      active_monitors: [monitor({ id: "m1", symbol: "NVS" }), monitor({ id: "m2", symbol: "LOW" }), monitor({ id: "m3", symbol: "BAD", direction: null }), monitor({ id: "m4", symbol: "SIX", score: "6" })],
+      positions: [{ ...liveOpen, opened_at: liveOpened }],
+      orders: [{ symbol: "LOW", created_at: liveOpened }],
+    };
+    const given = () => ((plan.optionPlanPass.mock.calls.at(-1) as unknown[])[5] as { id: string }[]).map((s) => s.id);
+    await runPaperMirror(fakeSupabase(tables).client);
+    expect(given()).toEqual(["m1", "m2"]);
+    await runLiveMirror(fakeSupabase(tables).client);
+    expect(given()).toEqual(["m1"]);
   });
 
   it("places the owner's paper idea once on its day, never on live", async () => {
@@ -485,13 +469,13 @@ describe("runPaperMirror", () => {
     }
   });
 
-  it("an unreadable score stops the plan pass, and a failure never fails the run", async () => {
-    pm.readPlanScores.mockResolvedValueOnce({ scores: new Map(), error: "db down" });
+  it("an unreadable setup list buys nothing but still manages what is held, and a failure never fails the run", async () => {
+    setupsRead.readExecuteSetups.mockRejectedValueOnce(new Error("db down"));
     plan.optionPlanPass.mockClear();
     const r = await runPaperMirror(fakeSupabase({}).client);
     expect(r.ran).toBe(true);
-    expect(plan.optionPlanPass).not.toHaveBeenCalled();
-    expect(r.errors.join(" ")).toMatch(/option plan: scores: db down/);
+    expect((plan.optionPlanPass.mock.calls.at(-1) as unknown[])[5]).toEqual([]);
+    expect(r.errors.join(" ")).toMatch(/option setups: db down/);
     momo.momentumPass.mockRejectedValueOnce(new Error("orders down"));
     const r2 = await runPaperMirror(fakeSupabase({}).client);
     expect(r2.ran).toBe(true);
