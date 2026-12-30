@@ -270,6 +270,13 @@ describe("rolls", () => {
     expect(run(never, 3).closedUnits.map((t) => [t.reason, round(t.exit)])).toEqual([["expiry_not_rolled", 28.39]]);
   });
 
+  it("neither rolls nor closes a locked month until its deadline day (A6)", () => {
+    const locked: Row[] = [...CRUDE, ...held.slice(0, 2), ...Array.from({ length: 4 }, (): Row => [28.4, 28.4, 28.4, 28.4])];
+    const run = (left: number) =>
+      play([{ spec: testMarket(), contracts: [month(locked, {}, { lastTrade: weekday(locked.length - 1 + left) })] }], "S2");
+    expect([3, 1, 0].map((left) => run(left).held.size)).toEqual([1, 1, 0]);
+  });
+
   it("counts weekdays to the deadline", () => {
     expect(weekdaysLeft("2010-12-24", "2010-12-31")).toBe(5);
     expect(weekdaysLeft("2010-12-31", "2010-12-31")).toBe(0);
