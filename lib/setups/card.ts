@@ -123,6 +123,8 @@ export function rewardToRisk(levels: SetupLevels, target: number | null): number
   if (entry == null || stop == null || target == null) return null;
   const risk = Math.abs(entry - stop);
   if (!(risk > 0)) return null;
+  // A stop raised past the entry risks nothing, so nothing is a multiple of it.
+  if ((entry - stop) * (target - entry) < 0) return null;
   return Math.abs(target - entry) / risk;
 }
 

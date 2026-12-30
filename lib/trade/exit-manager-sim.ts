@@ -37,6 +37,7 @@ import type { ReversalCause } from "@/lib/gann/reverse";
 import { completedDailyBars, readLiveBadNews, readLiveBestSinceFill, readLiveGannExit, readLiveRebuy } from "@/lib/trade/gann-exit-live";
 import { planProfileSteps, readStoredProfile, stepTotals, withSteps, type StoredProfile } from "@/lib/trade/exit-profile-plan";
 import { firstPartialConfirmed, trailedStop } from "@/lib/trade/exit-profiles";
+import { lockInForce, profitLockApplies, profitLockFor, raiseStop, readStoredProfitLock, type StoredProfitLock } from "@/lib/trade/profit-lock";
 import { badNewsOffer } from "@/lib/gann/badNews";
 import { laterOf, positionExitStyle, traderExitPrefs } from "@/lib/trade/exit-style";
 import type { TradeStyleChange } from "@/lib/gann/traderPrefs";
@@ -88,6 +89,10 @@ export interface SimPlanRow {
    * exit alone. Shares sold by a step come out of `runner_qty`.
    */
   exit_profile: StoredProfile | null;
+  /** The raised stop's start, read once for the fill (`lib/trade/profit-lock.ts`, migration 0177). Null: not a stock buy, or not read yet. */
+  profit_lock: StoredProfitLock | null;
+  /** The stop the other rules hold while the raised stop (`applied_stop`) is the tighter; null otherwise. What the live copy reads. */
+  stop_without_lock: number | null;
 }
 
 /** The first lot's entry: what Gann's exit rules measure from, as the replay does. */
@@ -123,14 +128,18 @@ function reached(side: "long" | "short", best: number | null, level: number | nu
  * positions to check it against), misreading a live position as flat and
  * closing its plan.
  */
-export async function manageSimulatedExits(supabase: Supabase, userId: string): Promise<SimManageRun> {
-  const { data, error } = await supabase
-    .from("protocol_exits")
-    .select("*")
-    .eq("user_id", userId)
-    .eq("mode", "paper")
-    .eq("status", "working")
-    .limit(50);
+export async function manageSimulatedExits(
+  supabase: Supabase,
+  userId: string,
+  /**
+   * `planIds`: only these plans (the every-minute pass, which reads the trades
+   * the raised stop covers). `outOfTime`: no further trade is started once true.
+   */
+  options: { planIds?: string[]; outOfTime?: () => boolean } = {},
+): Promise<SimManageRun> {
+  let read = supabase.from("protocol_exits").select("*").eq("user_id", userId).eq("mode", "paper").eq("status", "working");
+  if (options.planIds) read = read.in("id", options.planIds);
+  const { data, error } = await read.limit(options.planIds?.length ?? 50);
 
   if (error) return { ...idle(), error: error.message };
   const plans = (data ?? []).map(normalizePlan);
@@ -138,13 +147,22 @@ export async function manageSimulatedExits(supabase: Supabase, userId: string): 
 
   const run: SimManageRun = { ...idle(), managed: plans.length };
   const { styleHistory, protectProfits, protectProfitsSince } = await traderExitPrefs(supabase, userId);
-  for (const plan of plans) {
+  // A pass cut short starts from a different trade the next minute.
+  const first = options.outOfTime ? Math.floor(Date.now() / 60_000) % plans.length : 0;
+  for (const plan of [...plans.slice(first), ...plans.slice(0, first)]) {
+    if (options.outOfTime?.()) {
+      run.error = "Out of time: the rest of this account's trades wait for the next pass.";
+      break;
+    }
+    const held: LiveCopyHold = {};
     try {
-      await advance(supabase, userId, plan, run, styleHistory, protectProfits, protectProfitsSince);
+      await advance(supabase, userId, plan, run, styleHistory, protectProfits, protectProfitsSince, held);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       console.error(`exit-manager-sim: ${plan.symbol} plan ${plan.id} — ${detail}`);
       run.error = `The protocol's exit rules for ${plan.symbol} couldn't be advanced this pass (${detail}).`;
+    } finally {
+      await held.release?.().catch(() => undefined); // lapses by itself
     }
   }
   return run;
@@ -184,6 +202,180 @@ export async function manageAllSimulatedExits(supabase: Supabase): Promise<{ acc
   return out;
 }
 
+/** The every-minute pass starts no new account after this, so it answers inside its caller's wait. */
+export const PAPER_STOPS_BUDGET_MS = 12_000;
+
+/**
+ * The every-minute pass on the paper stock buys that carry a raised stop
+ * (owner, 2026-12-28: it is read each minute of the regular session): the
+ * auto-trader's, and those whose owner had their own setting on at the fill
+ * (`StoredProfitLock.own`). No other trade is read here. The same exit rules as
+ * `manageAllSimulatedExits`, on the trades the raised stop covers only; the
+ * 30-minute pass still reads every trade. Reads nothing outside the session.
+ */
+export async function managePaperStockStops(supabase: Supabase, now: () => number = Date.now): Promise<{ accounts: number; filled: number; closed: number; errors: string[] }> {
+  const out = { accounts: 0, filled: 0, closed: 0, errors: [] as string[] };
+  if (equitySession() !== "regular") return out;
+  const deadline = now() + PAPER_STOPS_BUDGET_MS;
+  const { data, error } = await supabase
+    .from("protocol_exits")
+    .select("id, user_id, symbol, side, entry_order_id, profit_lock")
+    .eq("mode", "paper")
+    .eq("status", "working")
+    .eq("side", "long")
+    .or("entry_order_id.not.is.null,profit_lock->own.not.is.null") // levels attached by hand carry no order
+    .order("created_at", { ascending: false })
+    .limit(1000);
+  if (error) {
+    out.errors.push(`Could not list working paper exits: ${error.message}`);
+    return out;
+  }
+  const buys = ((data ?? []) as { id: string; user_id: string; symbol: string; side: "long" | "short"; entry_order_id: string | null; profit_lock: unknown }[]).filter((r) => profitLockApplies(r.symbol, r.side));
+  const auto = await autoTraderTrades(supabase, buys);
+  if (!auto) {
+    out.errors.push("Could not read which trades the auto-trader placed.");
+    return out;
+  }
+  const rows = buys.filter((r) => auto(r) || readStoredProfitLock(r.profit_lock)?.own != null);
+  const users = [...new Set(rows.map((r) => r.user_id))].sort();
+  // A pass cut short starts from a different account the next minute.
+  const from = users.length > 0 ? Math.floor(now() / 60_000) % users.length : 0;
+  const order = [...users.slice(from), ...users.slice(0, from)];
+  for (const userId of order) {
+    if (now() > deadline) {
+      out.errors.push(`${order.length - out.accounts} account(s) not read this minute: out of time.`);
+      break;
+    }
+    out.accounts++;
+    const ids = rows.filter((r) => r.user_id === userId).map((r) => r.id);
+    const at = ids.length > ID_CHUNK ? Math.floor(now() / 60_000) % ids.length : 0; // more than one request names: a different part each minute
+    const run = await manageSimulatedExits(supabase, userId, { planIds: [...ids.slice(at), ...ids.slice(0, at)].slice(0, ID_CHUNK), outOfTime: () => now() > deadline }).catch((err: unknown) => ({
+      ...idle(),
+      error: err instanceof Error ? err.message : String(err),
+    }));
+    out.filled += run.filled;
+    out.closed += run.closed;
+    if (run.error) out.errors.push(`${userId}: ${run.error}`);
+  }
+  return out;
+}
+
+/** Rows one request names by id. */
+const ID_CHUNK = 100;
+
+interface OpenedTrade {
+  user_id: string;
+  entry_order_id: string | null;
+}
+
+/**
+ * Tells the auto-trader's trades from the rest, or null when that can't be
+ * read. The tier's raised stop covers its trades only (owner, 2026-12-29: "I
+ * meant only the auto trader."); any other trade runs on its owner's own
+ * setting, or on none (`lockInForce`). They are the trades opened with nobody pressing the
+ * button (`lib/automation/strategyRegistry.ts`): an entry order that carries
+ * the plan it came from (`orders.source_plan_id`, which a ticket or Guided
+ * Mode order never does), and every entry on a tier practice account, where no
+ * person can place an order (`lib/demo/practice.ts#practiceWriteRefused`).
+ */
+export async function autoTraderTrades(supabase: Supabase, trades: readonly OpenedTrade[]): Promise<((t: OpenedTrade) => boolean) | null> {
+  const orders = [...new Set(trades.map((t) => t.entry_order_id).filter((id): id is string => id != null))];
+  const users = [...new Set(trades.map((t) => t.user_id))];
+  const planned = new Set<string>();
+  const practice = new Set<string>();
+  for (let i = 0; i < orders.length; i += ID_CHUNK) {
+    const { data, error } = await supabase.from("orders").select("id, source_plan_id").in("id", orders.slice(i, i + ID_CHUNK));
+    if (error || !data) return null;
+    for (const o of data as { id: string; source_plan_id: string | null }[]) if (o.source_plan_id != null) planned.add(o.id);
+  }
+  for (let i = 0; i < users.length; i += ID_CHUNK) {
+    const { data, error } = await supabase.from("profiles").select("id, is_demo").in("id", users.slice(i, i + ID_CHUNK));
+    if (error || !data) return null;
+    for (const p of data as { id: string; is_demo: boolean | null }[]) if (p.is_demo === true) practice.add(p.id);
+  }
+  return (t) => t.entry_order_id != null && (planned.has(t.entry_order_id) || practice.has(t.user_id));
+}
+
+/** When a plan's shares were bought: its own time, or the position's for levels attached by hand, so a setting switched on in between never counts. */
+async function boughtAt(supabase: Supabase, userId: string, plan: { symbol: string; entry_order_id: string | null; created_at: string }): Promise<Date> {
+  if (plan.entry_order_id != null) return new Date(plan.created_at);
+  const { data } = await supabase
+    .from("positions")
+    .select("opened_at")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .eq("closed", false)
+    .eq("symbol", plan.symbol.toUpperCase())
+    .order("opened_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  // Unread: an invalid date reads no lock, so the next pass tries again.
+  return new Date(String((data as { opened_at?: string } | null)?.opened_at));
+}
+
+/**
+ * Whether the live account holds something that follows this paper position,
+ * or null when that can't be read: a share or coin line
+ * (`lib/brokers/paper-mirror.ts`), or a contract bought on it
+ * (`lib/brokers/option-plan.ts`, whose contract is sold when the paper trade
+ * closes). Such a trade keeps today's stop on paper too, so the raised stop
+ * never reaches the live account, until the owner says yes to it there. A
+ * copy counts for the paper trade's whole life, sold or not; a line the live
+ * account passed over ("missed") is no copy.
+ */
+async function copiedLive(supabase: Supabase, userId: string, symbol: string): Promise<boolean | null> {
+  const { data: held, error } = await supabase
+    .from("positions")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .eq("closed", false)
+    .eq("symbol", symbol.toUpperCase());
+  if (error || !held) return null;
+  const ids = (held as { id: string }[]).map((p) => p.id);
+  if (ids.length === 0) return null; // the plan's position isn't there to check
+  const [lines, contracts] = await Promise.all([
+    supabase.from("paper_mirror_lines").select("position_id").eq("mode", "live").neq("status", "missed").in("position_id", ids).limit(1),
+    supabase.from("paper_mirror_events").select("position_id").eq("mode", "live").in("action", ["plan_claim", "plan_open"]).in("position_id", ids).limit(1),
+  ]);
+  if (lines.error || contracts.error || !lines.data || !contracts.data) return null;
+  return lines.data.length > 0 || contracts.data.length > 0;
+}
+
+/** How long a close on the raised stop may hold the live copy off; it is released as soon as the close is written. */
+const LIVE_COPY_HOLD_MS = 30_000;
+/** The close is written only with this much of the hold left; otherwise it waits for the next pass. */
+const LIVE_COPY_HOLD_LEFT_MS = 10_000;
+/** The live copy held off for a close on the raised stop, and until when (epoch ms). */
+interface LiveCopyHold {
+  release?: () => Promise<void>;
+  until?: number;
+}
+
+/**
+ * Holds the live copy off while a trade of the owner's closes on the raised
+ * stop, so no live copy can open on a paper trade that is closing. Returns
+ * the release, or null when the copy is running now (the close waits for the
+ * next pass). Only the owner's account is copied; anyone else's needs no hold.
+ */
+async function holdLiveCopy(supabase: Supabase, userId: string): Promise<(() => Promise<void>) | null> {
+  const { LIVE_MIRROR_LOCK_ID, ownerUserId } = await import("@/lib/brokers/paper-mirror");
+  const owner = await ownerUserId(supabase as unknown as Parameters<typeof ownerUserId>[0]).catch(() => null);
+  if (owner && owner !== userId) return async () => undefined;
+  const until = new Date(Date.now() + LIVE_COPY_HOLD_MS).toISOString();
+  const { data, error } = await supabase
+    .from("paper_mirror_lock")
+    .update({ held_until: until })
+    .eq("id", LIVE_MIRROR_LOCK_ID)
+    .lt("held_until", new Date().toISOString())
+    .select("id");
+  if (error || !data || data.length === 0) return null;
+  return async () => {
+    // Only this hold is released: a copy that took the lock after it lapsed keeps its own.
+    await supabase.from("paper_mirror_lock").update({ held_until: new Date(0).toISOString() }).eq("id", LIVE_MIRROR_LOCK_ID).eq("held_until", until);
+  };
+}
+
 function normalizePlan(row: Record<string, unknown>): SimPlanRow {
   const num = (v: unknown): number => Number(v);
   const numOrNull = (v: unknown): number | null => (v == null ? null : Number(v));
@@ -213,6 +405,8 @@ function normalizePlan(row: Record<string, unknown>): SimPlanRow {
     created_at: String(row.created_at),
     lots: readStoredLots(row.lots),
     exit_profile: readStoredProfile(row.exit_profile),
+    profit_lock: readStoredProfitLock(row.profit_lock),
+    stop_without_lock: numOrNull(row.stop_without_lock),
   };
 }
 
@@ -252,6 +446,8 @@ async function advance(
   protectProfits = false,
   /** When the switch was turned on (ISO): prices before it never act. */
   protectProfitsSince: string | null = null,
+  /** The live copy held off for a close on the raised stop; the caller releases it (`holdLiveCopy`). */
+  held: LiveCopyHold = {},
 ): Promise<void> {
   // Paper keeps live's hours (owner, 2026-12-10): a stop or target at the
   // broker acts only in the regular session, so a paper one does too.
@@ -298,6 +494,39 @@ async function advance(
   plan = reducedQty > 0 ? { ...plan, runner_qty: plan.runner_qty - reducedQty } : plan;
   const skipLevel = steps.find((a) => a.kind === "skip")?.price ?? null;
 
+  // ---- The raised stop (owner, 2026-12-28; lib/trade/profit-lock.ts). ------
+  // The other rules run on the stop they hold themselves (`baseStop`); the
+  // raised stop sits on top, and the tighter of the two is the stop in force.
+  const covered = profitLockApplies(plan.symbol, plan.side);
+  const baseStop = plan.stop_without_lock ?? plan.applied_stop;
+  const stored = !covered
+    ? null
+    : (plan.profit_lock ?? (await profitLockFor(supabase, userId, { symbol: plan.symbol, side: plan.side, filledAt: await boughtAt(supabase, userId, plan) })));
+  // The raised stop already in force, which never moves down.
+  let raisedStop = plan.stop_without_lock != null ? plan.applied_stop : null;
+  // Whose trade it is, read only once there is a raised stop on it: the
+  // auto-trader's runs on the tier's start, one placed by hand on its owner's
+  // own numbers or on none. One the live account copies keeps today's stop.
+  // Unread (null): the raised stop neither moves nor closes this pass.
+  const earns = (l: StoredProfitLock | null) => raiseStop(raisedStop, { entry: plan.entry_price, best: highWater, lock: l }) != null;
+  const opened = { user_id: userId, entry_order_id: plan.entry_order_id };
+  const raising = earns(lockInForce(stored, true)) || earns(lockInForce(stored, false));
+  const auto = raising ? await autoTraderTrades(supabase, [opened]) : null;
+  const acting = auto == null ? null : lockInForce(stored, auto(opened));
+  const uncovered = auto == null || stored == null ? null : acting == null;
+  // A trade the rule reads for the first time after price already came back
+  // through its raised stop starts from the price now (`StoredProfitLock.since`).
+  const fresh = acting != null && !plan.profit_lock && (raiseStop(raisedStop, { entry: plan.entry_price, best: highWater, lock: acting }) ?? -Infinity) >= price;
+  // What the trade stores. A first reading waits while whose trade it is can't be read.
+  const lock: StoredProfitLock | null = stored && fresh ? { ...stored, since: new Date().toISOString() } : raising && auto == null ? plan.profit_lock : stored;
+  const lockBest = !lock?.since
+    ? highWater
+    : extendHighWater(plan.side, price, plan.profit_lock ? await readLiveBestSinceFill({ symbol: plan.symbol, side: plan.side, openedAt: lock.since }) : null);
+  const earned = acting ? raiseStop(raisedStop, { entry: plan.entry_price, best: lockBest, lock: acting }) : null;
+  const copied = uncovered === false && earned != null ? await copiedLive(supabase, userId, plan.symbol) : null;
+  if (uncovered === true || copied === true) raisedStop = null;
+  else if (copied === false) raisedStop = earned;
+
   const list = tranches(plan);
   const scaleOut = list.find((t) => t.key === "scale_out");
   const master = list.find((t) => t.key === "master");
@@ -316,6 +545,12 @@ async function advance(
   const remainingQty = stillOpenAfterTargets.reduce((n, t) => n + t.qty, 0);
 
   let stopAction: ReturnType<typeof planStopAdjustment> | null = null;
+  // The raised stop closed the trade this pass.
+  let lockClosed = false;
+  // Why the other rules' stop is where it is. Under a raised stop the stored
+  // reason is the raised stop's, so theirs is read from where their stop sits.
+  const baseReason: StopReason | null =
+    plan.stop_without_lock == null ? plan.applied_stop_reason : plan.stop_without_lock === plan.stop_loss ? "protocol" : "trailing";
   // Why the trade is leaving this pass, for the reversal (lib/gann/reverse.ts).
   let caught: ReversalCause | null = null;
   // The level that broke, for the reversal: the stop, or the price a signal left at.
@@ -356,7 +591,7 @@ async function advance(
         : { stopLoss: plan.stop_loss, takeProfit1: plan.take_profit_1, masterProfit: plan.master_profit },
       highWater,
       lastPrice: price,
-      appliedStop: plan.applied_stop,
+      appliedStop: baseStop,
       gann,
       protectProfits: protect ? true : protectProfits && protectBest !== undefined,
       protectBest: protect ? highWater : protectBest,
@@ -375,26 +610,46 @@ async function advance(
       stopAction = {
         kind: "close_all",
         stop: stopAction.stop,
-        reason: plan.applied_stop_reason ?? stopAction.reason,
+        reason: baseReason ?? stopAction.reason,
         explanation: `Price traded through the stop at ${stopAction.stop.toFixed(2)}, so the position closed at the market.`,
         atMarket: true,
       };
     }
     // An automated reversal is covered at the re-buy's level (A-PYRAMID-07,
     // lib/automation/rebuy-cover.ts), as the replay's `coverAt` covers it.
-    let covered = false;
+    let rebuyCovered = false;
     if (stopAction.kind !== "close_all") {
       const cover = await readRebuyCover(supabase, userId, plan.entry_order_id, "id");
       if (cover != null && coverReached(plan.side, price, cover)) {
-        covered = true;
+        rebuyCovered = true;
         stopAction = {
           kind: "close_all",
           stop: stopAction.stop,
-          reason: plan.applied_stop_reason ?? stopAction.reason,
+          reason: baseReason ?? stopAction.reason,
           explanation: coverNote(plan.symbol, cover),
           atMarket: true,
         };
       }
+    }
+    // The raised stop, when none of the other rules closes the trade. The live
+    // copy is held off and read again first, so none can open on this trade
+    // between the check and the close.
+    if (stopAction.kind !== "close_all" && raisedStop != null && copied === false && raisedStop > stopAction.stop && price <= raisedStop) {
+      held.until = Date.now() + LIVE_COPY_HOLD_MS;
+      const release = await holdLiveCopy(supabase, userId);
+      if (!release) return;
+      held.release = release;
+      if ((await copiedLive(supabase, userId, plan.symbol).catch(() => null)) !== false) {
+        return;
+      }
+      lockClosed = true;
+      stopAction = {
+        kind: "close_all",
+        stop: raisedStop,
+        reason: "trailing",
+        explanation: `Price came back to the raised stop at ${raisedStop.toFixed(2)}, so the position closed at the market.`,
+        atMarket: true,
+      };
     }
     if (stopAction.kind === "close_all") {
       // A stop still at the initial ("protocol") is the initial stop: it
@@ -402,9 +657,11 @@ async function advance(
       // reads the finer reason.
       // The MTP reached under Protect profits (`fillAt` set) is a win
       // banked, never a caught trade: it is neither reversed nor re-bought.
-      caught = stopAction.fillAt != null
+      // Nor is a close on the raised stop, even one a gap filled at a loss:
+      // the other rules would still hold the trade.
+      caught = stopAction.fillAt != null || lockClosed
         ? null
-        : covered
+        : rebuyCovered
         ? "covered"
         : gann?.exit && stopAction.atMarket
           ? gann.exit.reason
@@ -450,7 +707,7 @@ async function advance(
   // A first reduction skipped on confirmation: the stop moves to that level on
   // the whole position (only ever tighter than the stop in force).
   if (skipLevel != null && (!stopAction || stopAction.kind === "none")) {
-    const inForce = plan.applied_stop ?? plan.stop_loss;
+    const inForce = baseStop ?? plan.stop_loss;
     if (plan.side === "long" ? skipLevel > inForce : skipLevel < inForce) {
       patch.applied_stop = skipLevel;
       patch.applied_stop_reason = "trailing";
@@ -463,7 +720,7 @@ async function advance(
   // ever tighter; never on a pass that is already closing the position.
   const trail = profile?.legs.trail;
   if (trail && remainingQty > 1e-9 && (!stopAction || stopAction.kind !== "close_all")) {
-    const inForce = typeof patch.applied_stop === "number" ? patch.applied_stop : plan.applied_stop ?? plan.stop_loss;
+    const inForce = typeof patch.applied_stop === "number" ? patch.applied_stop : baseStop ?? plan.stop_loss;
     try {
       const next = trailedStop(plan.side === "long", plan.entry_price, inForce, (await completedDailyBars(plan.symbol, new Date())).bars, trail);
       if (next != null) {
@@ -474,6 +731,33 @@ async function advance(
       // Unreadable sessions: the stop in force stays.
     }
   }
+  // The tighter of the raised stop and the other rules' own (`patch.applied_stop`
+  // up to here) is the stop in force; theirs is kept beside it for the live copy.
+  if (remainingQty > 1e-9 && stopAction?.kind !== "close_all") {
+    const own = typeof patch.applied_stop === "number" ? patch.applied_stop : baseStop ?? plan.stop_loss;
+    if (raisedStop != null && raisedStop > own) {
+      if (raisedStop !== plan.applied_stop) {
+        patch.applied_stop = raisedStop;
+        patch.applied_stop_reason = "trailing";
+        run.notes.push(`${plan.symbol}: the trade is ahead, so the stop moves up to ${raisedStop.toFixed(2)}, above your entry.`);
+      } else {
+        delete patch.applied_stop;
+        delete patch.applied_stop_reason;
+      }
+      if (own !== plan.stop_without_lock) patch.stop_without_lock = own;
+    } else if (plan.stop_without_lock != null) {
+      patch.applied_stop = own;
+      patch.applied_stop_reason ??= own === plan.stop_loss ? "protocol" : "trailing";
+      patch.stop_without_lock = null;
+    }
+  }
+  if (lock && !plan.profit_lock) patch.profit_lock = lock;
+  if (lockClosed && lock) {
+    // Today's stop as it stood: the live account buys no setup in this stock
+    // until price has traded there (`lib/brokers/paper-mirror.ts`).
+    patch.profit_lock = { ...lock, closed: true };
+    patch.stop_without_lock = baseStop ?? plan.stop_loss;
+  }
   if (profileAfter) {
     patch.exit_profile = profileAfter;
     if (reducedQty > 0) patch.runner_qty = runnerBefore - reducedQty;
@@ -481,6 +765,7 @@ async function advance(
   if (highWater !== plan.high_water) patch.high_water = highWater;
 
   if (Object.keys(patch).length === 0) return; // nothing to do this pass
+  if (lockClosed && (held.until ?? 0) - Date.now() < LIVE_COPY_HOLD_LEFT_MS) return; // the hold is running out
 
   let query = ledgerWriter(supabase)
     .from("protocol_exits")
@@ -495,9 +780,13 @@ async function advance(
   // A reduction is claimed against the shares the pass read, so two passes
   // can't sell the same step twice.
   if (profileAfter) query = query.eq("runner_qty", runnerBefore);
+  // A pass that read an older stop never writes over a newer one: the stop
+  // only rises, and the every-minute pass can overlap the 30-minute one.
+  query = plan.applied_stop == null ? query.is("applied_stop", null) : query.eq("applied_stop", plan.applied_stop);
   for (const f of toFill) query = query.is(`${f.key}_order_id`, null);
 
-  const { data: claimed } = await query.select("id").maybeSingle();
+  const { data: claimed, error: claimError } = await query.select("id").maybeSingle();
+  if (claimError) throw new Error(`exit not recorded: ${claimError.message}`);
   if (!claimed) return; // lost the race, or the plan finished under us — next pass reassesses
 
   // ---- Only the claim's winner executes the actual fills. ---------------
@@ -532,7 +821,7 @@ async function advance(
           : "stop";
     run.notes.push(`${plan.symbol}: ${label} reached — took ${f.qty} shares at ${f.price.toFixed(2)}.`);
   }
-  if (stopAction && stopAction.kind === "replace_stop") {
+  if (stopAction && stopAction.kind === "replace_stop" && (raisedStop == null || stopAction.stop >= raisedStop)) {
     run.notes.push(`${plan.symbol}: ${stopAction.explanation}`);
   }
 
@@ -540,7 +829,7 @@ async function advance(
   const finalPlan = { ...plan, ...patch } as SimPlanRow;
   const done = tranches(finalPlan).every((t) => t.orderId);
   if (done) {
-    await finish(supabase, userId, finalPlan, run, caught, brokenLevel);
+    await finish(supabase, userId, finalPlan, run, caught, brokenLevel, false, lockClosed);
   }
 }
 
@@ -591,6 +880,8 @@ async function finish(
   brokenLevel: number | null = null,
   /** The person closed the position by hand: logged as such, and never reversed. */
   manual = false,
+  /** The raised stop closed it (`lib/trade/profit-lock.ts`): the other rules would still hold it, so the plan ends with no reversal and no re-buy. */
+  banked = false,
 ): Promise<void> {
   const { price: exitPrice, qty: exitQty } = blendedExit(plan);
   const direction: "buy" | "sell" = plan.side === "long" ? "buy" : "sell";
@@ -658,7 +949,7 @@ async function finish(
   // reverse on (lib/gann/reverse.ts, Q15) is reversed: automatically for a
   // trade automation placed, offered in a note for one a person placed.
   if (exitCondition === "stop_loss") {
-    const cause: ReversalCause = caught ?? "stop";
+    const cause: ReversalCause | null = banked ? null : caught ?? "stop";
     const extreme = plan.high_water ?? firstEntry(plan);
     let sourcePlanId: string | null = null;
     // An intraday trade (lib/gann/intradayExit.ts) ends on the session's

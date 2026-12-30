@@ -12,7 +12,7 @@ import type { AssetClass, Bar, Timeframe } from "@/lib/types";
 import type { MarketDataProvider } from "./provider";
 import { ALPACA_PROVIDER_LABEL, cachedFetch, fetchWithRetry, MarketDataError } from "./http";
 import type { AlertQuote } from "@/lib/alerts/rules";
-import { equitySession, etDateKey } from "@/lib/market/session";
+import { equitySession, etDateKey, mostRecentClose } from "@/lib/market/session";
 import { isCryptoSymbol as isCrypto } from "@/lib/market/cryptoSymbol";
 
 const DATA_BASE = "https://data.alpaca.markets";
@@ -104,11 +104,11 @@ function toBars(raw: AlpacaBar[] | undefined): Bar[] {
 // burst of page loads costs one upstream request and a throttled response is
 // retried rather than surfaced.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function get(path: string, params: Record<string, string>): Promise<any> {
+async function get(path: string, params: Record<string, string>, ttlMs = ttlFor(path)): Promise<any> {
   const url = new URL(`${DATA_BASE}${path}`);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
 
-  return cachedFetch(url.toString(), ttlFor(path), async () => {
+  return cachedFetch(url.toString(), ttlMs, async () => {
     const res = await fetchWithRetry(
       url,
       { headers: headers(), next: { revalidate: 0 } } as RequestInit,
@@ -189,6 +189,7 @@ function barsRequest(
   limit: number,
   pageToken?: string,
   asOf?: string,
+  feed: "iex" | "sip" = "iex",
 ): { path: string; params: Record<string, string> } {
   assertAlpacaSupports(assetClass);
   const crypto = assetClass === "crypto";
@@ -203,7 +204,7 @@ function barsRequest(
   if (end) params.end = minuteFloor(end);
   if (!crypto) {
     params.adjustment = "split";
-    params.feed = "iex";
+    params.feed = feed;
     if (asOf) params.asof = asOf;
   }
   params.limit = String(Math.min(limit, PAGE_LIMIT));
@@ -425,6 +426,7 @@ export async function fetchBarsBatch(
   end: Date | null,
   assetClass: AssetClass,
   limit = 10000,
+  feed: "iex" | "sip" = "iex",
 ): Promise<Map<string, Bar[]>> {
   const crypto = assetClass === "crypto";
   const syms = Array.from(
@@ -446,8 +448,9 @@ export async function fetchBarsBatch(
     let pageToken: string | undefined;
 
     do {
-      const { path, params } = barsRequest(group.join(","), timeframe, start, end, assetClass, limit, pageToken);
-      const data = await get(path, params);
+      const { path, params } = barsRequest(group.join(","), timeframe, start, end, assetClass, limit, pageToken, undefined, feed);
+      // The full tape is read once a day, by one job: kept, its 30-odd pages would only hold memory.
+      const data = await (feed === "sip" ? get(path, params, 0) : get(path, params));
       pages += 1;
 
       let pageBarCount = 0;
@@ -472,6 +475,15 @@ export async function fetchBarsBatch(
     );
   }
   return result;
+}
+
+/**
+ * Daily US stock bars from every exchange (`MarketDataProvider.fetchFullTapeDaily`).
+ * Ends at the last close, so it holds completed sessions only. The free plan
+ * refuses this feed's newest 15 minutes, so a call right after the close fails.
+ */
+export function fetchFullTapeDaily(symbols: string[], start: Date, now: Date): Promise<Map<string, Bar[]>> {
+  return fetchBarsBatch(symbols, "1Day", start, mostRecentClose(now), "us_equity", PAGE_LIMIT, "sip");
 }
 
 export async function fetchLatestPrice(symbol: string, assetClass: AssetClass): Promise<number> {
@@ -819,6 +831,7 @@ export const alpacaProvider: MarketDataProvider = {
   isLive: true,
   fetchBars,
   fetchBarsBatch,
+  fetchFullTapeDaily,
   fetchLatestPrice,
   fetchLatestPrices,
   fetchMostActives,

@@ -155,6 +155,13 @@ describe("profileColumnsFor", () => {
     expect(profileIdFor("INVESTOR_MODE", "nonsense", false)).toBe("aggressive");
   });
 
+  it("adds the raised stop's start to a stock buy, with or without a profile", async () => {
+    const lock = async () => ({ start: 0.5, atr: 4 });
+    const tier = async () => "INVESTOR_MODE" as const;
+    expect((await profileColumnsFor(sb, "u", input, { tier, lock, bars: async () => ({ bars: [{ h: 130 }], monthly: [] }) })).profit_lock).toEqual({ start: 0.5, atr: 4 });
+    expect(await profileColumnsFor(sb, "u", input, { tier, lock, bars: async () => ({ bars: [{ h: 100 }], monthly: [] }) })).toEqual({ profit_lock: { start: 0.5, atr: 4 } });
+  });
+
   it("never throws: an unreadable tier leaves the plan on the structure exit", async () => {
     const out = await profileColumnsFor(sb, "u", input, { tier: async () => { throw new Error("db down"); } });
     expect(out).toEqual({});

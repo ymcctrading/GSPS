@@ -51,6 +51,11 @@ history and rationale.
 6. Enforced elsewhere (do not try to bypass): edits to place-order.ts, kill switches,
    AUTONOMOUS_PROVING_PERIOD, and merges to main.
 7. After every correction by the owner, add the rule here.
+8. The raised stop (`lib/trade/profit-lock.ts`) covers the auto-trader's paper
+   trades only (owner, 2026-12-29: "I meant only the auto trader."), and a trade
+   placed by hand only when its owner had switched on their own numbers before the
+   fill ("Users should be given the option to test and set their own parameters
+   however."; `lib/trade/raised-stop-setting.ts`). Off at first, paper only.
 
 ## Context efficiency — standing (2026-10-30, project owner)
 
@@ -243,6 +248,9 @@ opening them:
   `AUTONOMOUS_PROVING_PERIOD` (`lib/automation/autonomous-live-gate.ts`)
   keeps every manager profile on paper. The `autonomous_live_trading` and
   `preentry_plan_retirement` sign-offs are human acts.
+- **No stock buying in the owner's own accounts, options only (owner,
+  2026-12-29).** Live and paper, both logins; don't ask him again.
+  `lib/automation/owner-options-only.ts` and `mirrorOpensPaused` hold it.
 - **One entry rule on every path:** `lib/trade/place-order.ts` places any
   entry carrying the protocol's levels only once it has confirmed on closed
   bars; a new placement path goes through it. Entry pricing is

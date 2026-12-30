@@ -1,0 +1,14 @@
+-- The session pass behind the trendline break setups (lib/setups/trendline/jobs.ts):
+-- the earlier version's confirmations, and buys, stops and targets of both
+-- versions as they happen. Every 5 minutes, a minute after each 5-minute bar
+-- closes. 13-21 UTC covers the session in standard and daylight time; the
+-- route returns at once outside it.
+--
+-- DEPLOY ORDER: apply after 0182, and only once the server has room for a call
+-- every 5 minutes of the session (docs/THIRD_PARTY_LIMITS.md). Until then the
+-- evening pass alone keeps the setups right, a session late, and still finds
+-- the session's earlier confirmations, after the close.
+--
+-- Rollback:
+--   select cron.unschedule('gsps-trendline-session');
+select cron.schedule('gsps-trendline-session', '1-59/5 13-21 * * 1-5', $$select gsps_ops.call_endpoint('/api/setups/trendline?pass=session', 15000)$$);

@@ -87,6 +87,7 @@ import { readLiquidity } from "@/lib/scan/liquidity";
 import { SCALE_OUT_PCT } from "@/lib/trade/protocol-exit";
 import { INTRADAY_SWING_BARS, INTRADAY_WINDOW_BARS, exchangeHourKey, intradayWalker, isRegularSessionBar, isSessionLastBar } from "@/lib/gann/intradayExit";
 import { DEFAULT_COST_PER_SHARE_USD } from "@/lib/trade/friction";
+import { raisedStopFill, raiseStop, replayProfitLock, type ProfitLockStart, type StoredProfitLock } from "@/lib/trade/profit-lock";
 import { BARS_PER_SESSION, isTimeoutReason, rollUp, stopFill, summarise, timeoutReasonAt, type IntradayExitReason, type ReplayResult, type ReplayTrade, type TimeoutReason } from "./replay";
 
 // The trail, the hourly turn and the window live in `lib/gann/intradayExit.ts`
@@ -155,6 +156,8 @@ export interface IntradayReplayOptions {
    * `lib/lifecycle/expiry.ts`). Audit I-22. Off by default (Part 5.2).
    */
   sessionPlans?: boolean;
+  /** The raised stop on stock buys, as `ReplayOptions.profitLock`. Off by default. */
+  profitLock?: ProfitLockStart;
 }
 
 /** One armed crossing and its stop, carried across bars until it fires, breaks, is replaced or expires. */
@@ -429,6 +432,7 @@ export function replayIntraday(symbol: string, allBars: Bar[], options: Intraday
         firstTarget: scaleOut ? firstTarget : null,
         sessionClose: sessionClose && assetClass !== "crypto",
         crypto: assetClass === "crypto",
+        profitLock: replayProfitLock(symbol, long, options.profitLock, dailyBars, fillBar.t),
       });
       busyUntil = f + walked.barsHeld;
       trades.push({
@@ -481,7 +485,9 @@ export function walkIntradayExit(input: {
   sessionClose?: boolean;
   /** Crypto reads the hourly chart on the clock's hours, a US equity on exchange hours. */
   crypto: boolean;
-}): { exit: number; finalExit: number; barsHeld: number; reason: IntradayExitReason | TimeoutReason } {
+  /** The raised stop (`ReplayOptions.profitLock`), read on the candles before the one walked. */
+  profitLock?: StoredProfitLock | null;
+}): { exit: number; finalExit: number; barsHeld: number; reason: IntradayExitReason | "profit_lock" | TimeoutReason } {
   const { bars, from, maxBarsHeld, long, entry, point, firstTarget } = input;
   const dir = long ? 1 : -1;
   const walker = intradayWalker({ long, stop: input.stop, point, crypto: input.crypto });
@@ -491,7 +497,7 @@ export function walkIntradayExit(input: {
   let realized = 0;
   let scaled = false;
   const equivalent = (price: number) => entry + dir * (realized + openQty * dir * (price - entry));
-  const done = (price: number, held: number, reason: IntradayExitReason | TimeoutReason) => ({
+  const done = (price: number, held: number, reason: IntradayExitReason | "profit_lock" | TimeoutReason) => ({
     exit: equivalent(price),
     finalExit: price,
     barsHeld: held,
@@ -500,6 +506,9 @@ export function walkIntradayExit(input: {
   const end = Math.min(bars.length, from + maxBarsHeld);
   let leaveAtOpen = false;
   let started = false;
+  let best = -Infinity;
+  let raised: number | null = null;
+  const lock = long ? (input.profitLock ?? null) : null;
   for (let j = from; j < end; j++) {
     const b = bars[j];
     if (!started) {
@@ -508,6 +517,8 @@ export function walkIntradayExit(input: {
     }
     if (leaveAtOpen) return done(b.o, j - from + 1, "intraday_trend_change");
     const stop = walker.stop;
+    const banked = raisedStopFill(b, raised, stop);
+    if (banked != null) return done(banked, j - from + 1, "profit_lock");
     if (long ? b.l <= stop : b.h >= stop) {
       return done(stopFill(long, stop, b.o), j - from + 1, walker.trailed ? "intraday_trailing_stop" : "intraday_initial_stop");
     }
@@ -517,6 +528,8 @@ export function walkIntradayExit(input: {
       scaled = true;
     }
     if (input.sessionClose && isSessionLastBar(bars, j)) return done(b.c, j - from + 1, "intraday_session_close");
+    best = Math.max(best, b.h);
+    if (lock) raised = raiseStop(raised, { entry, best, lock });
     if (walker.step(bars.slice(Math.max(0, j + 1 - INTRADAY_WINDOW_BARS), j + 1))) leaveAtOpen = true;
   }
   return done(bars[end - 1].c, end - from, timeoutReasonAt(from, maxBarsHeld, bars.length));

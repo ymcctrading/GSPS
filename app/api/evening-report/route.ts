@@ -38,7 +38,7 @@ import { isCronAuthorized } from "@/lib/cron-auth";
 import { getMarketDataProvider } from "@/lib/data/provider";
 import { MARKET_DATA_UNAVAILABLE, syntheticDataRefusal } from "@/lib/data/feed-mode";
 import { barSession, etDateKey, etParts, mostRecentClose, nextClose } from "@/lib/market/session";
-import { isEarlyClose } from "@/lib/market/calendar";
+import { isEarlyClose, lastTradingDayBefore } from "@/lib/market/calendar";
 import { LARGE_CAP_UNIVERSE } from "@/lib/scan/large-cap-universe";
 import { FOCUS_SIZE, FOCUS_STORED, type FocusReason } from "@/lib/scanner/focusList";
 import { ownerReportRecipients } from "@/lib/auth/owner";
@@ -250,8 +250,10 @@ export async function GET(req: NextRequest) {
 
   // The setups standing at the prior close: the last stored before the session.
   // The market scan rewrites the session's own rows through the day, so these
-  // are the plans a member woke up to, not every intraday revision.
-  const { data: priorDateRow } = await service.from("daily_scans").select("scan_date").lt("scan_date", basisDate).order("scan_date", { ascending: false }).limit(1);
+  // are the plans a member woke up to, not every intraday revision. Bounded by
+  // the last trading day: the weekend crypto scan re-dates the lists, and the
+  // focus list below is stored under a session's date, never a weekend's.
+  const { data: priorDateRow } = await service.from("daily_scans").select("scan_date").lte("scan_date", lastTradingDayBefore(basisDate)).order("scan_date", { ascending: false }).limit(1);
   const setupsFrom = (priorDateRow?.[0]?.scan_date as string | undefined) ?? null;
   const setups: DailySetup[] = [];
   let priorFocus = new Set<string>();

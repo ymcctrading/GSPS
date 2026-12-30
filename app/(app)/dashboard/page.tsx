@@ -42,7 +42,10 @@ import { WelcomeBanner } from "@/components/dashboard/welcome-banner";
 import { RestReminder } from "@/components/dashboard/rest-reminder";
 import { IntradayAlerts } from "@/components/scan/intraday-alerts";
 import type { ScanRow } from "@/components/scan/results-table";
+import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { TradeCards } from "@/components/dashboard/trade-cards";
+import { TrendlineBreaks } from "@/components/setups/trendline-breaks";
+import { getTrendlineBreaks, NO_TRENDLINE_BREAKS } from "@/lib/setups/trendline/read";
 import { getTradeCards, NO_TRADE_CARDS, tradeCardViewer } from "@/lib/cards/readCards";
 
 export const metadata = { title: "Dashboard — GSPS" };
@@ -71,6 +74,10 @@ export default async function DashboardPage() {
   const tradeCardsLoad = (user ? tradeCardViewer(supabase, user.id) : Promise.resolve(null))
     .then((viewer) => getTradeCards(createServiceClient(), viewer))
     .catch(() => NO_TRADE_CARDS);
+  // The trendline breaks open now, in this member's tier's version (decided on the server).
+  const trendlineLoad = (user ? getUserEntitlementPolicy(supabase, user.id) : Promise.resolve(null))
+    .then((policy) => (policy ? getTrendlineBreaks(createServiceClient(), policy) : NO_TRENDLINE_BREAKS))
+    .catch(() => NO_TRENDLINE_BREAKS);
 
   const [tierSummary, trackedExecute, savedSetups, watchlist, layout] = user
     ? await Promise.all([
@@ -94,7 +101,7 @@ export default async function DashboardPage() {
           ),
       ])
     : [null, [], [], { symbols: [...DEFAULTS], isDefault: true }, DEFAULT_DASHBOARD_LAYOUT];
-  const tradeCards = await tradeCardsLoad;
+  const [tradeCards, trendline] = await Promise.all([tradeCardsLoad, trendlineLoad]);
   const noviceSummary = tierSummary?.novice ?? null;
   const schoolNudge = tierSummary?.school ?? null;
 
@@ -102,6 +109,8 @@ export default async function DashboardPage() {
   // keyed by id. Null where it has nothing to show this member.
   const sections: Record<DashboardSectionId, ReactNode> = {
     cards: <TradeCards data={tradeCards} />,
+
+    trendline: <TrendlineBreaks data={trendline} />,
 
     summary: noviceSummary && (
       <NoviceHomeSummary regime={noviceSummary.regime} bestPlan={noviceSummary.bestPlan} home={noviceSummary.home} />

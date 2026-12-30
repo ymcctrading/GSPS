@@ -6,6 +6,7 @@
  * reminders, it changes how an open trade is exited, so it has its own card.
  */
 
+import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/gann/switch";
 import { useTradeRulePrefs } from "@/components/gann/use-gann-rule-prefs";
@@ -38,6 +39,16 @@ export function ProtectProfitsSettings() {
           />
         </div>
         {error && <p className="text-xs text-bear">{error}</p>}
+        <div>
+          <p className="text-sm font-medium">Raised stop</p>
+          <p className="text-xs text-muted">
+            Move the stop up behind a paper trade that is ahead, on two numbers you choose and test on your own past
+            trades. Off unless you turn it on.
+          </p>
+          <Link href="/settings/raised-stop" className="text-sm font-medium text-accent hover:underline">
+            Test and set your numbers
+          </Link>
+        </div>
       </CardContent>
     </Card>
   );

@@ -37,13 +37,15 @@ export async function POST(req: NextRequest) {
   // Everything that actually happens to the money lives in
   // lib/trade/place-order.ts, so Guided Decision Mode submits through the same
   // path this ticket does rather than through a copy of it.
-  const placed = await placeSimulatedOrder(supabase, user.id, parsed.data);
+  // A ticket never carries an automated plan: only the auto-trader's orders do.
+  const ticket = { ...parsed.data, sourcePlanId: undefined };
+  const placed = await placeSimulatedOrder(supabase, user.id, ticket);
   // An entry that hasn't confirmed yet is held as a standing order and sent
   // once a bar confirms it (owner, 2026-12-23; lib/trade/standing-orders.ts),
   // instead of leaving the person with nothing placed. Paper only; written
   // with the service role, only after this refusal (members can't insert rows).
-  if (isAwaitingConfirmation(placed) && canStand(parsed.data)) {
-    const saved = await saveStandingOrder(createServiceClient(), user.id, parsed.data, {
+  if (isAwaitingConfirmation(placed) && canStand(ticket)) {
+    const saved = await saveStandingOrder(createServiceClient(), user.id, ticket, {
       note: typeof placed.body.error === "string" ? placed.body.error : undefined,
     });
     if ("row" in saved && saved.existing) {

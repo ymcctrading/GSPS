@@ -260,6 +260,8 @@ export interface PlanStockLine {
   entry?: number | null;
   /** True for a setup read from the owner's monitors rather than a held trade: bought only once price has cleared its entry level. */
   requireCleared?: boolean;
+  /** Buys nothing on this line; a contract already held on it is managed as before. */
+  noBuy?: boolean;
 }
 
 /** A setup that has cleared its entry level (long above it, short below it); false when either is unknown. */
@@ -779,6 +781,7 @@ export async function optionPlanPass(
   const carried = new Set(planBuys.map((o) => planTradeId(o.client_order_id)).filter(Boolean));
   const heldUnderlyings = new Set([...heldSyms].map((sym) => parseOccSymbol(sym)?.underlying ?? ""));
   let picks = lines
+    .filter((l) => !l.noBuy)
     .filter((l) => l.automated && (l.assetClass ?? "us_equity") === "us_equity" && l.stop != null && !carried.has(l.positionId))
     .filter((l) => now - Date.parse(l.openedAt) <= OPTION_PLAN.followWindowMs && !heldUnderlyings.has(l.symbol.toUpperCase()))
     .filter((l) => l.score != null && l.score >= OPTION_PLAN.minScore)
@@ -868,6 +871,15 @@ export async function optionPlanPass(
         continue;
       }
       if (Date.now() > deadline) break;
+      // Written before the order goes out: a contract the broker filled but whose
+      // reply was lost still marks its paper trade as copied
+      // (`lib/trade/exit-manager-sim.ts#copiedLive`). Not written: no order.
+      if (mode === "live") {
+        await logEvent(supabase, {
+          position_id: l.positionId, symbol: c.symbol, side: "long", action: "plan_claim", qty: c.qty, sim_price: c.ask, stop_price: l.stop,
+          broker_order_id: null, status: "sending", note: `${sym}: about to buy ${c.qty} at up to ${c.limitPrice}.`,
+        }, mode);
+      }
       const order = (await placeOrder(creds, { symbol: c.symbol, side: "buy", qty: c.qty, type: "limit", limitPrice: c.limitPrice, timeInForce: "day", clientOrderId: `${CLIENT_PREFIX}${l.positionId}-${now}` })) as AlpacaOrder;
       result.placed++;
       let s = await settle(creds, order.id);

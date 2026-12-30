@@ -13,6 +13,7 @@ describe("trader rule preferences", () => {
       tradeStyleHistory: [],
       protectProfits: false,
       protectProfitsSince: null,
+      raisedStopHistory: [],
     });
     expect(resolveGannRulePrefs({ gannRules: { tradeStyle: "fast" } }).tradeStyle).toBe("fast");
     expect(resolveGannRulePrefs({ gannRules: { tradeStyle: "scalp" } }).tradeStyle).toBe("swing");

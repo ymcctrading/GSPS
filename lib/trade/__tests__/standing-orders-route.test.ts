@@ -51,6 +51,15 @@ describe("POST /api/orders: an entry waiting to confirm", () => {
     expect(saveStandingOrder.mock.calls[0][0]).toEqual({ service: true });
   });
 
+  it("never places or keeps an automated plan's id sent by a ticket", async () => {
+    placeSimulatedOrder.mockResolvedValue({ status: 409, body: { code: "awaiting_confirmation", stage: "broken", error: "wait" } });
+    saveStandingOrder.mockResolvedValue({ error: "db down" });
+    const withPlan = { json: async () => ({ symbol: "TEM", side: "buy", qty: 6, sourcePlanId: "p1" }) } as unknown as Parameters<typeof POST>[0];
+    await POST(withPlan);
+    expect(placeSimulatedOrder.mock.calls[0][2].sourcePlanId).toBeUndefined();
+    expect(saveStandingOrder.mock.calls[0][2].sourcePlanId).toBeUndefined();
+  });
+
   it("never holds a live order: the refusal passes through", async () => {
     placeSimulatedOrder.mockResolvedValue({ status: 409, body: { code: "awaiting_confirmation", stage: "broken", error: "wait" } });
     const live = { json: async () => ({ symbol: "TEM", side: "buy", qty: 6, mode: "live" }) } as unknown as Parameters<typeof POST>[0];

@@ -131,6 +131,7 @@ import type { EntryConfirmationEvidence } from "@/lib/lifecycle/types";
 import { readTrend } from "@/lib/analysis/trend";
 import { countLevelTests, levelRole, type LevelRole } from "@/lib/analysis/levelRole";
 import { atr } from "@/lib/analysis/pivots";
+import { PROFIT_LOCK_STARTS, raisedStopFill, raiseStop, replayProfitLock, type ProfitLockStart, type StoredProfitLock } from "@/lib/trade/profit-lock";
 import { computeFanLines } from "@/lib/gann/fans";
 import { recentSquareOf9Levels } from "@/lib/gann/squareOf9";
 import { timeCycles, yearCycleConvergence } from "@/lib/gann/timeCycles";
@@ -303,6 +304,17 @@ export interface ReplayOptions {
    * `exitRule`. Default none: identical results.
    */
   exitProfile?: ExitProfileId;
+  /**
+   * The raised stop on stock buys (`lib/trade/profit-lock.ts`, owner
+   * 2026-12-28), as paper trades carry it: once the best price is ahead of the
+   * fill by this share of the 14-session average true range (0.25 Novice and
+   * Pro, 0.5 Expert and Wall Street), the stop keeps half of the best gain.
+   * The best price is read from the candles before the one being walked. The
+   * buys a walk opens (re-buys, reversed shorts) carry it too; a trade it
+   * closes opens neither (`exitReason` "profit_lock"). Needs `exitRule`
+   * "structure" or "structure-runner". Default off: identical results.
+   */
+  profitLock?: ProfitLockStart;
   /**
    * The trade style walked (`lib/trade/tradeStyle.ts`, 2026-10-21). "fast"
    * trades Gann's fast-market method: the same plan, entry and stop as
@@ -666,7 +678,7 @@ export interface ReplayTrade {
    * Under the bracket only a timeout carries one (`TimeoutReason`); a stop or
    * target there leaves it undefined.
    */
-  exitReason?: GannStopReason | GannExitReason | IntradayExitReason | "covered" | "master_target" | TimeoutReason;
+  exitReason?: GannStopReason | GannExitReason | IntradayExitReason | "covered" | "master_target" | "profit_lock" | TimeoutReason;
   /**
    * Reporting only: the old level the plan's entry was priced from, the old
    * top or bottom crossed (`crossing`) or the double or triple bottom bought
@@ -1263,6 +1275,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
     usePlanLevels = false,
     protectProfits = false,
     exitProfile,
+    profitLock,
     tradeStyle = "swing",
     roundNumberHold = false,
     entryRule = "reaction",
@@ -1286,6 +1299,8 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
   if (exitProfile !== undefined && !profile) throw new Error(`Unknown exitProfile ${JSON.stringify(exitProfile)}`);
   if (profile && protectProfits) throw new Error("exitProfile and protectProfits both set the exit legs; pick one");
   if (profile && exitRule !== "structure") throw new Error(`exitProfile needs exitRule "structure" (got "${exitRule}")`);
+  if (profitLock !== undefined && !PROFIT_LOCK_STARTS.includes(profitLock)) throw new Error(`Unknown profitLock ${JSON.stringify(profitLock)} (expected ${PROFIT_LOCK_STARTS.join(" or ")})`);
+  if (profitLock !== undefined && exitRule !== "structure" && exitRule !== "structure-runner") throw new Error(`profitLock needs exitRule "structure" or "structure-runner" (got "${exitRule}")`);
   if (scoreRule !== "current" && scoreRule !== "early" && scoreRule !== "level") throw new Error(`Unknown scoreRule ${JSON.stringify(scoreRule)} (expected "current", "early" or "level")`);
   // "level" reads the early points and two more on the swing against the trade.
   const early = scoreRule === "early" || scoreRule === "level";
@@ -1302,6 +1317,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
       (athMonthly ?? []).filter((m) => m.t.slice(0, 7) < month),
     );
   };
+  const lockAt = profitLock === undefined ? undefined : (long: boolean, filledAt: string) => replayProfitLock(symbol, long, profitLock, dailyBars ?? [], filledAt);
   // Derived trades (reversals, re-buys) carry the profile on their own one-risk target.
   const derivedLegs = profile
     ? (entry: number, stop: number, target: number, long: boolean, filledAt: string): ProfileWalkLegs =>
@@ -1891,7 +1907,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           for (const r of walkReversals({
             bars, dailyBars: dailyBars ?? [], caughtAt: i - 1, side: long ? "long" : "short",
             cause: "initial", brokenLevel: stop, extreme: fill, maxBarsHeld,
-            costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, sharesOn, disabled, fillAfter, parentLost: true,
+            costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, lockAt, sharesOn, disabled, fillAfter, parentLost: true,
           })) {
             trades.push({
               symbol, pattern: null, setupKind, entryKind: trigger.kind, holdBasis: trigger.holdBasis,
@@ -1931,6 +1947,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           sharesOn: instrument ? (date) => splitAdjustedSharesAsOf(instrument.sharesHistory, date) : undefined,
           disabled,
           style: tradeStyle,
+          profitLock: lockAt?.(long, fillBar.t) ?? null,
           ...(protectProfits ? { protect: { tp1: target, mtp: planLevels?.masterProfit ?? null } } : {}),
           ...(profile ? profileWalkLegs(profile, { long, entry, stop, tp1: target, tp2: planLevels?.takeProfit2 ?? null, mtp: planLevels?.masterProfit ?? null, allTimeHigh: allTimeHighAt(fillBar.t) }) : {}),
         });
@@ -1961,8 +1978,9 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           rMultiple: (dir * (walked.exit - entry) - costPerShare) / risk,
           ambiguous: false,
         });
-        // A win banked at the MTP is neither reversed nor re-bought, as live.
-        if (walked.reason === "master_target") continue;
+        // A win banked at the MTP or by the raised stop is neither reversed nor
+        // re-bought, as the exit managers read it.
+        if (walked.reason === "master_target" || walked.reason === "profit_lock") continue;
         const caughtAt = f + walked.barsHeld - 1;
         const sharesOn = instrument ? (date: string) => splitAdjustedSharesAsOf(instrument.sharesHistory, date) : undefined;
         const rebuy = rebuyAfterStop ? rebuyPlanAt({ bars, dailyBars: dailyBars ?? [], caughtAt, side: long ? "long" : "short", cause: walked.reason, extreme: walked.best ?? entry, entryPrice: entry }) : null;
@@ -1970,7 +1988,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           for (const r of walkReversals({
             bars, dailyBars: dailyBars ?? [], caughtAt, side: long ? "long" : "short",
             cause: walked.reason, brokenLevel: walked.finalExit, extreme: walked.best ?? entry, maxBarsHeld,
-            costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, sharesOn, coverAt: rebuy?.entry, disabled, style: tradeStyle, fillAfter,
+            costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, lockAt, sharesOn, coverAt: rebuy?.entry, disabled, style: tradeStyle, fillAfter,
             parentLost: dir * (walked.exit - entry) - costPerShare <= 0,
           })) {
             // Not scored: no verdict, score or criteria is inherited (see `derived`).
@@ -1981,7 +1999,7 @@ export function replay(symbol: string, bars: Bar[], options: ReplayOptions): Rep
           }
         }
         if (rebuy) {
-          const r = walkRebuy({ bars, dailyBars: dailyBars ?? [], caughtAt, plan: rebuy, maxBarsHeld, costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, sharesOn, disabled, style: tradeStyle, fillAfter });
+          const r = walkRebuy({ bars, dailyBars: dailyBars ?? [], caughtAt, plan: rebuy, maxBarsHeld, costPerShare, runner: exitRule === "structure-runner", exitLegs: derivedLegs, lockAt, sharesOn, disabled, style: tradeStyle, fillAfter });
           if (r) {
             trades.push({
               symbol, pattern: null, setupKind, entryKind: trigger.kind, holdBasis: trigger.holdBasis,
@@ -2201,6 +2219,8 @@ export function walkRebuy(input: {
   runner?: boolean;
   /** An exit profile's legs for this derived trade (`ReplayOptions.exitProfile`), in place of `runner`. */
   exitLegs?: (entry: number, stop: number, target: number, long: boolean, filledAt: string) => ProfileWalkLegs;
+  /** The raised stop this derived trade carries, when it is a buy (`ReplayOptions.profitLock`). */
+  lockAt?: (long: boolean, filledAt: string) => StoredProfitLock | null;
   sharesOn?: (date: string) => number | null;
   /** `ReplayOptions.disableExits`, resolved. */
   disabled?: ReadonlySet<GannExitRuleName>;
@@ -2237,6 +2257,7 @@ export function walkRebuy(input: {
       crossedLevel: null,
       scaleOut: input.runner ? { price: target, fraction: RUNNER_SCALE_OUT } : undefined,
       ...(input.exitLegs ? input.exitLegs(entry, plan.stop, target, long, b.t) : {}),
+      profitLock: input.lockAt?.(long, b.t) ?? null,
       sharesOn: input.sharesOn,
       disabled: input.disabled,
       style: input.style,
@@ -2284,6 +2305,8 @@ export function walkReversals(input: {
   runner?: boolean;
   /** An exit profile's legs for this derived trade (`ReplayOptions.exitProfile`), in place of `runner`. */
   exitLegs?: (entry: number, stop: number, target: number, long: boolean, filledAt: string) => ProfileWalkLegs;
+  /** The raised stop this derived trade carries, when it is a buy (`ReplayOptions.profitLock`). */
+  lockAt?: (long: boolean, filledAt: string) => StoredProfitLock | null;
   sharesOn?: (date: string) => number | null;
   /** A re-entry rests here (`rebuyAfterStop`): the first reversal is covered when price trades to it. */
   coverAt?: number;
@@ -2330,6 +2353,7 @@ export function walkReversals(input: {
       crossedLevel: null,
       scaleOut: input.runner ? { price: target, fraction: RUNNER_SCALE_OUT } : undefined,
       ...(input.exitLegs ? input.exitLegs(entry, plan.stop, target, long, bars[fillAt].t) : {}),
+      profitLock: input.lockAt?.(long, bars[fillAt].t) ?? null,
       sharesOn: input.sharesOn,
       coverAt: depth === 1 ? input.coverAt : undefined,
       disabled: input.disabled,
@@ -2352,7 +2376,7 @@ export function walkReversals(input: {
       contextFactors: {},
     });
     // A reversal is walked without Protect profits, so it never leaves at an MTP.
-    if (isTimeoutReason(walked.reason) || walked.reason === "master_target") break;
+    if (isTimeoutReason(walked.reason) || walked.reason === "master_target" || walked.reason === "profit_lock") break;
     losses = outcome === "loss" ? losses + 1 : 0;
     caughtAt = fillAt + walked.barsHeld - 1;
     side = plan.side;
@@ -2433,13 +2457,18 @@ export function walkGannExit(input: {
    * extreme of the last `sessions` completed sessions, never loosening.
    */
   trail?: { offset: number; sessions: number };
+  /**
+   * The raised stop (`ReplayOptions.profitLock`): sits above `stop` without
+   * moving it, so the other rules read their own stop, as on paper.
+   */
+  profitLock?: StoredProfitLock | null;
 }): {
   /** The single price that gives the whole exit's P&L per first-lot unit (scale-outs and adds blended in): for R only. */
   exit: number;
   /** Where the last of the position actually left: the stop, the signal's open, the cover or the timeout close. The level that broke, for a reversal. */
   finalExit: number;
   barsHeld: number;
-  reason: GannStopReason | GannExitReason | "covered" | "master_target" | TimeoutReason;
+  reason: GannStopReason | GannExitReason | "covered" | "master_target" | "profit_lock" | TimeoutReason;
   lots: number;
   best: number | null;
 } {
@@ -2455,7 +2484,7 @@ export function walkGannExit(input: {
   let realized = 0;
   const lots: PyramidLot[] = [{ qty: 1, price: entry, date: bars[from].t.slice(0, 10) }];
   const close = (price: number) => realized + dir * (openQty * price - cost);
-  const done = (price: number, j: number, reason: GannStopReason | GannExitReason | "covered" | "master_target" | TimeoutReason) => ({
+  const done = (price: number, j: number, reason: GannStopReason | GannExitReason | "covered" | "master_target" | "profit_lock" | TimeoutReason) => ({
     exit: entry + dir * close(price),
     finalExit: price,
     barsHeld: j,
@@ -2470,6 +2499,8 @@ export function walkGannExit(input: {
   let stop = input.stop;
   let stopReason: GannStopReason = "initial";
   let best: number | null = null;
+  let raised: number | null = null;
+  const lock = long ? (input.profitLock ?? null) : null;
   const end = Math.min(bars.length, from + maxBarsHeld);
   const protect = input.protect;
   const mtp = protect && protect.mtp != null && Number.isFinite(protect.mtp) && (long ? protect.mtp > protect.tp1 : protect.mtp < protect.tp1) ? protect.mtp : null;
@@ -2513,6 +2544,8 @@ export function walkGannExit(input: {
         if (add && fraction !== null) pendingAdd = { qty: lots[0].qty * fraction, trigger: add.trigger, newStop: add.newStop };
       }
     }
+    const banked = raisedStopFill(b, raised, stop);
+    if (banked != null) return done(banked, j - from + 1, "profit_lock");
     if (long ? b.l <= stop : b.h >= stop) return done(stopFill(long, stop, b.o), j - from + 1, stopReason);
     // Protect profits: the MTP's resting limit fills at the MTP, or at the
     // open of a candle that gaps through it. When the same candle also reaches
@@ -2580,6 +2613,8 @@ export function walkGannExit(input: {
       stop = entry;
       stopReason = "break_even";
     }
+    // The raised stop works from the next candle on, for the same reason.
+    if (lock) raised = raiseStop(raised, { entry: cost / openQty, best, lock });
   }
   return done(bars[end - 1].c, end - from, timeoutReasonAt(from, maxBarsHeld, bars.length));
 }

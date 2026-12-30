@@ -1,0 +1,13 @@
+-- The evening pass behind the trendline break setups (lib/setups/trendline/jobs.ts):
+-- it finds the safer version's confirmations, carries every setup through the
+-- session's bars, and works out the next session's watch list. 03:12 UTC, 10:12 PM in
+-- New York (11:12 PM in daylight time), clear of the card and results passes
+-- that fill 22:00 to 23:59 UTC, the evening scans and the late report (02:45). The pass goes by the last completed session, so
+-- a run after midnight reads the same one. The 15-second wait keeps a slow pass
+-- from holding up the other calls (0176); the pass itself runs on.
+--
+-- DEPLOY ORDER: apply after 0181 and once the routes are live.
+--
+-- Rollback:
+--   select cron.unschedule('gsps-trendline-nightly');
+select cron.schedule('gsps-trendline-nightly', '12 3 * * 2-6', $$select gsps_ops.call_endpoint('/api/setups/trendline?pass=nightly', 15000)$$);

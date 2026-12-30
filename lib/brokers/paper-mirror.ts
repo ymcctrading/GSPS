@@ -222,6 +222,8 @@ export interface MirrorGate {
   /** Why opens are held, when `dayLossHold` is set (the account's own wording). */
   holdNote?: string;
   tradingHalted: boolean;
+  /** The owner has paused new copied lines on this account; exits and stops still run. */
+  opensPaused?: boolean;
   marketOpen: boolean;
   dayLossHold: boolean;
   now: number;
@@ -274,17 +276,19 @@ export function planMirrorActions(
   // Crypto trades around the clock and has no day-trade rule.
   const marketOpenFor = (symbol: string) => gate.marketOpen || isCryptoPair(symbol);
   const pdtHeld = (symbol: string) => gate.pdtOpenHold === true && !isCryptoPair(symbol);
-  const canOpen = (symbol: string) => !gate.tradingHalted && marketOpenFor(symbol) && !gate.dayLossHold && !pdtHeld(symbol);
+  const canOpen = (symbol: string) => !gate.tradingHalted && !gate.opensPaused && marketOpenFor(symbol) && !gate.dayLossHold && !pdtHeld(symbol);
   const openReason = (symbol: string) =>
     gate.tradingHalted
       ? "Trading is halted (TRADING_DISABLED)."
-      : !marketOpenFor(symbol)
-        ? "Market closed."
-        : gate.dayLossHold
-          ? (gate.holdNote ?? `Account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today.`)
-          : pdtHeld(symbol)
-            ? (gate.pdtNote ?? "Day trades used: no new opens under $25,000.")
-            : "Not opened.";
+      : gate.opensPaused
+        ? "New stock and crypto buys on this account are paused by the owner."
+        : !marketOpenFor(symbol)
+          ? "Market closed."
+          : gate.dayLossHold
+            ? (gate.holdNote ?? `Account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today.`)
+            : pdtHeld(symbol)
+              ? (gate.pdtNote ?? "Day trades used: no new opens under $25,000.")
+              : "Not opened.";
   const mirroredSymbols = new Set(openMirror.map((m) => m.symbol));
   const today = nyDay(gate.now);
   const sellHeld = (m: MirrorLine) =>
@@ -482,7 +486,14 @@ export async function ownerUserId(supabase: SupabaseClient): Promise<string | nu
   return u?.id ?? null;
 }
 
-export async function readSimLines(supabase: SupabaseClient, userId: string): Promise<SimLine[]> {
+/**
+ * The simulator's open lines as `mode`'s account copies them. The live account
+ * never takes the raised stop on a paper buy (owner, 2026-12-28: paper only
+ * until his separate yes; `lib/trade/profit-lock.ts`): it reads the stop
+ * today's other rules hold (`stop_without_lock`). The paper account reads the
+ * stop in force.
+ */
+export async function readSimLines(supabase: SupabaseClient, userId: string, mode: MirrorMode): Promise<SimLine[]> {
   const { data: positions, error } = await supabase
     .from("positions")
     .select("id, symbol, side, qty, avg_entry_price, stop_loss, opened_at, asset_class")
@@ -497,7 +508,7 @@ export async function readSimLines(supabase: SupabaseClient, userId: string): Pr
   const [exitsRes, entriesRes] = await Promise.all([
     supabase
       .from("protocol_exits")
-      .select("symbol, applied_stop, stop_loss, take_profit_1, status, created_at")
+      .select("symbol, applied_stop, stop_without_lock, stop_loss, take_profit_1, status, created_at")
       .eq("user_id", userId)
       .eq("mode", "paper")
       .neq("status", "closed")
@@ -522,7 +533,8 @@ export async function readSimLines(supabase: SupabaseClient, userId: string): Pr
     const exit = (exitsRes.data ?? []).find(
       (e) => e.symbol === p.symbol && Date.parse(e.created_at as string) >= openedMs - FIVE_MIN,
     );
-    const applied = exit && exit.applied_stop != null ? num(exit.applied_stop) : NaN;
+    const inForce = mode === "live" ? (exit?.stop_without_lock ?? exit?.applied_stop) : exit?.applied_stop;
+    const applied = inForce != null ? num(inForce) : NaN;
     const exitStop = Number.isFinite(applied) ? applied : exit ? num(exit.stop_loss) : NaN;
     const stop = Number.isFinite(exitStop) ? exitStop : num(p.stop_loss);
     // Automated: a plan-carrying entry order for the symbol within five
@@ -646,6 +658,37 @@ async function readTestSetups(supabase: SupabaseClient, userId: string): Promise
       entry: num(m.entry) > 0 ? num(m.entry) : null,
     }];
   });
+}
+
+/**
+ * Marks the setups the live account may not buy because the owner's paper
+ * trade in the same stock closed on the raised stop, which is paper only
+ * until the owner says yes to it live (`lib/trade/profit-lock.ts`). While that
+ * paper trade was open the setup was left out; it stays unbought until price
+ * has traded at the stop today's rules held, when the trade would have ended
+ * anyway. Anything unread leaves the setup unbought.
+ */
+async function markRaisedStopCloses(supabase: SupabaseClient, userId: string, lines: PlanStockLine[]): Promise<PlanStockLine[]> {
+  const symbols = lines.filter((l) => l.side === "long").map((l) => l.symbol);
+  if (symbols.length === 0) return lines;
+  const { data, error } = await supabase
+    .from("protocol_exits")
+    .select("symbol, closed_at, stop_without_lock")
+    .eq("user_id", userId)
+    .eq("mode", "paper")
+    .eq("status", "closed")
+    .eq("profit_lock->>closed", "true")
+    .in("symbol", symbols)
+    .order("closed_at", { ascending: false })
+    .limit(100);
+  const blocked = new Set<string>(error ? symbols : []);
+  const { readLiveBestSinceFill } = await import("@/lib/trade/gann-exit-live");
+  for (const row of (error ? [] : (data ?? [])) as { symbol: string; closed_at: string; stop_without_lock: unknown }[]) {
+    if (blocked.has(row.symbol)) continue;
+    const low = await readLiveBestSinceFill({ symbol: row.symbol, side: "short", openedAt: row.closed_at }).catch(() => null);
+    if (low == null || !(low <= num(row.stop_without_lock))) blocked.add(row.symbol);
+  }
+  return blocked.size === 0 ? lines : lines.map((l) => (l.side === "long" && blocked.has(l.symbol) ? { ...l, noBuy: true } : l));
 }
 
 /** Every open line, plus any line (missed, closed, stopped) for a position the simulator still holds. */
@@ -948,6 +991,28 @@ export function scaleSimForLive(
 }
 
 /**
+ * True when the owner has paused new copied stock and crypto lines on this
+ * mode's account. Each account has its own markers. Live: owner, 2026-12-28,
+ * "stop the live stock trades. I desire for this money to be used towards
+ * options (and futures) for the forseeable future." Paper: owner, 2026-12-29,
+ * no stock buying in his accounts, options only.
+ * The newest of the two marker events decides, as the option plan's own pause
+ * does (`entriesPaused`, `option-plan.ts`); the two pauses are separate. It
+ * holds opens only: closes, reductions and stops on a held line still run.
+ */
+export async function mirrorOpensPaused(supabase: SupabaseClient, mode: MirrorMode): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("paper_mirror_events")
+    .select("action, created_at")
+    .eq("mode", mode)
+    .in("action", ["mirror_opens_paused", "mirror_opens_resumed"])
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  return data?.[0]?.action === "mirror_opens_paused";
+}
+
+/**
  * One mirror pass for the owner's paper account. Called in the Automated
  * Portfolio Manager's scheduled run, so it sees the book that run left.
  */
@@ -959,6 +1024,11 @@ export async function runPaperMirror(supabase: SupabaseClient): Promise<MirrorRu
 export async function runLiveMirror(supabase: SupabaseClient): Promise<MirrorRunResult> {
   return runMirror(supabase, "live");
 }
+
+/** The live copy's row in `paper_mirror_lock`; the paper copy's is 1. */
+export const LIVE_MIRROR_LOCK_ID = 2;
+/** The lease is asked for this many times, a second apart: a paper trade closing on its raised stop holds the live one for a moment (`lib/trade/exit-manager-sim.ts`). */
+const LEASE_TRIES = 4;
 
 async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<MirrorRunResult> {
   const started = Date.now();
@@ -985,14 +1055,19 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
   // One run at a time per account: overlapping runs would each act on the
   // same snapshot. The lease lapses on its own, so a run cut off mid-way
   // never locks the mirror for good.
-  const lockId = mode === "paper" ? 1 : 2;
-  const nowIso = new Date().toISOString();
-  const lease = await supabase
-    .from("paper_mirror_lock")
-    .update({ held_until: new Date(Date.now() + LEASE_MS).toISOString() })
-    .eq("id", lockId)
-    .lt("held_until", nowIso)
-    .select("id");
+  const lockId = mode === "paper" ? 1 : LIVE_MIRROR_LOCK_ID;
+  const askLease = () =>
+    supabase
+      .from("paper_mirror_lock")
+      .update({ held_until: new Date(Date.now() + LEASE_MS).toISOString() })
+      .eq("id", lockId)
+      .lt("held_until", new Date().toISOString())
+      .select("id");
+  let lease = await askLease();
+  for (let i = 1; mode === "live" && i < LEASE_TRIES && !lease.error && !lease.data?.length; i++) {
+    await sleep(1000);
+    lease = await askLease();
+  }
   if (lease.error) throw new Error(`paper_mirror_lock: ${lease.error.message}`);
   if (!lease.data || lease.data.length === 0) {
     // Reported as an error so the route logs it: a lock row that never
@@ -1020,7 +1095,7 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       result.errors.push(...m.errors);
       if (!clock.isOpen) return;
       // A failed read stops the pass: with no lines, every contract would read as closed.
-      const sim = await readSimLines(supabase, userId);
+      const sim = await readSimLines(supabase, userId, mode);
       const { scores, error } = await readPlanScores(supabase, userId, sim.map((l) => l.symbol));
       if (error) throw new Error(`scores: ${error}`);
       const lines: PlanStockLine[] = sim.map((l) => ({
@@ -1032,11 +1107,15 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       // (the owner's open monitors read since the evening before), each as
       // its own trade keyed by its monitor; a setup that leaves Execute is sold.
       const sameDayDay = (mode === "paper" ? PAPER_TEST_DAYS : LIVE_SAME_DAY_DAYS).includes(nyDate(Date.now()));
-      if (sameDayDay) lines.push(...(await readTestSetups(supabase, userId)));
+      const setups = async () => {
+        const read = await readTestSetups(supabase, userId);
+        return mode === "live" ? markRaisedStopCloses(supabase, userId, read) : read;
+      };
+      if (sameDayDay) lines.push(...(await setups()));
       // The live account follows the owner's Execute setups on any day (its
       // shares cost more than the cash above the reserve, so options are its
       // only way in): each is a plan line once price clears its entry level.
-      else if (mode === "live") lines.push(...(await readTestSetups(supabase, userId)).filter((l) => !lines.some((x) => x.symbol === l.symbol && x.side === l.side)).map((l) => ({ ...l, requireCleared: true })));
+      else if (mode === "live") lines.push(...(await setups()).filter((l) => !lines.some((x) => x.symbol === l.symbol && x.side === l.side)).map((l) => ({ ...l, requireCleared: true })));
       const [account2, positions2] = m.placed > 0 ? await Promise.all([getAccount(planCreds), getPositions(planCreds)]) : [account, positions];
       const testDay = mode === "paper" && PAPER_TEST_DAYS.includes(nyDate(Date.now()));
       const planBudget = testDay ? { fixedBudget: PAPER_TEST_BUDGET } : budget;
@@ -1119,7 +1198,7 @@ async function mirrorPass(
   deadline: number,
   result: MirrorRunResult,
 ): Promise<void> {
-  const simAll = await readSimLines(supabase, userId);
+  const simAll = await readSimLines(supabase, userId, mode);
   const [mirror, marketOpen, account, positions] = await Promise.all([
     readMirrorLines(supabase, mode, simAll.map((s) => s.positionId)),
     isMarketOpen(creds),
@@ -1189,6 +1268,9 @@ async function mirrorPass(
       // "Paper trading should never be “locked out” or prevented from
       // practice trades").
       dayLossHold: false,
+      // The owner's accounts take options only (owner, 2026-12-29), so the
+      // paper account has its own pause. An unreadable one counts as paused.
+      opensPaused: await mirrorOpensPaused(supabase, "paper").catch(() => true),
       now: Date.now(),
     };
     if (dayLossHold(equity, lastEquity)) result.held.push(`Warning: paper account down ${DAILY_LOSS_HOLD_PCT * 100}% or more today (or its equity unread). Nothing is held.`);
@@ -1204,6 +1286,8 @@ async function mirrorPass(
     gate = {
       disabled: false,
       tradingHalted: tradingDisabled(),
+      // An unreadable pause counts as paused: no buy on a failed read.
+      opensPaused: await mirrorOpensPaused(supabase, "live").catch(() => true),
       marketOpen,
       // The equity floor still holds; a day's loss only warns (owner,
       // 2026-12-16: "the live trades should only give a warning. Never restrict.").

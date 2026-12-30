@@ -47,6 +47,7 @@
  */
 
 import { etDateKey } from "@/lib/market/session";
+import { readRaisedStopHistory, type RaisedStopChange } from "@/lib/trade/raised-stop-setting";
 import { FAST_RETIRED_AT, parseTradeStyle, type DailyTradeStyle as TradeStyle } from "@/lib/trade/tradeStyle";
 
 export interface GannRulePrefs {
@@ -79,6 +80,8 @@ export interface GannRulePrefs {
    * Null while off.
    */
   protectProfitsSince: string | null;
+  /** The member's own raised stop: each change, oldest first (`lib/trade/raised-stop-setting.ts`). Empty: never switched on. */
+  raisedStopHistory: RaisedStopChange[];
 }
 
 export interface TradeStyleChange {
@@ -133,6 +136,7 @@ export const DEFAULT_GANN_RULE_PREFS: GannRulePrefs = {
   tradeStyleHistory: [],
   protectProfits: false,
   protectProfitsSince: null,
+  raisedStopHistory: [],
 };
 
 /** Days before an absence the close-out reminder opens (engineering choice). */
@@ -165,6 +169,7 @@ export function resolveGannRulePrefs(prefs: unknown): GannRulePrefs {
     protectProfits: bool(raw.protectProfits, DEFAULT_GANN_RULE_PREFS.protectProfits),
     protectProfitsSince:
       typeof raw.protectProfitsSince === "string" && Number.isFinite(Date.parse(raw.protectProfitsSince)) ? raw.protectProfitsSince : null,
+    raisedStopHistory: readRaisedStopHistory(raw.raisedStopHistory),
   };
 }
 
