@@ -1,6 +1,7 @@
 """The same rules written a second time, plainly and without any of the engine's code, for one market and one contract.
 Daily equity must agree to a tenth of a cent on every day."""
 import datetime as dt
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 import pytest
 
@@ -19,6 +20,11 @@ class Plain:
     def close(self, u, price):
         self.bank += (price - u["fill"]) * self.side * u["size"] * self.point - self.comm * u["size"]
 
+    def quote(self, level, way):
+        """The nearest cent that is not short of the level, going up (way 1) or down (way -1)."""
+        cents = Decimal(f"{level:.9f}") * 100
+        return float(cents.to_integral_value(ROUND_CEILING if way > 0 else ROUND_FLOOR) / 100)
+
     def open(self, level, o):
         s = self.side
         beyond = o >= level if s > 0 else o <= level
@@ -32,13 +38,14 @@ class Plain:
     def add(self, o, h, l):
         s = self.side
         while self.units and len(self.units) + self.lost < 4:
-            x = self.last + s * 0.5 * self.n
+            exact = self.last + s * 0.5 * self.n
+            x = self.quote(exact, s)
             if (h < x) if s > 0 else (l > x):
                 break
             if self.size:
                 self.open(x, o)
             else:
-                self.lost, self.last = self.lost + 1, x
+                self.lost, self.last = self.lost + 1, exact
 
     @staticmethod
     def crossed(o, h, l, above, below):
@@ -107,7 +114,8 @@ class Plain:
                     channel = low(k) if s > 0 else top(k)
                     keep = []
                     for u in self.units:
-                        level = max(u["stop"], channel) if s > 0 else min(u["stop"], channel)
+                        stop = self.quote(u["stop"], -s)
+                        level = max(stop, channel) if s > 0 else min(stop, channel)
                         if (l > level) if s > 0 else (h < level):
                             keep.append(u)
                             continue
@@ -129,7 +137,8 @@ class Plain:
                 if self.side:
                     k, keep = 10 if self.system == "S1" else 20, []
                     for u in self.units:
-                        level = max(u["stop"], low(k)) if self.side > 0 else min(u["stop"], top(k))
+                        stop = self.quote(u["stop"], -self.side)
+                        level = max(stop, low(k)) if self.side > 0 else min(stop, top(k))
                         if (l > level) if self.side > 0 else (h < level):
                             keep.append(u)
                             continue

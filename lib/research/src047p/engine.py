@@ -71,7 +71,7 @@ def system_sides(r: Ready, system, slip) -> list:
             if hits:
                 s = min(hits)[1]
                 b = r.bars(i, s)[k]
-                p = Position(side=s, n=r.week_n[i])
+                p = Position(side=s, n=r.week_n[i], tick=r.tick)
                 p.add(buy_fill(b[1], r.entry_level(system, s, i, k), slip), 1)
                 if not _shadow_bar(r, p, system, b, i, slip, opened_now=True):
                     p = None
@@ -196,7 +196,7 @@ class Engine:
     # ---- one day -------------------------------------------------------------------------------------------
     def _touched(self, sym, r, i):
         p, s = self.pos[sym], self.pos[sym].side
-        if r.lo[s][i] <= r.exit_level(self.system, s, i) or any(r.lo[s][i] <= u.stop for u in p.units):
+        if r.lo[s][i] <= r.exit_level(self.system, s, i) or any(r.lo[s][i] <= p.stop_price(u) for u in p.units):
             return True
         return p.can_add() and r.hi[s][i] >= p.add_trigger()
 
@@ -260,7 +260,7 @@ class Engine:
         if not size:
             return False
         self._id += 1
-        p = Position(side=side, n=r.week_n[i], pos_id=self._id)
+        p = Position(side=side, n=r.week_n[i], pos_id=self._id, tick=r.tick)
         self.pos[sym], self.held[sym] = p, r
         self._pay(p.add(buy_fill(bar[1], level, self._tick(r)), size, d), size)
         return True
@@ -351,7 +351,7 @@ class Engine:
                     u.fill = b + self._tick(new)
                     self._pay(u, 2 * u.size)
                 p.shift(b - a)
-                self.held[sym] = new
+                p.tick, self.held[sym] = new.tick, new
                 self.rolls.append({"date": d, "symbol": sym, "from": old.name, "to": new.name, "taken": True})
                 continue
             self.rolls.append({"date": d, "symbol": sym, "from": old.name, "to": None if new is None else new.name,
