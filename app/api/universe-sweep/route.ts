@@ -28,6 +28,7 @@ import { getUniversePolicy } from "@/lib/universe/policy";
 import { EXECUTION_TIMEFRAME } from "@/lib/timeframe";
 import { scanTicker } from "@/lib/scanTicker";
 import { hasTradePlan } from "@/lib/marketScan";
+import { recordNineSetups } from "@/lib/scoring/nine/record";
 import { nextUnswept, SWEEP_BATCH } from "@/lib/scan/universeSweep";
 
 export const maxDuration = 60;
@@ -86,6 +87,9 @@ export async function GET(req: NextRequest) {
   let scored = 0;
   let errors = 0;
   const batchMs: number[] = [];
+  // The nine-point score's own log of the night's buys (owner, 2026-12-29).
+  // Written beside the next batch, not before it, and never fails the sweep.
+  const logged: ReturnType<typeof recordNineSetups>[] = [];
   while (Date.now() - startedAt < SWEEP_DEADLINE_MS) {
     let batch = nextUnswept(LARGE_CAP_UNIVERSE, swept, SWEEP_BATCH);
     if (batch.length === 0) batch = retry.splice(0, SWEEP_BATCH);
@@ -122,11 +126,16 @@ export async function GET(req: NextRequest) {
     });
     const { error } = await service.from("universe_sweep").upsert(rows, { onConflict: "basis_date,symbol" });
     if (error) return NextResponse.json({ error: `Sweep rows not stored: ${error.message}`, scored }, { status: 500 });
+    logged.push(recordNineSetups(service, results, "universe_sweep"));
     for (const s of batch) swept.add(s);
     scored += batch.length;
     errors += rows.filter((r) => r.error).length;
     batchMs.push(Date.now() - batchStarted);
   }
+
+  const waitFrom = Date.now();
+  const nineRows = (await Promise.all(logged)).reduce((n, r) => n + r.recorded, 0);
+  const nineWaitMs = Date.now() - waitFrom;
 
   // Kept for a month, enough to compare nights; older rows go.
   const cutoff = etDateKey(new Date(now.getTime() - KEEP_DAYS * 86_400_000));
@@ -137,7 +146,8 @@ export async function GET(req: NextRequest) {
   const ms = Date.now() - startedAt;
   console.log(
     `[universe-sweep] ${basisDate}: scored ${scored} (${errors} errors) in ${ms}ms, ` +
-      `batches of ${SWEEP_BATCH} took ${batchMs.join("/")}ms, ${remaining} left`,
+      `batches of ${SWEEP_BATCH} took ${batchMs.join("/")}ms, ${remaining} left; ` +
+      `${nineRows} nine-point rows, waited ${nineWaitMs}ms`,
   );
   return NextResponse.json({ basisDate, scored, errors, remaining, ms, batchMs });
 }
