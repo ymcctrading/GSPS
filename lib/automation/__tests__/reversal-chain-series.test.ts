@@ -15,6 +15,10 @@ const h = vi.hoisted(() => ({
   placed: 0,
 }));
 
+vi.mock("@/lib/automation/owner-options-only", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/automation/owner-options-only")>("@/lib/automation/owner-options-only")),
+  automatedStockHold: async () => null,
+}));
 vi.mock("@/lib/risk/lossSeries", async () => {
   const actual = await vi.importActual<typeof import("@/lib/risk/lossSeries")>("@/lib/risk/lossSeries");
   return { ...actual, readUserLossSeries: async () => h.series };

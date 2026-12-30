@@ -31,6 +31,7 @@ import { EXECUTION_TIMEFRAME } from "@/lib/timeframe";
 import type { IntradayChartPlan } from "@/lib/chart/planForTimeframe";
 import { SellSetupHelp } from "@/components/education/sell-setup-help";
 import type { HeldPosition } from "@/app/api/positions/held/route";
+import { sendOrder } from "@/lib/trade/order-message";
 
 type EntryMode = "advised" | "now";
 type AssetType = "shares" | "options";
@@ -805,25 +806,22 @@ export function OrderTicket({
               holdOvernight: orderIntraday ? holdOvernight || isCrypto : undefined,
             };
 
-      const res = await fetch("/api/orders", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      const { reply, message } = await sendOrder("/api/orders", body, {
+        mode: "paper",
+        symbol,
+        qty: Number(qty),
+        option: assetType === "options",
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ ok: false, text: data.error ?? `HTTP ${res.status}`, code: data.code });
+      if (message.kind !== "sent") {
+        setFeedback({ ok: false, text: message.text, code: typeof reply.body?.code === "string" ? reply.body.code : undefined });
         return;
       }
       // The book changed: re-read what's held, so a sale on the other side offers the close.
       setHeldVersion((v) => v + 1);
-      const placed = `Paper order placed — ${data.order?.status ?? "accepted"}.`;
       // The exit plan is part of what was just agreed to, so it is echoed back
       // from the server's own answer rather than from what the ticket predicted.
-      const plan = data.exitPlan?.summary ? ` ${data.exitPlan.summary}` : "";
-      setFeedback({ ok: !data.warning, text: `${placed}${plan}${data.warning ? ` ${data.warning}` : ""}` });
-    } catch (err) {
-      setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      const plan = (reply.body?.exitPlan as { summary?: string } | null | undefined)?.summary;
+      setFeedback({ ok: message.ok, text: plan ? `${message.text} ${plan}` : message.text });
     } finally {
       setSubmitting(false);
     }

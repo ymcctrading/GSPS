@@ -59,6 +59,7 @@ import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { awayReminderDue, resolveGannRulePrefs, restReminderDue } from "@/lib/gann/traderPrefs";
 import { maxRiskForTrade } from "@/lib/risk/gannCapital";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
+import { automatedStockHold, OWNER_OPTIONS_ONLY } from "@/lib/automation/owner-options-only";
 import { openSimOptions, watchSimOptions, type OptionPassResult } from "@/lib/trade/sim-option-trader";
 import { chooseSizeRung } from "@/lib/automation/sizeLadder";
 import { capRefusal, maxSharesForCap, readTradeDollarCap } from "@/lib/automation/tradeDollarCap";
@@ -478,6 +479,15 @@ async function runForProfile(
   optionNote(
     await openSimOptions(supabase, profile.user_id, allPlans, optionScores).catch((e): OptionPassResult => ({ opened: [], closed: [], held: [], errors: [e instanceof Error ? e.message : String(e)] })),
   );
+
+  // The owner's accounts take no automated share entry; the options above and
+  // every open line's exits still run.
+  const stockHold = candidates.length > 0 ? await automatedStockHold(profile.user_id) : null;
+  if (stockHold) {
+    result.plansSkipped += candidates.length;
+    if (stockHold !== OWNER_OPTIONS_ONLY) result.errors.push({ userId: profile.user_id, reason: stockHold });
+    return;
+  }
 
   for (const plan of candidates) {
     if (!matchesDirectionalBias(plan.direction, profile.directional_bias)) {

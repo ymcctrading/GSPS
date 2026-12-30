@@ -135,6 +135,7 @@ export async function attachProtocolExit(
             stop: stop.price,
             tp1: target.price,
             mtp: input.masterProfit ?? null,
+            boughtAt: new Date(position.opened_at),
           })
         : {}),
     })
@@ -380,7 +381,7 @@ export async function updateProtocolExit(
       ...profilePatch,
       // Only a new stop moves the stop in force; editing a target alone
       // leaves the trailed stop where the rules put it (R-008).
-      ...(input.stopLoss != null ? { applied_stop: newStop, applied_stop_reason: "manual" } : {}),
+      ...(input.stopLoss != null ? { applied_stop: newStop, applied_stop_reason: "manual", stop_without_lock: null } : {}),
     })
     .eq("id", existing.id)
     .eq("user_id", userId);

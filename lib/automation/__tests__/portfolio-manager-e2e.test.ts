@@ -33,6 +33,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 // the same rules as every other path) reads live bars. This file tests the
 // plumbing after it, so it reports a confirmed entry unless a test says not.
 const confirmNow = vi.hoisted(() => ({ ready: true, calls: [] as unknown[] }));
+const stockHold = vi.hoisted(() => ({ reason: null as string | null }));
+vi.mock("@/lib/automation/owner-options-only", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/automation/owner-options-only")>("@/lib/automation/owner-options-only")),
+  automatedStockHold: async () => stockHold.reason,
+}));
 vi.mock("@/lib/lifecycle/confirmNow", () => ({
   readEntryConfirmationNow: vi.fn(async (args: unknown) => {
     confirmNow.calls.push(args);
@@ -69,6 +74,7 @@ vi.mock("@/lib/brokers/simulator", () => ({
 
 import { createTradePlan, applyEventAndPersist, type NewTradePlan } from "@/lib/lifecycle/store";
 import { freshEntryConfirmation } from "@/lib/lifecycle/entryConfirmation";
+import { OWNER_OPTIONS_ONLY } from "@/lib/automation/owner-options-only";
 import { runAutonomousPortfolioManager } from "@/lib/automation/portfolio-manager";
 import { EXECUTION_TIMEFRAME } from "@/lib/timeframe";
 import { isTriggered } from "@/lib/brokers/simulator";
@@ -841,5 +847,26 @@ describe("Automated Portfolio Manager — real end-to-end pipeline (paper)", () 
     expect(result.plansActivated).toBe(1);
     expect(result.plansSkipped).toBe(0);
     expect(automationProfiles).toHaveLength(4);
+  });
+
+  it("opens no stock entry in an account that trades options only, and leaves nothing activated", async () => {
+    const { client, automationProfiles } = fakeSupabase({
+      user_id: "user-1",
+      is_automation_enabled: true,
+      risk_profile: "PASSIVE",
+      directional_bias: "BOTH",
+      volatility_trigger_type: "DOLLAR_AMOUNT",
+      volatility_trigger_value: 1,
+      execution_mode: "paper",
+    });
+    await createArmedPlan(client, "user-1");
+    stockHold.reason = OWNER_OPTIONS_ONLY;
+    try {
+      const result = await runAutonomousPortfolioManager(client);
+      expect(result).toMatchObject({ plansActivated: 0, plansSkipped: 1, restingOrdersPlaced: 0, errors: [] });
+      expect(automationProfiles).toHaveLength(0);
+    } finally {
+      stockHold.reason = null;
+    }
   });
 });

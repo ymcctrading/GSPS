@@ -95,6 +95,8 @@ interface LineRow {
   stop_loss: number;
   take_profit_1: number;
   applied_stop: number | null;
+  /** The stop without the raised one (`lib/trade/profit-lock.ts`), while that is the tighter. */
+  stop_without_lock?: number | null;
   scale_out_qty: number;
   master_qty: number;
   runner_qty: number;
@@ -198,7 +200,7 @@ export async function placeAutomatedPyramidAdds(
   const { data: rows, error } = await supabase
     .from("protocol_exits")
     .select(
-      "id, user_id, symbol, side, qty, entry_price, stop_loss, take_profit_1, applied_stop, scale_out_qty, master_qty, runner_qty, entry_order_id, created_at, lots",
+      "id, user_id, symbol, side, qty, entry_price, stop_loss, take_profit_1, applied_stop, stop_without_lock, scale_out_qty, master_qty, runner_qty, entry_order_id, created_at, lots",
     )
     .eq("mode", "paper")
     .eq("status", "working")
@@ -392,12 +394,13 @@ async function addToLine(
     return;
   }
   const fill = Number((addRow as { entry_price: number }).entry_price);
-  const merged = mergedLine(line, {
+  const added = {
     qty: Number((addRow as { qty: number }).qty),
     price: fill,
     date: today,
     stop: Number((addRow as { stop_loss: number }).stop_loss),
-  });
+  };
+  const merged = mergedLine(line, added);
   const stamp = new Date().toISOString();
   const addId = String((addRow as { id: string }).id);
   // Take the add's row first, so it is never managed as its own trade and as
@@ -428,6 +431,10 @@ async function addToLine(
       entry_price: merged.entryPrice,
       lots: merged.lots,
       ...(merged.raised ? { applied_stop: merged.stop, applied_stop_reason: "break_even" } : {}),
+      // The stop the live copy reads follows the add's own rule too.
+      ...(line.stop_without_lock != null
+        ? { stop_without_lock: merged.raised ? null : mergedLine({ ...line, applied_stop: line.stop_without_lock }, added).stop }
+        : {}),
       add_claimed_at: null,
       updated_at: stamp,
     })

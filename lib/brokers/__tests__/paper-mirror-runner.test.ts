@@ -32,7 +32,10 @@ vi.mock("@/lib/brokers/option-plan", () => plan);
 const pm = vi.hoisted(() => ({ readPlanScores: vi.fn(async () => ({ scores: new Map<string, number>([["LOW:bullish", 8]]), error: null as string | null })) }));
 vi.mock("@/lib/automation/portfolio-manager", () => pm);
 
-import { runLiveMirror, runPaperMirror } from "@/lib/brokers/paper-mirror";
+const since = vi.hoisted(() => ({ readLiveBestSinceFill: vi.fn(async (): Promise<number | null> => null) }));
+vi.mock("@/lib/trade/gann-exit-live", () => since);
+
+import { readSimLines, runLiveMirror, runPaperMirror } from "@/lib/brokers/paper-mirror";
 
 type Op = { table: string; op: string; payload?: unknown; filters: string[] };
 
@@ -47,7 +50,10 @@ function fakeSupabase(tables: Record<string, unknown[]>, failWrites: string[] = 
         if (failWrites.includes(`${table}.${rec.op}`)) return { data: null, error: { message: "write failed" } };
         return { data: table === "paper_mirror_lock" ? (lockFree ? [{ id: 1 }] : []) : null, error: null };
       }
-      return { data: tables[table] ?? [], error: null };
+      // Rows that name a mode answer only a read of that mode.
+      const mode = rec.filters.map((f) => /^eq:\["mode","(\w+)"\]$/.exec(f)?.[1]).find(Boolean);
+      const rows = (tables[table] ?? []) as { mode?: string }[];
+      return { data: mode ? rows.filter((r) => r.mode == null || r.mode === mode) : rows, error: null };
     };
     const b: Record<string, unknown> = {};
     for (const m of ["select", "eq", "neq", "gte", "lt", "in", "not", "or", "order", "limit", "is"]) {
@@ -403,6 +409,23 @@ describe("runPaperMirror", () => {
     );
   });
 
+  it.each([
+    ["still above today's stop", 99, true],
+    ["unread", null, true],
+    ["been at today's stop", 95.5, false],
+  ])("live buys no setup whose paper trade closed on the raised stop until price has traded at today's stop (%s)", async (_w, low, noBuy) => {
+    liveSetup({ daytrade_count: 0 });
+    since.readLiveBestSinceFill.mockResolvedValue(low);
+    const live = fakeSupabase({
+      active_monitors: [{ id: "m1", symbol: "NVS", direction: "bullish", score: "8", stop_loss: "96", take_profit_1: "110", last_evaluated_at: "2026-11-16T14:18:00Z" }],
+      protocol_exits: [{ symbol: "NVS", status: "closed", closed_at: "2026-11-16T14:40:00Z", stop_without_lock: "96" }],
+    }).client;
+    await runLiveMirror(live);
+    const lines = (plan.optionPlanPass.mock.calls.at(-1) as unknown[])[5] as { noBuy?: boolean }[];
+    expect(lines).toHaveLength(1);
+    expect(Boolean(lines[0].noBuy)).toBe(noBuy);
+  });
+
   it("a paper same-day test day adds the day's Execute-grade setups at the live size; live adds them on any day, each held until price clears its entry", async () => {
     plan.PAPER_TEST_DAYS.push("2026-11-16");
     try {
@@ -487,6 +510,81 @@ describe("runPaperMirror", () => {
       expect.objectContaining({ mode: "live" }),
       expect.objectContaining({ symbol: "LOW", qty: 3, side: "buy", type: "limit", limitPrice: 4 }),
     );
+  });
+
+  // Owner, 2026-12-28: "stop the live stock trades."
+  const pauseEvent = (action: string) => ({ mode: "live", symbol: "STOCKS", action, created_at: "2026-11-15T00:00:00Z" });
+  const affordable = { positions: [{ ...liveOpen, opened_at: liveOpened }], orders: [{ symbol: "LOW", created_at: liveOpened }] };
+
+  it("live: the owner's pause holds an affordable stock buy, and the options plan still runs", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client, ops } = fakeSupabase({ ...affordable, paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    const r = await runLiveMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(ops.some((o) => o.table === "paper_mirror_lines")).toBe(false);
+    expect(r.held.join(" ")).toMatch(/LOW: New stock and crypto buys on this account are paused/);
+    expect(plan.optionPlanPass).toHaveBeenCalledTimes(1);
+  });
+
+  it("live: the owner's pause holds a coin buy too", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client } = fakeSupabase({ positions: [coinOpen], orders: coinOrders, paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    const r = await runLiveMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/ETH\/USD: New stock and crypto buys/);
+  });
+
+  it("live: a pause that can't be read holds the buy", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client } = fakeSupabase(affordable);
+    const from = client.from.bind(client);
+    const broken = { ...client, from: (t: string) => {
+      const b = from(t as never) as unknown as Record<string, unknown>;
+      const inFilter = b.in as (...x: unknown[]) => unknown;
+      b.in = (...x: unknown[]) => {
+        if (JSON.stringify(x).includes("mirror_opens_paused")) b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: "read failed" } }).then(res);
+        return inFilter(...x);
+      };
+      return b;
+    } } as unknown as SupabaseClient;
+    const r = await runLiveMirror(broken);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(r.held.join(" ")).toMatch(/paused by the owner/);
+  });
+
+  it("live: a later resume lets the stock buy through", async () => {
+    liveSetup({ daytrade_count: 0 });
+    const { client } = fakeSupabase({ ...affordable, paper_mirror_events: [pauseEvent("mirror_opens_resumed")] });
+    alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
+    await runLiveMirror(client);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ symbol: "LOW", side: "buy" }));
+  });
+
+  it("live: a held line still closes while buys are paused", async () => {
+    liveSetup({ daytrade_count: 0 });
+    alpaca.getPositions.mockResolvedValue([{ symbol: "LOW", qty: "1", side: "long" }]);
+    alpaca.getOrder.mockImplementation(async (_c: unknown, id: string) => (id === "s1" ? { id, status: "canceled" } : { id, status: "filled", filled_qty: "1", filled_avg_price: "12.4" }));
+    alpaca.closePosition.mockResolvedValue({ id: "x1", status: "accepted" });
+    const { client } = fakeSupabase({ paper_mirror_lines: [liveLine(new Date(NOW - 3 * 24 * 3600_000).toISOString())], paper_mirror_events: [pauseEvent("mirror_opens_paused")] });
+    await runLiveMirror(client);
+    expect(alpaca.closePosition).toHaveBeenCalledWith(expect.anything(), "LOW", 1);
+  });
+
+  it("paper: the live pause doesn't touch the paper account's buys", async () => {
+    const { client } = fakeSupabase({ ...affordable, paper_mirror_events: [{ ...pauseEvent("mirror_opens_paused"), mode: "live" }] });
+    alpaca.placeOrder.mockResolvedValue({ id: "o1", status: "accepted" });
+    alpaca.getOrder.mockResolvedValue({ id: "o1", status: "canceled", filled_qty: "0" });
+    await runPaperMirror(client);
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ symbol: "LOW", side: "buy" }));
+  });
+
+  it("paper: the paper account's own pause holds a stock buy", async () => {
+    const { client, ops } = fakeSupabase({ ...affordable, paper_mirror_events: [{ ...pauseEvent("mirror_opens_paused"), mode: "paper" }] });
+    const r = await runPaperMirror(client);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
+    expect(ops.some((o) => o.table === "paper_mirror_lines")).toBe(false);
+    expect(r.held.join(" ")).toMatch(/LOW: New stock and crypto buys on this account are paused/);
   });
 
   it("live: an open spends settled cash only; today's sale proceeds wait for T+1 (owner, 2026-12-16)", async () => {
@@ -592,5 +690,20 @@ describe("runPaperMirror", () => {
     const restored = ops.find((o) => o.table === "paper_mirror_lines" && (o.payload as { stop_order_id?: string })?.stop_order_id === "s2");
     expect(restored?.filters.join(" ")).toMatch(/"mode","live"/);
     expect(r.errors.join(" ")).toMatch(/day trading/);
+  });
+});
+
+describe("readSimLines: the raised stop on a paper buy (owner, 2026-12-28: paper only)", () => {
+  const position = { id: "p1", symbol: "AAA", side: "long", qty: "10", avg_entry_price: "100", stop_loss: "96", opened_at: opened, asset_class: "us_equity" };
+  const exit = (over: Record<string, unknown>) => ({ symbol: "AAA", applied_stop: "96", stop_without_lock: null, stop_loss: "96", take_profit_1: "110", status: "working", created_at: opened, ...over });
+  const stopFor = async (mode: "paper" | "live", over: Record<string, unknown>) =>
+    (await readSimLines(fakeSupabase({ positions: [position], protocol_exits: [exit(over)] }).client, "u", mode))[0].stop;
+  it("the paper account takes it; the live account keeps the stop today's rules hold", async () => {
+    expect(await stopFor("paper", { applied_stop: "101.5", stop_without_lock: "96" })).toBe(101.5);
+    expect(await stopFor("live", { applied_stop: "101.5", stop_without_lock: "96" })).toBe(96);
+  });
+  it("with no raised stop both take the stop in force", async () => {
+    expect(await stopFor("live", { applied_stop: "99" })).toBe(99);
+    expect(await stopFor("paper", { applied_stop: "99" })).toBe(99);
   });
 });

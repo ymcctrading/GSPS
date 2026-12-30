@@ -30,6 +30,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { exitProfileFor } from "@/lib/entitlements/policy";
 import { getUserTier } from "@/lib/tiers";
+import { profitLockFor, type StoredProfitLock } from "@/lib/trade/profit-lock";
 import { isOwnerUserId } from "@/lib/auth/owner-id";
 import {
   allTimeHighBefore,
@@ -216,11 +217,33 @@ export function profileIdFor(tier: Parameters<typeof exitProfileFor>[0], picked:
 }
 
 /**
- * The `protocol_exits` columns that put the member's profile on a new paper
- * plan, or `{}` (the plan runs on the structure exit as before). Never throws:
- * a failed bar read leaves the all-time-high unknown, and the profile applies.
+ * The `protocol_exits` columns a new paper plan takes at its fill: the
+ * member's exit profile (`readProfileColumns`) and, on a stock buy, the raised
+ * stop's start (`lib/trade/profit-lock.ts`), which the exit manager uses on
+ * the auto-trader's trades, with the member's own numbers when they had
+ * switched them on, for a trade placed by hand. `boughtAt`: when the shares
+ * were bought, for levels attached later. Every paper fill writes its plan
+ * through here. Never throws.
  */
 export async function profileColumnsFor(
+  supabase: SupabaseClient,
+  userId: string,
+  input: Parameters<typeof readProfileColumns>[2] & { boughtAt?: Date },
+  deps: Parameters<typeof readProfileColumns>[3] & { lock?: typeof profitLockFor } = {},
+): Promise<{ exit_profile?: StoredProfile; profit_lock?: StoredProfitLock }> {
+  const [columns, lock] = await Promise.all([
+    readProfileColumns(supabase, userId, input, deps),
+    (deps.lock ?? profitLockFor)(supabase, userId, { symbol: input.symbol, side: input.side, filledAt: input.boughtAt ?? input.now ?? new Date() }),
+  ]);
+  return lock ? { ...columns, profit_lock: lock } : columns;
+}
+
+/**
+ * The member's profile on a new paper plan, or `{}` (the plan runs on the
+ * structure exit as before). Never throws: a failed bar read leaves the
+ * all-time-high unknown, and the profile applies.
+ */
+async function readProfileColumns(
   supabase: SupabaseClient,
   userId: string,
   input: { symbol: string; side: "long" | "short"; entry: number; stop: number; tp1: number; mtp: number | null; now?: Date },

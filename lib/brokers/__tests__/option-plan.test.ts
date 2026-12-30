@@ -270,11 +270,26 @@ describe("optionPlanPass", () => {
     expect(r.errors).toEqual([]);
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(1, creds, expect.objectContaining({ symbol: CALL, side: "buy", qty: 1, type: "limit", limitPrice: 0.1, clientOrderId: `gsps-plan-${ID}-${MON_11}` }));
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(2, creds, expect.objectContaining({ symbol: CALL, side: "sell", qty: 1, limitPrice: 0.14 }));
-    expect(String(events[2].note)).toMatch(/\+50%/);
+    expect(String(events[3].note)).toMatch(/\+50%/);
     // Every live buy carries its own loss cap at half the premium paid: 0.09 x 100 x 1 x 0.5.
-    expect(events.map((e) => e.action)).toEqual(["plan_open", "plan_loss_cap", "plan_take_profit"]);
-    expect(events[1]).toMatchObject({ symbol: CALL, mode: "live", stop_price: 4.5, status: "active" });
-    expect(events[0]).toMatchObject({ position_id: ID, mode: "live", stop_price: 18 });
+    expect(events.map((e) => e.action)).toEqual(["plan_claim", "plan_open", "plan_loss_cap", "plan_take_profit"]);
+    expect(events[0]).toMatchObject({ position_id: ID, mode: "live", status: "sending" });
+    expect(events[2]).toMatchObject({ symbol: CALL, mode: "live", stop_price: 4.5, status: "active" });
+    expect(events[1]).toMatchObject({ position_id: ID, mode: "live", stop_price: 18 });
+  });
+
+  it("marks the trade as copied before the order goes out, even when the broker's reply is lost", async () => {
+    alpaca.placeOrder.mockImplementationOnce(async () => {
+      expect(events.map((e) => e.action)).toEqual(["plan_claim"]);
+      throw new Error("socket closed");
+    });
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line()], new Set(), Date.now() + 30_000, MON_11);
+    expect(events).toEqual([expect.objectContaining({ action: "plan_claim", position_id: ID })]);
+  });
+
+  it("buys nothing on a line marked not to be bought", async () => {
+    await optionPlanPass(supabase, creds, account, [], OPEN, [line({ noBuy: true })], new Set(), Date.now() + 30_000, MON_11);
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
   it("buys nothing while the owner's pause is the newest marker, and again once resumed", async () => {

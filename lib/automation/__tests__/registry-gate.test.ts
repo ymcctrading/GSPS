@@ -14,6 +14,10 @@ const h = vi.hoisted(() => ({
   placed: vi.fn(async () => ({ status: 200, body: {}, orderId: "o1" })),
 }));
 
+vi.mock("@/lib/automation/owner-options-only", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/automation/owner-options-only")>("@/lib/automation/owner-options-only")),
+  automatedStockHold: async () => null,
+}));
 vi.mock("@/lib/entitlements/policy", async () => ({
   ...(await vi.importActual<object>("@/lib/entitlements/policy")),
   getUserEntitlementPolicy: async () => ({ automationEnabled: true }),

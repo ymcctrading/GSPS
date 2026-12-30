@@ -105,6 +105,18 @@ Finnhub's 60 a minute is spent only by the Company tab, a few calls a view.
 pg_cron has no job cap (34 active jobs, about 1,300 runs a day; its run
 history counts toward the database size).
 
+**Trendline break setups (2026-12-29, migrations 0182 and 0183).** Two pg_cron
+calls, off every member's path, to `/api/setups/trendline`. Measured on real
+prices from a development machine, not on the host: the evening pass
+(`pass=nightly`, 03:12 UTC, clear of the evening's other jobs) made 102 Alpaca requests for 832 stocks in 48 s,
+paced by the background lane so members' reads come first (5 s unpaced), with
+3 to 5 s of processor time and under 90 MB of memory; a session pass (`pass=session`, every 5
+minutes) took 0.8 to 1.4 s, 0.6 to 1.0 s of it processor time, and 17 to 29
+requests. On Render's 0.1 CPU the same work takes longer, so the session call
+(0183) is applied only once the server has room for it. The evening pass reads
+daily bars from every exchange (Alpaca's SIP feed, free once 15 minutes old);
+everything read during the session stays on the free real-time IEX feed.
+
 ## Caching as the first line of defense
 
 `lib/data/*` providers each implement a short in-memory TTL cache
