@@ -339,7 +339,7 @@ def test_r18_one_record_for_the_market_across_months():
     rm = _two_months(CRUDE + seq, flat(n + 30, 28.29, 1.20), n + 5)
     b = next(r for r in rm.contracts if r.name == "B")
     d = rm.dates[n + 20]
-    assert rm.last_breakout(d, 10 ** 9) == (0, True) and b.last_won(b.idx[d], 0) is False
+    assert rm.last_breakout(d, 10 ** 9) == (0, True) and b.last_won(b.idx[d], 0) is None
 
 
 def test_r18_an_open_breakout_follows_the_roll_by_the_price_gap():
@@ -455,6 +455,22 @@ def test_a11_strongest_first_then_the_next_until_the_limit():
     assert units(e) == {"B": 4, "A": 2}
     e = walk(engine(ranked([("A", "x", "x"), ("B", "x", "x")], (27.4, 27.45, 25.0, 25.1)), system="S2"), N0)
     assert units(e) == {"A": 4, "B": 2} and {p.side for p in e.pos.values()} == {1}
+
+
+@pytest.mark.parametrize("first", ["A", "B"])
+def test_a11_adds_in_the_same_hour_also_go_strongest_first(first):
+    """In a loose group of 10, C holds 4, D 3, A and B one each. One place is left, and A and B both add in the same hour.
+    B is stronger, so it gets the place whichever is listed first."""
+    one, add = (28.0, 28.35, 27.95, 28.3), (28.3, 28.95, 28.25, 28.9)
+    weak, strong = CRUDE, [tuple(v - 1 for v in x) for x in CRUDE[:14]] + CRUDE[14:]
+    quiet = (30.1, 30.2, 30.0, 30.1)
+    three = (28.0, 29.55, 27.95, 29.5)
+    rows = {"A": weak + [one, add], "B": strong + [one, add], "C": weak + [UP_ALL, quiet],
+            "D": weak + [three, (29.5, 29.6, 29.4, 29.5)]}
+    order = [first, "AB".replace(first, ""), "C", "D"]
+    ms = [Market(spec(s, loose="m"), [contract(s, rows[s])]) for s in order]
+    e = walk(engine(ms, system="S2"), N0 + 1)
+    assert units(e) == {"A": 1, "B": 2, "C": 4, "D": 3} and reasons(e) == [("A", "add", "cap_loose")]
 
 
 def test_r31_an_earlier_hour_comes_first():
@@ -603,6 +619,24 @@ def test_a12_a_new_trade_uses_the_strongest_month_with_enough_volume():
     assert held(500.0, last=(27.4, 27.45, 26.9, 27.0)) == "NEAR"                    # a sale uses the weakest
 
 
+def test_a12_a_new_trade_needs_four_weekdays_left():
+    row = [(28.0, 28.4, 27.95, 28.3)]
+    ds = weekdays(N0 + 20)
+    for left, taken in ((4, True), (3, False)):
+        m = Market(spec(), [contract("A", CRUDE + row, last_trade=ds[N0 + left])])
+        e = engine([m], system="S2")
+        e._walk_day(e.cal[N0])
+        assert bool(e.pos) is taken, left
+
+
+def test_a7_the_roll_test_also_waits_for_a_finished_breakout():
+    """System 1 run alone on a month with no finished breakout holds nothing, so a position is not rolled into it."""
+    r = Ready(crude([(28.0, 28.4, 27.95, 28.3)]).contracts[0], spec())
+    assert r.last_won(N0, 0) is None and system_sides(r, "S1", 0.0)[-1] is None and system_sides(r, "S2", 0.0)[-1] == 0
+    r = Ready(crude([(28.0, 28.4, 27.95, 28.3)], base=AFTER_LOSS).contracts[0], spec())
+    assert system_sides(r, "S1", 0.0)[-1] == 0
+
+
 def test_a12_volume_is_read_up_to_the_day_before():
     n = 80
     va, vb = np.full(n, 1000.0), np.full(n, 10.0)
@@ -618,6 +652,13 @@ def test_d08_the_nineteen_markets():
     assert set(SPECS) == {"ZB", "ZN", "SR3", "6E", "6S", "6B", "6J", "6C", "ES", "GC", "SI", "HG", "CL", "HO", "RB",
                           "KC", "CC", "SB", "CT"}
     assert SPECS["SR3"].point == 2500.0 and "GE" not in SPECS
+
+
+def test_ticks_are_the_exchange_records():
+    assert {k: v.tick for k, v in SPECS.items()} == {
+        "ZB": 1 / 32, "ZN": 1 / 64, "SR3": 0.005, "6E": 0.00005, "6S": 0.00005, "6B": 0.0001, "6J": 0.0000005, "6C": 0.00005,
+        "ES": 0.25, "GC": 0.1, "SI": 0.005, "HG": 0.0005, "CL": 0.01, "HO": 0.0001, "RB": 0.0001, "KC": 0.05, "CC": 1.0,
+        "SB": 0.01, "CT": 0.01}
 
 
 def test_d07_related_markets():
@@ -672,6 +713,52 @@ def test_no_look_ahead(system):
     assert part.daily == full.daily[:451] and part.trades == [t for t in full.trades if t["exit_date"] <= cut]
 
 
+def _drop(c, gone):
+    """The contract with some sessions missing."""
+    keep = [i for i in range(len(c.dates)) if i not in gone]
+    pick = lambda x: np.asarray(x)[keep]
+    return Contract(c.name, [c.dates[i] for i in keep], pick(c.open), pick(c.high), pick(c.low), pick(c.close),
+                    pick(c.volume), c.last_trade, c.first_notice, None if c.bars is None else [c.bars[i] for i in keep], c.tick)
+
+
+def test_no_look_ahead_in_the_breakout_record_when_sessions_are_missing():
+    """The month of an open breakout misses two sessions that another month has. Nothing is judged from that."""
+    rows = CRUDE + [(28.0, 28.4, 27.95, 28.3)] + [(28.3, 28.5, 28.0, 28.4)] * 5
+    a, b = _drop(contract("A", rows, volume=1000.0), {N0 + 2, N0 + 3}), contract("B", flat(len(rows), 28.2, 1.0), volume=1.0)
+    m = Market(spec(), [a, b])
+    full = ReadyMarket(m).breaks
+    assert full[N0 + 3] == [(float("-inf"), None)]
+    for k in range(N0, len(rows)):
+        assert ReadyMarket(until([m], b.dates[k])[0]).breaks == full[:k + 1], k
+
+
+def test_no_look_ahead_in_the_breakout_record_near_expiry():
+    """Inside the roll window with no month to move to, the last day in the data is not treated as the month's last."""
+    rows = CRUDE + [(28.0, 28.4, 27.95, 28.3)] + [(28.3, 28.5, 28.0, 28.4)] * 5
+    c = contract("A", rows, last_trade=weekdays(len(rows) + 8)[-1])
+    m = Market(spec(), [c])
+    full = ReadyMarket(m).breaks
+    for k in range(N0, len(rows)):
+        assert ReadyMarket(until([m], c.dates[k])[0]).breaks == full[:k + 1], k
+    assert full[-1] == [(float("-inf"), None)]
+
+
+@pytest.mark.parametrize("system", ["S1", "S2"])
+def test_no_look_ahead_with_random_missing_sessions(system):
+    ms = random_universe(8, n=420, syms=("CL", "HO"))
+    rng = np.random.default_rng(8)
+    for m in ms:
+        m.contracts = [_drop(c, {int(j) + x for j in rng.integers(1, len(c.dates) - 3, 12) for x in (0, 1)}) for c in m.contracts]
+    full = Universe(ms)
+    e = Engine(full, Config(system=system)).run()
+    for cut in range(200, 419, 11):
+        u = Universe(until(ms, full.dates[cut]))
+        for s, rm in u.m.items():
+            n = len(rm.dates)
+            assert rm.breaks == full.m[s].breaks[:n], (s, cut)
+        assert walk(Engine(u, Config(system=system)), cut).daily == e.daily[:cut + 1], cut
+
+
 @pytest.mark.parametrize("system", ["S1", "S2"])
 def test_mirror_image_gives_the_same_result(system):
     """Negated prices swap long and short and must give the same money (ties in ranking aside)."""
@@ -684,14 +771,15 @@ def test_mirror_image_gives_the_same_result(system):
     assert [t["dir"] for t in a.trades] == [-t["dir"] for t in b.trades]
 
 
-def test_system_2_alone_matches_the_account_on_one_contract():
+@pytest.mark.parametrize("system", ["S1", "S2"])
+def test_a_system_alone_matches_the_account_on_one_contract(system):
     """The roll check's "run alone" side agrees with a one-contract account that no limit touches."""
     for seed in range(4):
         m = random_universe(20 + seed, n=300, syms=("ZB",), every=400)[0]
         m.contracts[0].last_trade = dt.date(2030, 1, 1)
         u = Universe([m])
-        e = Engine(u, Config(system="S2", start_equity=1e9))
-        side = system_sides(u.m["ZB"].contracts[0], "S2", 0.01)
+        e = Engine(u, Config(system=system, start_equity=1e9))
+        side = system_sides(u.m["ZB"].contracts[0], system, 0.01)
         for i, d in enumerate(e.cal):
             e.day(d)
             if i >= 100:

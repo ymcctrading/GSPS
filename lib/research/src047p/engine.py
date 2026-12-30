@@ -1,7 +1,7 @@
 """One practice account running one system on futures, from the approved table of 2026-12-30. ref: SRC-047.
 
 System 1 and System 2 are two separate accounts: run two engines. Events are placed in order by intraday bar. Inside
-one bar the order is unknown, so exits come first, then adds, then new entries (strongest first), then any unit whose
+one bar the order is unknown, so exits come first, then adds, then new entries (both strongest first), then any unit whose
 stop or system exit lies inside the bar leaves. No collateral interest and no margin model. Trading size follows the
 notional account, which is measured on CLOSED equity; total equity is marked at settlement for reporting only.
 """
@@ -298,9 +298,13 @@ class Engine:
                 if sym not in self.pos:
                     closed[sym] = p.side
             self._stepdown(d)                                                          # a cut counts at once
-            for sym, r, i, k, _ in here:                                               # 2. adds
+            adds = []
+            for sym, r, i, k, _ in here:                                               # 2. adds, strongest first
                 if sym in self.pos and self.held[sym] is r:
-                    self._adds(sym, r.bars(i, self.pos[sym].side)[k], d)
+                    s = self.pos[sym].side
+                    adds.append((s, -r.strength[i - 1] * SIDES[s], sym, r.bars(i, s)[k]))
+            for _, _, sym, bar in sorted(adds, key=lambda x: x[:3]):
+                self._adds(sym, bar, d)
             want: dict = {}
             for sym, r, i, k, sides in here:                                           # 3. new entries
                 if sym in self.pos:

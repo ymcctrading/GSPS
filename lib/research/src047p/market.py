@@ -7,6 +7,7 @@ Every level for day i is built from bars before day i. Only the day's own bars a
 from __future__ import annotations
 
 import datetime as dt
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -28,11 +29,12 @@ class Spec:
     loose_group: str
 
 
-# dollars per 1.00 of quoted price, usual tick, closely correlated group, loosely correlated group
+# dollars per 1.00 of quoted price, tick, closely correlated group, loosely correlated group. Ticks are the exchange's
+# own contract records for 2026. SR3 months within four months of their end trade in 0.0025: set that on the contract.
 SPECS = {k: Spec(k, *v) for k, v in {
     "ZB": (1000.0, 0.03125, "rates", "ZB"), "ZN": (1000.0, 0.015625, "rates", "ZN"),
     "SR3": (2500.0, 0.005, "SR3", "SR3"),
-    "6E": (125000.0, 0.00005, "eurchf", "6E"), "6S": (125000.0, 0.0001, "eurchf", "6S"),
+    "6E": (125000.0, 0.00005, "eurchf", "6E"), "6S": (125000.0, 0.00005, "eurchf", "6S"),
     "6B": (62500.0, 0.0001, "6B", "6B"), "6J": (12500000.0, 0.0000005, "6J", "6J"), "6C": (100000.0, 0.00005, "6C", "6C"),
     "ES": (50.0, 0.25, "ES", "ES"),
     "GC": (100.0, 0.10, "precious", "metals"), "SI": (5000.0, 0.005, "precious", "metals"),
@@ -193,9 +195,9 @@ class Ready:
     def _filter_states(self):
         """winner_at[i] = [(bar number, last finished 20-day breakout was a winner)], steps in force from that bar.
         The state read at a bar is before any breakout made in that same bar. A breakout is one hypothetical unit:
-        loser if price goes 2N against it before its 10-day exit, or if that exit makes no profit. This month alone:
-        only the roll test reads it."""
-        won, ph, out = False, None, []
+        loser if price goes 2N against it before its 10-day exit, or if that exit makes no profit. None = none has
+        finished yet. This month alone: only the roll test reads it."""
+        won, ph, out = None, None, []
         for i in range(len(self.dates)):
             steps = [(0, won)]
             n = self.week_n[i]
@@ -232,19 +234,19 @@ class Ready:
         x = self.x10[s][i]
         return x if x == x else float("-inf")
 
-    def last_won(self, i, k) -> bool:
-        """This month read on its own. Only the roll test uses it; new trades read the whole market's record."""
-        state = False
+    def last_won(self, i, k):
+        """True, False, or None before any breakout has finished: this month read on its own. Only the roll test uses it;
+        new trades read the whole market's record."""
+        state = None
         for b, w in self.winner_at[i]:
             if b <= k:
                 state = w
         return state
 
     def entry_level(self, system, side, i, k):
-        """Price that triggers an entry on this contract at bar k of day i."""
-        if system == "S2" or self.last_won(i, k):
-            return self.e55[side][i]
-        return self.e20[side][i]
+        """Price that triggers an entry on this contract at bar k of day i. System 1 waits for a finished breakout."""
+        won = True if system == "S2" else self.last_won(i, k)
+        return float("inf") if won is None else (self.e55 if won else self.e20)[side][i]
 
 
 class ReadyMarket:
@@ -305,7 +307,7 @@ class ReadyMarket:
         opens one hypothetical unit, whether the account took it or not. Loser: 2N against it before a profitable
         10-day exit. A 10-day exit without a profit is also a loser. It is judged like a real unit: Monday's N, the open
         on a gap, and an exit touched in the hour of entry counts. The unit follows the contract rolls by the price gap;
-        if it can't move on, it is judged at the month's last close."""
+        if it can't move on, it is judged at the last close known. Whether a month trades again is never looked up."""
         last, ph, out = None, None, []
         for t, d in enumerate(self.dates):
             steps = [(float("-inf"), last)]
@@ -314,8 +316,8 @@ class ReadyMarket:
                 s, entry, stop, r = ph
                 i = r.idx.get(d)
                 if i is None:
-                    if d > r.dates[-1]:                                    # this month trades no more
-                        last, ph = (s, bool(SIDES[s] * r.close[-1] > entry)), None
+                    if d >= r.c.deadline:                                  # no trade today, and the month is over
+                        last, ph = (s, bool(SIDES[s] * r.close[bisect_left(r.dates, d) - 1] > entry)), None
                         steps.append((float("inf"), last))
                     continue
                 walk = r.lo[s][i] <= max(stop, r._x(s, i))
@@ -369,7 +371,7 @@ class ReadyMarket:
         if new is not None:
             gap = SIDES[s] * (new.close[new.idx[d]] - r.close[i])
             return last, (s, entry + gap, stop + gap, new)
-        if left <= LAST_HOLD or i == len(r.dates) - 1:
+        if left <= LAST_HOLD:
             last = (s, bool(SIDES[s] * r.close[i] > entry))
             steps.append((float("inf"), last))
             return last, None
