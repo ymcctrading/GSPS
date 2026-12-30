@@ -27,9 +27,11 @@
  * rule.
  *
  * Built ahead of the markets (owner, 2026-10-21: "if we can do so now, so be
- * it"): no surface reads this module yet. Futures and forex have quotes only,
- * no bars or broker, so nothing prices them; stocks and crypto still name
- * their market by `AssetClass`. Wire it in where those markets arrive.
+ * it"): no member surface reads this module yet. Futures have quotes only, so
+ * nothing prices them. Forex has bars (`lib/data/oandaCandles.ts`), a day
+ * (`lib/market/fxSession.ts`) and sizing (`forexSizing.ts`) since 2026-12-25,
+ * all private to the owner; no scan reads them yet. Stocks and crypto still
+ * name their market by `AssetClass`.
  *
  * Three-question basis: 1. Gann, as cited (Tier A). 2. No periodicity claim;
  * Dewey's checklist does not apply. 3. Correspondence: "as above, so below",

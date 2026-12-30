@@ -11,6 +11,7 @@ scanner never need to know which vendor answered.
 | Alpaca | Stocks, crypto (primary) | `ALPACA_API_KEY`/`ALPACA_API_SECRET` (paper) or `ALPACA_LIVE_*` | `lib/data/alpaca.ts` | via `lib/data/provider.ts` seam |
 | Binance | Crypto | None (public endpoint) | `lib/data/binance.ts` | `fetchBinanceData()`, `fetchBinanceMultiple()` |
 | Oanda | Forex | `OANDA_API_KEY` | `lib/data/oanda.ts` | `fetchOandaData()`, `fetchOandaMultiple()` |
+| Oanda | Forex history (owner only, never shown to members) | `OANDA_API_KEY` | `lib/data/oandaCandles.ts` | `fetchForexBars()` |
 | Twelve Data | Futures, stocks, indices, ETFs | `TWELVE_DATA_API_KEY` | `lib/data/twelve-data.ts` | `fetchTwelveDataQuote()`, `fetchTwelveDataMultiple()`, `fetchFuturesData()` |
 | Polygon.io | Stocks, crypto, options (fallback) | `POLYGON_API_KEY` | `lib/data/polygon.ts` | `fetchPolygonStockSnapshot()`, `fetchPolygonCryptoSnapshot()`, `fetchPolygonMultiple()` |
 | Synthetic | Demo fallback, no keys required | None | `lib/data/synthetic.ts` | used automatically when no real provider is configured |
