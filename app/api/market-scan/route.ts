@@ -29,6 +29,7 @@ import { resolveDiscoveryAndTrackingSymbols } from "@/lib/scan/universe-rotation
 import { isCronAuthorized } from "@/lib/cron-auth";
 import { loadSweptCandidatesWithBasis } from "@/lib/scan/universeSweep";
 import { retireSweepFromScan } from "@/lib/scan/sweepRetirement";
+import { recordNineScan } from "@/lib/scoring/nine/record";
 import { recordShadowSignals } from "@/lib/shadow/record";
 import { reportAlpacaRateUse } from "@/lib/ops/rateUsage";
 import { schedulePremarketGapCheck } from "@/lib/notifications/premarketGapRun";
@@ -301,6 +302,13 @@ async function runAndPersist(options: { fanOutToProfiles: boolean } = { fanOutTo
   // failing, and must never block either.
   let fanOutQueued = false;
   if (options.fanOutToProfiles) {
+    // The nine-point score's own log (owner, 2026-12-29), after the response.
+    const logNine = () => recordNineScan(service, output.stockReads);
+    try {
+      after(logNine);
+    } catch {
+      void logNine();
+    }
     fanOutQueued = await recordAndQueueFanOut(service, output);
   }
 

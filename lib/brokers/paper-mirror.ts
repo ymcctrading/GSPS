@@ -1105,7 +1105,8 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       }));
       // A paper same-day test day also follows the day's Execute-grade setups
       // (the owner's open monitors read since the evening before), each as
-      // its own trade keyed by its monitor; a setup that leaves Execute is sold.
+      // its own trade keyed by its monitor. A contract whose setup leaves
+      // Execute is held on the stop it was bought on (owner, 2026-12-30).
       const sameDayDay = (mode === "paper" ? PAPER_TEST_DAYS : LIVE_SAME_DAY_DAYS).includes(nyDate(Date.now()));
       const setups = async () => {
         const read = await readTestSetups(supabase, userId);

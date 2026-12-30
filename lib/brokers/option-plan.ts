@@ -44,6 +44,14 @@
  *   contract bought today, so a same-day take-profit uses a day trade only
  *   when another stays free.
  *
+ * **Orders (owner, 2026-12-30).** A buy's limit is the ask it was chosen at,
+ * never the budget. Each buy is recorded with its own reference before it is
+ * sent (`plan_claim`, status `sending`) and looked up at the broker by that
+ * reference (`accountForBuys`); nothing new is bought while one is
+ * unaccounted for. A contract is not sold because its setup left Execute: it
+ * is held on the stop it was bought on (`readTradesWithoutLine`), and only a
+ * simulator trade that has really closed takes its contract with it.
+ *
  * The half-hour schedule checks the stop, cut and break-even only twice an
  * hour: an option takes no stop order. Engineering choices, labelled: the
  * hour's follow window, the 15-minute entry cutoff, the Friday close-out
@@ -59,6 +67,7 @@ import {
   closePosition,
   getOpenOrdersNested,
   getOrder,
+  getOrderByClientId,
   listOptionContracts,
   listOrders,
   placeOrder,
@@ -113,6 +122,13 @@ export const OPTION_PLAN = {
   smallBudgetSpreadFrac: 0.5,
   smallBudget: 200,
   minOpenInterest: 100,
+  /** The most a contract may cost a share (owner, 2026-12-30, approved option rules; ref: SRC-001 Ch. 19A). */
+  maxPremium: { call: 1.42, put: 1.37 },
+  /**
+   * Engineering choice: a buy the broker has no record of this long after it
+   * was recorded never arrived. Sooner, it may still be on its way.
+   */
+  orderLostAfterMs: 2 * 60 * 1000,
   /** Owner, 2026-12-08: no contract under a delta of .24 ... */
   minDelta: 0.24,
   /**
@@ -187,6 +203,8 @@ const PAPER_TEST_ENTRY_STOPS_BEFORE_CLOSE_MIN = 60;
 const PDT_EQUITY = 25_000;
 const PDT_MAX = 3;
 const CLIENT_PREFIX = "gsps-plan-";
+/** Engineering choice: past the longest contract bought (`maxDays`), so one held to its last days is still managed. */
+const ORDER_LOOKBACK_DAYS = OPTION_PLAN.maxDays + 5;
 
 /**
  * True when the owner has paused new live contracts: the newest of the two
@@ -482,6 +500,8 @@ interface EventRow {
   sim_price: number | null;
   stop_price: number | null;
   broker_order_id: string | null;
+  /** The reference a buy was sent with (migration 0184). */
+  client_order_id?: string;
   status: string;
   note: string | null;
   fill_price?: number | null;
@@ -528,6 +548,170 @@ async function settle(creds: AlpacaCreds, id: string): Promise<AlpacaOrder> {
     o = await getOrder(creds, id);
   }
   return o;
+}
+
+/** The order sent under `ref`, or null when the broker has none or can't be read now. */
+async function findSentOrder(creds: AlpacaCreds, ref: string): Promise<AlpacaOrder | null> {
+  for (let i = 0; i < 3; i++) {
+    if (i > 0) await sleep(500);
+    const o = await getOrderByClientId(creds, ref).catch(() => null);
+    if (o) return o;
+  }
+  return null;
+}
+
+/** The order's final state: one still working is cancelled first. It may come back unfinished. */
+async function finishBuy(creds: AlpacaCreds, id: string): Promise<AlpacaOrder> {
+  const o = await settle(creds, id);
+  if (DONE.includes(o.status)) return o;
+  await cancelOrder(creds, id).catch(() => undefined);
+  return settle(creds, id);
+}
+
+/** A buy as recorded before it was sent. */
+interface BuyClaim {
+  position_id: string;
+  symbol: string;
+  qty: number | null;
+  sim_price: number | null;
+  stop_price: number | null;
+  client_order_id: string;
+  note: string | null;
+}
+
+/**
+ * Writes a finished buy: its `plan_open` row, on live the loss cap a filled
+ * contract carries, and last its claim as accounted for. A write that fails
+ * throws and leaves the claim `sending`, so the next run finishes the record;
+ * `written` names the rows an earlier try already wrote.
+ *
+ * Live: every filled buy carries its own loss cap at the plan's cut (half the
+ * premium paid), so the minute guard (`live-loss-guard.ts`) holds the loss
+ * between the plan's half-hourly runs (owner, 2026-12-09: "This $50 is all
+ * you get. So it must be traded precisely"). The member may change or lift it
+ * on the Automation page.
+ */
+async function recordBuy(supabase: SupabaseClient, mode: "paper" | "live", claim: BuyClaim, o: AlpacaOrder, note: string, written: { open: boolean; cap: boolean } = { open: false, cap: false }): Promise<void> {
+  const got = num(o.filled_qty);
+  const paid = num(o.filled_avg_price);
+  const { position_id, symbol, client_order_id } = claim;
+  if (!written.open) {
+    await logEvent(supabase, {
+      position_id, symbol, side: "long", action: "plan_open", qty: claim.qty, sim_price: claim.sim_price, stop_price: claim.stop_price,
+      broker_order_id: o.id, client_order_id, status: o.status, note,
+      // A part-filled order that was cancelled still bought something.
+      ...(got > 0 && paid > 0 ? { fill_price: paid, filled_qty: got, filled_at: o.filled_at ?? null } : {}),
+    }, mode);
+  }
+  if (mode === "live" && got > 0 && paid > 0 && !written.cap) {
+    const capDollars = autoLossCap(paid, got);
+    await logEvent(supabase, {
+      position_id, symbol, side: "long", action: "plan_loss_cap", qty: got, sim_price: null, stop_price: capDollars,
+      broker_order_id: null, status: "active", note: `Automatic loss cap: half the premium paid ($${capDollars.toFixed(2)} on ${got} at ${paid}).`,
+    }, mode);
+  }
+  await closeClaim(supabase, mode, client_order_id, { status: "accounted", broker_order_id: o.id });
+}
+
+async function closeClaim(supabase: SupabaseClient, mode: "paper" | "live", ref: string, patch: { status: string; broker_order_id?: string }): Promise<void> {
+  const { error } = await supabase.from("paper_mirror_events").update(patch).eq("mode", mode).eq("action", "plan_claim").eq("client_order_id", ref);
+  if (error) throw new Error(`paper_mirror_events: ${error.message}`);
+}
+
+/**
+ * Accounts for every buy recorded as sent whose outcome was never written (a
+ * lost reply, a run cut off, a write that failed): each is looked up at the
+ * broker by its own reference and its fill, or its absence, recorded. Returns
+ * why nothing may be bought this run, or null. A run that had one to account
+ * for buys nothing even when it succeeds: its positions were read before the
+ * order was found, so the next run decides on fresh ones.
+ */
+async function accountForBuys(supabase: SupabaseClient, creds: AlpacaCreds, mode: "paper" | "live", now: number, deadline: number, errors: string[]): Promise<string | null> {
+  const { data, error } = await supabase
+    .from("paper_mirror_events")
+    .select("position_id, symbol, qty, sim_price, stop_price, client_order_id, note, created_at")
+    .eq("mode", mode)
+    .eq("action", "plan_claim")
+    .eq("status", "sending")
+    .not("client_order_id", "is", null)
+    .order("created_at", { ascending: true })
+    .limit(20);
+  if (error) {
+    errors.push(`plan order record: ${error.message}`);
+    return "the record of sent orders could not be read, so nothing is bought.";
+  }
+  const claims = (data ?? []) as (BuyClaim & { created_at: string })[];
+  if (claims.length === 0) return null;
+  const open: string[] = [];
+  for (const c of claims) {
+    try {
+      // Younger than this it may still be on its way, or another run's own.
+      if (!(now - Date.parse(c.created_at) >= OPTION_PLAN.orderLostAfterMs) || Date.now() > deadline) {
+        open.push(c.symbol);
+        continue;
+      }
+      const found = await getOrderByClientId(creds, c.client_order_id);
+      if (!found) {
+        await closeClaim(supabase, mode, c.client_order_id, { status: "not_received" });
+        continue;
+      }
+      const o = await finishBuy(creds, found.id);
+      if (!DONE.includes(o.status)) {
+        open.push(c.symbol);
+        continue;
+      }
+      const [opened, caps] = await Promise.all([
+        supabase.from("paper_mirror_events").select("id").eq("mode", mode).eq("action", "plan_open").eq("client_order_id", c.client_order_id).limit(1),
+        // Any cap set since, the member's own included, stands.
+        supabase.from("paper_mirror_events").select("id").eq("mode", mode).eq("action", "plan_loss_cap").eq("symbol", c.symbol).gte("created_at", c.created_at).limit(1),
+      ]);
+      if (opened.error || caps.error) throw new Error((opened.error ?? caps.error)!.message);
+      await recordBuy(supabase, mode, c, o, `Found at the broker by its own reference after its outcome went unrecorded. ${c.note ?? ""}`.trim(), { open: (opened.data ?? []).length > 0, cap: (caps.data ?? []).length > 0 });
+    } catch (err) {
+      open.push(c.symbol);
+      errors.push(`plan order ${c.client_order_id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return open.length > 0
+    ? `an earlier order is not yet accounted for (${open.join(", ")}), so nothing is bought.`
+    : "an earlier order was accounted for this run; the next run decides any entry on fresh positions.";
+}
+
+/** What is known of a held contract's trade when no current line carries it. */
+interface TradeWithoutLine {
+  /** The simulator trade it copied has closed. */
+  closed: boolean;
+  /** The stock's stop when the contract was bought. */
+  stop: number | null;
+}
+
+/**
+ * The trades behind held contracts that no line carries this run. A line is
+ * missing when the simulator closed the stock trade, which sells the
+ * contract, and also when a setup left Execute, aged out of the read or gave
+ * way to a simulator trade in the same stock, none of which is a reason to
+ * sell (owner, 2026-12-30). A closed trade is told apart by its own row. An
+ * unread row never sells: the contract keeps its other exits.
+ */
+async function readTradesWithoutLine(supabase: SupabaseClient, mode: "paper" | "live", ids: string[], errors: string[]): Promise<Map<string, TradeWithoutLine>> {
+  const out = new Map<string, TradeWithoutLine>(ids.map((id) => [id, { closed: false, stop: null }]));
+  if (ids.length === 0) return out;
+  const [trades, bought] = await Promise.all([
+    supabase.from("positions").select("id").eq("closed", true).in("id", ids),
+    supabase.from("paper_mirror_events").select("position_id, stop_price").eq("mode", mode).in("action", ["plan_claim", "plan_open"]).in("position_id", ids).order("created_at", { ascending: true }),
+  ]);
+  if (trades.error) errors.push(`plan trade read: ${trades.error.message}`);
+  if (bought.error) errors.push(`plan stop read: ${bought.error.message}`);
+  for (const r of (trades.error ? [] : (trades.data ?? [])) as { id: string }[]) {
+    const t = out.get(r.id);
+    if (t) t.closed = true;
+  }
+  // Oldest first, so the newest purchase's stop is the one kept.
+  for (const r of (bought.error ? [] : (bought.data ?? [])) as { position_id: string; stop_price: unknown }[]) {
+    const t = out.get(r.position_id);
+    if (t && num(r.stop_price) > 0) t.stop = num(r.stop_price);
+  }
+  return out;
 }
 
 async function restTakeProfit(creds: AlpacaCreds, symbol: string, qty: number, avg: number, clientOrderId: string, gain: number): Promise<{ order: AlpacaOrder; tp: number }> {
@@ -596,9 +780,12 @@ export async function optionPlanPass(
   const toClose = (clock.nextClose - now) / 60_000;
   const today = nyDate(now);
   const weekday = nyWeekday(now);
+  // Before the orders are read, so a buy found here is among them.
+  const unaccounted = await accountForBuys(supabase, creds, mode, now, deadline, result.errors);
   const equity = num(account.equity);
   const dayTrades = num(account.daytrade_count ?? NaN);
-  const recent = await listOrders(creds, { since: new Date(now - 30 * 86_400_000), maxPages: 1 });
+  // A contract is known as the plan's by its buy, so the read reaches past the longest hold.
+  const recent = await listOrders(creds, { since: new Date(now - ORDER_LOOKBACK_DAYS * 86_400_000), maxPages: 4 });
   const optionsBp = num((account as unknown as { options_buying_power?: string }).options_buying_power);
   const brokerCash = Number.isFinite(optionsBp) ? Math.min(num(account.cash), optionsBp) : num(account.cash);
   // Live is a cash account: a buy spends settled cash only (lib/brokers/settled-cash.ts).
@@ -618,6 +805,12 @@ export async function optionPlanPass(
   const boughtToday = new Set(planBuys.filter((o) => { const t = boughtAt(o); return t != null && nyDate(Date.parse(t)) === today; }).map((o) => o.symbol));
   const tradeIdFor = (symbol: string) => planTradeId(planBuys.find((o) => o.symbol === symbol)?.client_order_id);
   const lineById = new Map(lines.map((l) => [l.positionId, l]));
+  const contractSide = (symbol: string): "long" | "short" => (parseOccSymbol(symbol)?.type === "put" ? "short" : "long");
+  // A line on the other side is a different setup under the same id, not this contract's.
+  const lineFor = (symbol: string) => {
+    const l = lineById.get(tradeIdFor(symbol) ?? "");
+    return l && l.side === contractSide(symbol) ? l : undefined;
+  };
   let open = await getOpenOrdersNested(creds);
   const restingSells = (symbol: string) => open.filter((o) => o.symbol === symbol && o.side === "sell");
 
@@ -633,6 +826,8 @@ export async function optionPlanPass(
     if (error) result.errors.push(`plan break-even read: ${error.message}`);
     for (const r of data ?? []) armed.add(r.position_id as string);
   }
+
+  const withoutLine = await readTradesWithoutLine(supabase, mode, held.filter((p) => !lineFor(p.symbol)).map((p) => tradeIdFor(p.symbol)).filter((x): x is string => !!x), result.errors);
 
   // The member's own holds (lib/brokers/live-overrides.ts): live only, and
   // only under a standing loss cap, which the minute guard enforces.
@@ -659,11 +854,15 @@ export async function optionPlanPass(
   };
   const plans = held.map((p) => {
     const id = tradeIdFor(p.symbol);
-    const line = id ? lineById.get(id) : undefined;
+    const line = lineFor(p.symbol);
+    const gone = line || !id ? undefined : withoutLine.get(id);
     const avg = num(p.avg_entry_price);
     const current = valueOf(p);
     const u = parseOccSymbol(p.symbol)?.underlying ?? "";
-    const stock = line ? { side: line.side, price: num(ranges.get(u)?.price), stop: line.stop, tp1: line.tp1 } : null;
+    const price = num(ranges.get(u)?.price);
+    const stock = line
+      ? { side: line.side, price, stop: line.stop, tp1: line.tp1 }
+      : gone?.closed ? null : { side: contractSide(p.symbol), price, stop: gone?.stop ?? null, tp1: null };
     const expiration = parseOccSymbol(p.symbol)?.expiration;
     const expiresToday = expiration === today;
     const daysToExpiry = expiration ? weekdaysToExpiry(today, expiration) : undefined;
@@ -749,6 +948,10 @@ export async function optionPlanPass(
   // can't see it: a run that sold buys nothing, and the next run reads it.
   if (sold.size > 0) {
     result.held.push("plan: sold this run; the next run decides any entry on fresh orders.");
+    return result;
+  }
+  if (unaccounted) {
+    result.held.push(`plan: ${unaccounted}`);
     return result;
   }
   // One day trade kept for each contract bought today with no sell resting,
@@ -863,7 +1066,7 @@ export async function optionPlanPass(
       const perDay = expectedMove ? await dailyRange(sym, now).catch(() => null) : null;
       const c = chooseLiveContract(chain, {
         underlying: sym, type, underlyingPrice: price, budget, today, minDays, maxDays: OPTION_PLAN.maxDays,
-        maxSpreadFrac: planSpreadLimit(budget, exitRule), openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
+        maxSpreadFrac: planSpreadLimit(budget, exitRule), maxPremium: OPTION_PLAN.maxPremium[type], openInterest: oi, minOpenInterest: OPTION_PLAN.minOpenInterest, minDelta: equity >= OPTION_PLAN.deltaFloorEquity ? OPTION_PLAN.minDelta : undefined,
         ...(expectedMove ? { expectedMove: { perDay: perDay ?? NaN } } : { strikeTarget: l.tp1 }),
       });
       if ("reason" in c) {
@@ -871,42 +1074,31 @@ export async function optionPlanPass(
         continue;
       }
       if (Date.now() > deadline) break;
-      // Written before the order goes out: a contract the broker filled but whose
-      // reply was lost still marks its paper trade as copied
+      // Written before the order goes out, on both accounts, so an order whose
+      // reply is lost is looked up by its own reference and never bought twice
+      // (`accountForBuys`). On live it also marks the paper trade as copied
       // (`lib/trade/exit-manager-sim.ts#copiedLive`). Not written: no order.
-      if (mode === "live") {
-        await logEvent(supabase, {
-          position_id: l.positionId, symbol: c.symbol, side: "long", action: "plan_claim", qty: c.qty, sim_price: c.ask, stop_price: l.stop,
-          broker_order_id: null, status: "sending", note: `${sym}: about to buy ${c.qty} at up to ${c.limitPrice}.`,
-        }, mode);
-      }
-      const order = (await placeOrder(creds, { symbol: c.symbol, side: "buy", qty: c.qty, type: "limit", limitPrice: c.limitPrice, timeInForce: "day", clientOrderId: `${CLIENT_PREFIX}${l.positionId}-${now}` })) as AlpacaOrder;
-      result.placed++;
-      let s = await settle(creds, order.id);
-      if (!DONE.includes(s.status)) {
-        await cancelOrder(creds, order.id).catch(() => undefined);
-        s = await settle(creds, order.id);
-      }
-      await logEvent(supabase, {
-        position_id: l.positionId, symbol: c.symbol, side: "long", action: "plan_open", qty: c.qty, sim_price: c.ask, stop_price: l.stop,
-        broker_order_id: order.id, status: s.status,
+      const claim: BuyClaim = {
+        position_id: l.positionId, symbol: c.symbol, qty: c.qty, sim_price: c.ask, stop_price: l.stop, client_order_id: `${CLIENT_PREFIX}${l.positionId}-${now}`,
         note: `${sym} ${l.side} (${l.score}/9) at ${price}, stop ${l.stop}, TP1 ${l.tp1 ?? "none"}; ${type} ${c.strike} ${c.expiration}, limit ${c.limitPrice} (budget $${budget.toFixed(2)}).`,
-        ...fills(s),
-      }, mode);
-      const got = num(s.filled_qty);
-      // Live: every filled buy carries its own loss cap at the plan's cut (half
-      // the premium paid), so the minute guard (`live-loss-guard.ts`) holds the
-      // loss between the plan's half-hourly runs (owner, 2026-12-09: "This $50
-      // is all you get. So it must be traded precisely"). The member may change
-      // or lift it on the Automation page.
-      const paid = num(s.filled_avg_price);
-      if (mode === "live" && got > 0 && paid > 0) {
-        const capDollars = autoLossCap(paid, got);
-        await logEvent(supabase, {
-          position_id: l.positionId, symbol: c.symbol, side: "long", action: "plan_loss_cap", qty: got, sim_price: null, stop_price: capDollars,
-          broker_order_id: null, status: "active", note: `Automatic loss cap: half the premium paid ($${capDollars.toFixed(2)} on ${got} at ${paid}).`,
-        }, mode).catch((e) => result.errors.push(`plan loss cap ${c.symbol}: ${e instanceof Error ? e.message : String(e)}`));
+      };
+      await logEvent(supabase, { ...claim, side: "long", action: "plan_claim", broker_order_id: null, status: "sending" }, mode);
+      let order: AlpacaOrder;
+      try {
+        order = (await placeOrder(creds, { symbol: c.symbol, side: "buy", qty: c.qty, type: "limit", limitPrice: c.limitPrice, timeInForce: "day", clientOrderId: claim.client_order_id })) as AlpacaOrder;
+      } catch (err) {
+        const sent = await findSentOrder(creds, claim.client_order_id);
+        if (!sent) throw err;
+        order = sent;
       }
+      result.placed++;
+      const s = await finishBuy(creds, order.id);
+      if (!DONE.includes(s.status)) {
+        result.held.push(`plan: ${c.symbol}: the order is still ${s.status} at the broker; nothing more is bought until it is accounted for.`);
+        return result;
+      }
+      await recordBuy(supabase, mode, claim, s, claim.note ?? "");
+      const got = num(s.filled_qty);
       // Bought today: its take-profit rests today only with a day trade to spare beyond the reserve.
       // The tested exit rests none: it sells at the close.
       if (exitRule !== "tested" && got > 0 && free >= 1 + OPTION_PLAN.dayTradeReserve) {
