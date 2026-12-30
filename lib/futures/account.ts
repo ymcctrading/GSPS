@@ -329,7 +329,7 @@ export class PracticeAccount {
   private touched({ trade, month }: HeldTrade, i: number): boolean {
     const { high, low } = month.levels[trade.side];
     if (low[i] <= month.exitLevel(this.system, trade.side, i)) return true;
-    return trade.units.some((u) => low[i] <= u.stop) || (trade.canAdd && high[i] >= trade.nextAdd);
+    return trade.units.some((u) => low[i] <= trade.stopPrice(u)) || (trade.canAdd && high[i] >= trade.nextAdd);
   }
 
   private walkHours(date: string): void {
@@ -356,7 +356,7 @@ export class PracticeAccount {
     // 1. Exits. A cut to the account size counts at once.
     eachHeld((held, w, bar) => {
       const channel = held.month.exitLevel(this.system, held.trade.side, w.i);
-      for (const out of held.trade.takeExits(bar, channel, held.month.tick)) {
+      for (const out of held.trade.takeExits(bar, channel)) {
         this.bookExit(w.symbol, held, out.unit, out.fill, out.reason, date);
       }
       if (this.dropIfEmpty(w.symbol)) leftThisHour.set(w.symbol, held.trade.side);
@@ -386,7 +386,7 @@ export class PracticeAccount {
     // 4. The worst case for units bought, or stops raised, inside this hour.
     eachHeld((held, w, bar) => {
       const channel = held.month.exitLevel(this.system, held.trade.side, w.i);
-      for (const out of held.trade.takeWorstCase(bar, channel, held.month.tick)) {
+      for (const out of held.trade.takeWorstCase(bar, channel)) {
         this.bookExit(w.symbol, held, out.unit, out.fill, out.reason, date);
       }
       this.dropIfEmpty(w.symbol);
@@ -445,7 +445,7 @@ export class PracticeAccount {
     const contracts = this.contractsAllowed(w, side, "entry", date);
     if (contracts === 0) return null;
     this.lastTradeId += 1;
-    const trade = new Trade(side, w.month.mondayN[w.i], date, this.lastTradeId);
+    const trade = new Trade(side, w.month.mondayN[w.i], date, w.month.tick, this.lastTradeId);
     const held = { trade, month: w.month };
     this.held.set(w.symbol, held);
     this.payCommission(trade.addUnit(buyFill(bar.open, level, w.month.tick), contracts, date), contracts);
@@ -491,7 +491,7 @@ export class PracticeAccount {
       unit.fill = newClose + next.tick;
       this.payCommission(unit, 2 * unit.contracts);
     }
-    trade.shift(newClose - oldClose);
+    trade.shift(newClose - oldClose, next.tick);
     held.month = next;
   }
 

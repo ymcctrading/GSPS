@@ -86,7 +86,7 @@ describe("N and unit size", () => {
 
 describe("entries, adds and stops", () => {
   const ladder = (side: "long" | "short", quoted: number[]) => {
-    const trade = new Trade(side, 1.2, "2010-01-04");
+    const trade = new Trade(side, 1.2, "2010-01-04", 0.01);
     const s = side === "long" ? 1 : -1;
     for (const x of quoted) trade.addUnit(s * x, 1, "2010-01-04");
     return trade.units.map((u) => round(s * u.stop));
@@ -108,6 +108,30 @@ describe("entries, adds and stops", () => {
     expect(stops(a)).toEqual([26.51, 26.52]);
   });
 
+  it("puts adds and stops at the first real price at or past the level: buys up, sells down (section 8)", () => {
+    const long = new Trade("long", 2.5, "2010-01-04", 0.1);
+    long.addUnit(310, 1, "2010-01-04");
+    expect([long.nextAdd, long.stopPrice(long.units[0])]).toEqual([311.3, 305]);
+    long.addUnit(311.3, 1, "2010-01-04");
+    expect(long.units.map((u) => long.stopPrice(u))).toEqual([306.2, 306.3]); // 306.25 rounds down
+    const short = new Trade("short", 2.5, "2010-01-04", 0.1);
+    short.addUnit(-310, 1, "2010-01-04");
+    short.shift(-0.05, 0.1);
+    expect([-short.nextAdd, -short.stopPrice(short.units[0])]).toEqual([308.8, 315.1]); // sells 308.80, buys 315.05
+  });
+
+  it("leaves a level that is already a real price where it is, in every market", () => {
+    for (const { tick } of FUTURES_MARKETS) {
+      for (let k = 3000; k < 3200; k++) {
+        const price = Number((k * tick).toFixed(10));
+        const trade = new Trade("long", 2 * tick, "2010-01-04", tick);
+        trade.addUnit(price, 1, "2010-01-04"); // N is two ticks: the add is one tick up, the stop four down
+        expect(trade.nextAdd).toBe(Number(((k + 1) * tick).toFixed(10)));
+        expect(trade.stopPrice(trade.units[0])).toBe(Number(((k - 4) * tick).toFixed(10)));
+      }
+    }
+  });
+
   it("needs one tick beyond the high, no more (R-17)", () => {
     expect(fills(crude("S2", [[28, 28.29, 27.95, 28.2]]))).toEqual([]);
     expect(fills(crude("S2", [[28, 28.3, 27.95, 28.2]]))).toEqual([28.31]);
@@ -123,7 +147,7 @@ describe("entries, adds and stops", () => {
     const { trade, month: held } = a.held.get("CL")!;
     const n = held.mondayN.at(-1)!;
     expect(n).toBeLessThan(1.1);
-    expect(trade.units[1].fill).toBeCloseTo(28.31 + 0.5 * n + 0.01, 9);
+    expect(trade.units[1].fill).toBeCloseTo(Math.ceil((28.31 + 0.5 * n) * 100) / 100 + 0.01, 9);
     expect(trade.units[0].stop).toBeCloseTo(28.31 - 2.4 + 0.5 * n, 9);
     expect(trade.units.map((u) => u.contracts)).toEqual([8, unitContracts(1_000_000, n, 1000)]);
     expect(trade.units[1].contracts).toBeGreaterThan(8);
