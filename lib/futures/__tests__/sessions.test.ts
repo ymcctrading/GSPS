@@ -112,6 +112,25 @@ describe("a finished day", () => {
     expect(contract.volume).toEqual([500, 20]);
   });
 
+  it.each([NaN, Infinity, -5, 0])("counts the hours' volume when the daily row says %s", (volume) => {
+    const { contract } = clean([day("2026-12-01", 70, 71, 69.9, 70.75, volume)], hours);
+    expect(contract.volume).toEqual([20]);
+  });
+
+  it("counts a missing volume as none when no hour has one", () => {
+    const { contract } = clean([day("2026-12-01", 70, 71, 69.9, 70.75, NaN)], hours.map((h) => ({ ...h, volume: NaN })));
+    expect(contract.volume).toEqual([0]);
+  });
+
+  it("puts days and hours in order, whatever order they arrive in", () => {
+    const days = [day("2026-12-01", 70, 71, 69.9, 70.75), day("2026-12-02", 70, 71, 69.9, 70.75, 90)];
+    const later = hours.map((h) => ({ ...h, time: h.time + 86_400 }));
+    const sorted = clean(days, [...hours, ...later]);
+    const shuffled = clean([...days].reverse(), [...later, ...hours].reverse());
+    expect(shuffled.contract).toEqual(sorted.contract);
+    expect(shuffled.contract.hours![0]!.map((h) => h.open)).toEqual([70, 70.2]);
+  });
+
   it("ignores blank rows, and the latest quote the feed adds at the end", () => {
     const { contract } = clean(
       [day("2026-12-01", 70, 71, 69.9, 70.75), day("2026-12-02", 0, 0, 0, 70.9, 0)],

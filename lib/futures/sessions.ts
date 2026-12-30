@@ -106,7 +106,7 @@ function clean<T extends FeedPrices>(row: T, tick: number): T | null {
     high: onTick(high, tick),
     low: onTick(low, tick),
     close: onTick(close, tick),
-    volume: Number.isFinite(row.volume) ? row.volume : 0,
+    volume: row.volume > 0 && Number.isFinite(row.volume) ? row.volume : 0,
   };
   return out.low <= out.open && out.open <= out.high && out.low <= out.high ? out : null;
 }
@@ -198,8 +198,8 @@ export function cleanMonth(
     contract.high.push(useHours ? high : day!.high);
     contract.low.push(useHours ? low : day!.low);
     contract.close.push(day ? day.close : bars.at(-1)![1].close);
-    // Until it is updated overnight, the newest daily row repeats the day before's volume.
-    const stale = day !== undefined && day.volume === lastDailyVolume && traded > 0;
+    // The daily volume can be missing, and until it is updated overnight the newest row repeats the day before's.
+    const stale = day !== undefined && (day.volume === 0 || day.volume === lastDailyVolume) && traded > 0;
     contract.volume.push(day && !stale ? day.volume : traded);
     if (day) lastDailyVolume = day.volume;
     contract.hours!.push(
