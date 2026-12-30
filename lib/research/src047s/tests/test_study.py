@@ -80,6 +80,21 @@ def test_rolling_one_market_leaves_the_others_alone(got):
     assert e.closed == pytest.approx(1_000_000 + sum(t["pnl"] for t in e.trades))
 
 
+def test_random_trades_roll_on_both_sides(got):
+    for side in (0, 1):
+        held = {s: [(side, h) for _, h in rows] for s, rows in got["held"].items()}
+        runs = [study.RandomEngine(got["uni"], control.Config(system="S2"), study.random_schedule(held, got["cals"], q)).run()
+                for q in range(3)]
+        assert {t["dir"] for e in runs for t in e.trades} == {1 - 2 * side}
+        assert any(x["taken"] for e in runs for x in e.rolls)
+
+
+def test_holding_time_starts_the_session_after_entry():
+    c = [dt.date(2020, 1, k) for k in (6, 7, 8, 9)]
+    rows = [{"symbol": "A", "side": 0, "entry": c[0], "exit": c[2]}, {"symbol": "A", "side": 1, "entry": c[3], "exit": c[3]}]
+    assert study.held_for(rows, {"A": c}) == {"A": [(0, 2), (1, 0)]}
+
+
 def test_measures():
     ds = [dt.date(2020, 1, 1), dt.date(2021, 1, 1)]
     assert study.romdd(ds, np.array([100.0, 0.0])) == -math.inf

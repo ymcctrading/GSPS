@@ -107,6 +107,12 @@ def test_swings_match_a_second_writing_of_the_rules(seed):
         assert name[s] == s2 and np.array_equal([p, v], [p2, v2], equal_nan=True)
 
 
+def test_w06_a_leg_starts_the_day_after_the_level_before_it():
+    rows = G1 + [(21.5, 19), (21, 18), (30, 10), (24, 12), (25, 13), (26, 14)]
+    assert swings(rows)[-1][0] == UP and swings(rows)[-1][2] == 10
+    assert swings(rows + [(25, 13), (24, 12)])[-1][:2] == (DOWN, 26)                   # not 30, the high of the valley's day
+
+
 # ---- trend (GT-05 to GT-07) --------------------------------------------------------------------------------------
 def test_gt05_gt06_trend_turns_one_tick_past_the_peak_not_at_it():
     assert ready(G4 + [(24.5, 22)]).trend[-1] == UP
@@ -178,6 +184,20 @@ def test_a09_an_hour_through_both_levels_only_exits():
     assert e.pos["CL"].side == 1                                                        # two hours: the order is known
 
 
+def test_reading_4_the_old_trend_is_over_after_an_hour_through_both_levels():
+    both = CLIMB + [(24.9, 25.1, 23.1, 24.0)]
+    r = run(both).u.m["CL"].contracts[0]
+    assert r.trend[-2:] == [UP, DOWN]
+    e = run(both + [(24.0, 25.2, 23.9, 25.1)])                                         # so passing the peak is a new trend change
+    assert e.pos["CL"].side == 0 and round(e.pos["CL"].units[0].fill, 6) == 25.01
+
+
+def test_reading_2_every_trend_change_is_tried_and_every_refusal_logged():
+    hours = [(23.5, 24.1, 23.4), (24.0, 24.0, 19.4), (19.7, 24.1, 19.6)]
+    e = run([(23.5, 24.1, 19.4, 24.0)], bars={0: hours}, start_equity=1000.0)
+    assert [(x["dir"], x["reason"]) for x in e.skips] == [(1, "zero_contracts"), (-1, "zero_contracts"), (1, "zero_contracts")]
+
+
 def test_a07_a_stopped_trade_waits_for_the_next_trend_change():
     fall = [(23.5, 24.05, 23.4, 24.0), (21.0, 21.1, 19.6, 20.8)]                      # through the stop, not the valley
     e = run(fall + [(23.0, 25.5, 22.9, 25.4)])
@@ -189,7 +209,11 @@ def test_a07_a_stopped_trade_waits_for_the_next_trend_change():
 def test_a06_adds_and_stops_are_the_controls():
     p = run([(23.5, 28.5, 23.4, 28.4)]).pos["CL"]
     f = [u.fill for u in p.units]
-    assert len(f) == 4 and np.allclose(np.diff(f), p.n / 2) and all(u.stop == pytest.approx(f[-1] - 2 * p.n) for u in p.units)
+    want = [24.01]                                                                      # each add at the first real price past 1/2 N
+    for _ in range(3):
+        want.append(math.ceil(round((want[-1] + p.n / 2) * 100, 6)) / 100)
+    assert np.allclose(f, want) and all(p.stop_price(u) == pytest.approx(math.floor(round(u.stop * 100, 6)) / 100) for u in p.units)
+    assert p.units[-1].stop == pytest.approx(f[-1] - 2 * p.n)
 
 
 def test_a08_no_skip_after_a_winner_and_a_config_of_its_own():

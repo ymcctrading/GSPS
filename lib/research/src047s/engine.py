@@ -43,7 +43,8 @@ class Engine(control.Engine):
 
     def _wanted(self, sym, r, i, k, d, blocked, sides, closed):
         """Entry this bar: only the hour the trend turns (A-01, A-07). The trade that turns a position round goes on the
-        month that was held (A-03, A-04); any other uses the month the control would pick for that side."""
+        month that was held (A-03, A-04); any other uses the month the control would pick for that side. A side refused earlier the same day may be tried again:
+        a new trend change is a new signal, so `blocked` isn't read."""
         at = (d, r.bars(i, 0)[k][0])
         held = None if closed is None else self._left[sym]
         if held is not None and (at in held.both or held.turns.get(at) == 1 - closed):
@@ -54,7 +55,7 @@ class Engine(control.Engine):
             self._refuse(d, sym, sides[0], "both_levels_same_hour", "entry")
             return None
         s = r.turns.get(at)
-        if s is None or s not in sides or s in blocked or s == closed:
+        if s is None or s not in sides or s == closed:
             return None
         if days_left(d, r.c.deadline) < 4:                                    # the control opens nothing this late
             self._refuse(d, sym, s, "month_ending", "entry")
