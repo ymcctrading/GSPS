@@ -41,6 +41,7 @@
 
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { TIER_ORDER, type PlatformTier } from "@/lib/tiers";
+import { TIER_PAPER_FIGURES } from "@/lib/demo/tierFigures";
 
 export type PracticeSlug = "novice" | "pro" | "expert" | "wall-street";
 
@@ -64,9 +65,6 @@ export const PRACTICE_TIERS: readonly PracticeTier[] = [
   { tier: "INVESTOR_MODE", slug: "expert", label: "Expert", email: "practice-expert@gsps.invalid" },
   { tier: "SYSTEM_MASTERY", slug: "wall-street", label: "Wall Street", email: "practice-wall-street@gsps.invalid" },
 ];
-
-/** Paper cash a new practice account starts with, as the original demo did. */
-export const PRACTICE_STARTING_CASH = 100_000;
 
 /** Accepts a slug ("wall-street") or the enum ("SYSTEM_MASTERY"). */
 export function practiceTierFrom(value: string | null | undefined): PracticeTier | null {
@@ -222,10 +220,11 @@ export async function ensurePracticeAccount(
     if (profileError) throw new Error(`practice account ${practice.slug}: ${profileError.message}`);
   }
 
+  const startingCash = TIER_PAPER_FIGURES[practice.tier].startingCash;
   // Never overwrites an existing balance: a conflict leaves the row alone.
   const { error: accountError } = await service
     .from("paper_accounts")
-    .upsert({ user_id: userId, cash: PRACTICE_STARTING_CASH }, { onConflict: "user_id", ignoreDuplicates: true });
+    .upsert({ user_id: userId, cash: startingCash, starting_cash: startingCash }, { onConflict: "user_id", ignoreDuplicates: true });
   if (accountError) throw new Error(`practice account ${practice.slug}: ${accountError.message}`);
 
   return { userId, email };

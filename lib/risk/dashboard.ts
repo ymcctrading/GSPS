@@ -373,5 +373,5 @@ export async function readRiskDashboard(
     ownerTest: await isOwnerUserId(userId),
   });
 
-  return { ...summary, startingCapital: STARTING_CASH, lossSeries, drawdown30dPct };
+  return { ...summary, startingCapital: run?.paperStartingCapital ?? STARTING_CASH, lossSeries, drawdown30dPct };
 }
