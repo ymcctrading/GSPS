@@ -24,12 +24,15 @@ import { fetchSnapshot } from "@/lib/data/alpaca";
 import { getMarketDataProvider } from "@/lib/data/provider";
 import { listPracticeAccounts } from "@/lib/demo/practice";
 import { TIER_PAPER_FIGURES } from "@/lib/demo/tierFigures";
+import { getEntitlementPolicy } from "@/lib/entitlements/policy";
+import { resolveGannRulePrefs } from "@/lib/gann/traderPrefs";
 import { DEFAULT_GUIDED_POLICY, resolveGuidedCaps } from "@/lib/guided/config";
 import { barSession, etDateKey, etParts } from "@/lib/market/session";
 import { DAILY_LOSS_LIMIT_PCT } from "@/lib/risk/dailyLossLimit";
 import type { PlatformTier } from "@/lib/tiers";
 import { EXECUTION_TIMEFRAME } from "@/lib/timeframe";
 import { DEFAULT_COST_PER_SHARE_USD } from "@/lib/trade/friction";
+import { PROFIT_LOCK_ATR_SESSIONS, PROFIT_LOCK_KEEP, PROFIT_LOCK_MIN_ABOVE_FILL } from "@/lib/trade/profit-lock";
 import { LIVE_EXIT_RULE } from "@/lib/trade/protocol-exit";
 import type { AssetClass, Bar } from "@/lib/types";
 
@@ -47,7 +50,7 @@ const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** pl
 /* ------------------------------------------------------------------ rules */
 
 /** Everything that decides what this account trades and how much. */
-async function readTierRules(service: SupabaseClient, userId: string, tier: PlatformTier): Promise<Record<string, unknown>> {
+export async function readTierRules(service: SupabaseClient, userId: string, tier: PlatformTier): Promise<Record<string, unknown>> {
   const [settings, manager, account] = await Promise.all([
     service.from("settings").select("prefs").eq("user_id", userId).maybeSingle(),
     service
@@ -59,6 +62,8 @@ async function readTierRules(service: SupabaseClient, userId: string, tier: Plat
   ]);
   const failed = settings.error ?? manager.error ?? account.error;
   if (failed) throw new Error(failed.message);
+  const prefs = (settings.data as { prefs?: unknown } | null)?.prefs ?? null;
+  const tradeRules = resolveGannRulePrefs(prefs);
   return {
     tier,
     strategyVersion: STORED_STRATEGY_VERSION,
@@ -66,8 +71,17 @@ async function readTierRules(service: SupabaseClient, userId: string, tier: Plat
     strategies: STRATEGY_REGISTRY,
     executionTimeframe: EXECUTION_TIMEFRAME,
     exitRule: LIVE_EXIT_RULE,
+    // The raised stop on the auto-trader's stock buys (lib/trade/profit-lock.ts).
+    raisedStop: {
+      start: getEntitlementPolicy(tier).profitLockStart,
+      keep: PROFIT_LOCK_KEEP,
+      minAboveFill: PROFIT_LOCK_MIN_ABOVE_FILL,
+      atrSessions: PROFIT_LOCK_ATR_SESSIONS,
+    },
+    protectProfits: tradeRules.protectProfits,
+    autoOrderRoundNumbers: tradeRules.autoOrderRoundNumbers,
     guidedPolicy: DEFAULT_GUIDED_POLICY,
-    guidedCaps: resolveGuidedCaps((settings.data as { prefs?: unknown } | null)?.prefs ?? null),
+    guidedCaps: resolveGuidedCaps(prefs),
     manager: manager.data ?? null,
     startingCash: num((account.data as { starting_cash?: unknown } | null)?.starting_cash),
     figures: TIER_PAPER_FIGURES[tier],
@@ -210,6 +224,7 @@ interface ExitPlanRow {
   id: string; entry_order_id: string | null; stop_loss: number | string; take_profit_1: number | string; master_profit: number | string | null;
   applied_stop: number | string | null; applied_stop_reason: string | null; scale_out_fill_price: number | string | null;
   master_fill_price: number | string | null; runner_fill_price: number | string | null; lots: unknown; created_at: string;
+  profit_lock?: unknown; stop_without_lock?: number | string | null;
 }
 
 /** The sample in force at a moment: the latest one opened by then. */
@@ -467,6 +482,8 @@ async function recordClosedTrades(service: SupabaseClient, userId: string, tier:
               masterFill: num(exit.master_fill_price),
               runnerFill: num(exit.runner_fill_price),
               lots: exit.lots ?? null,
+              raisedStop: exit.profit_lock ?? null,
+              stopWithoutRaise: num(exit.stop_without_lock),
             }
           : { logged: log.exit_condition },
         gross_pl: gross,

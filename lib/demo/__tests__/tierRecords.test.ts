@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Bar } from "@/lib/types";
 import { TIER_PAPER_FIGURES } from "@/lib/demo/tierFigures";
-import { excursions, exitReasonOf, finishTierRun, rulesHashOf, sampleAt, spyContext, startTierRun } from "@/lib/demo/tierRecords";
+import { excursions, exitReasonOf, finishTierRun, readTierRules, rulesHashOf, sampleAt, spyContext, startTierRun } from "@/lib/demo/tierRecords";
 import { paperTradingUnit } from "@/lib/trade/resting-entry-guard";
 
 const bar = (t: string, h: number, l: number, c = (h + l) / 2): Bar => ({ t, o: c, h, l, c, v: 1 });
@@ -47,6 +47,24 @@ describe("the rules hash", () => {
     expect(sampleAt(samples, "2026-12-28T11:00:00Z")).toBeNull();
     expect(sampleAt(samples, "2026-12-29T12:00:00Z")?.rules_hash).toBe("b");
     expect(sampleAt(samples, "2026-12-31T00:00:00Z")?.rules_hash).toBe("a");
+  });
+});
+
+describe("the rules an account is recorded under", () => {
+  const db = (prefs: unknown) =>
+    ({
+      from: (table: string) => {
+        const q = { select: () => q, eq: () => q, maybeSingle: () => Promise.resolve({ data: table === "settings" ? { prefs } : null, error: null }) };
+        return q;
+      },
+    }) as unknown as SupabaseClient;
+  it("carry each tier's raised stop and the account's own exit switch", async () => {
+    const novice = await readTierRules(db(null), "u", "PRACTICE");
+    const wallStreet = await readTierRules(db(null), "u", "SYSTEM_MASTERY");
+    expect(novice.raisedStop).toEqual({ start: 0.25, keep: 0.5, minAboveFill: 0.04, atrSessions: 14 });
+    expect(wallStreet.raisedStop).toMatchObject({ start: 0.5 });
+    expect(rulesHashOf({ ...novice, raisedStop: wallStreet.raisedStop })).not.toBe(rulesHashOf(novice));
+    expect(novice.protectProfits).toBe(false);
   });
 });
 
