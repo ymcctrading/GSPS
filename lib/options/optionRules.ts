@@ -24,7 +24,7 @@ import { isNarrowRange } from "@/lib/gann/breakaway";
 import { pricePoint, threePoints } from "@/lib/gann/pointScale";
 import { lastTradingDayBefore } from "@/lib/market/calendar";
 import type { Bar } from "@/lib/types";
-import type { OptionType } from "@/lib/options/optionTiming";
+import { SIGNAL_SESSIONS, type OptionType } from "@/lib/options/optionTiming";
 
 export type OptionPolicy = "standard" | "owner_live";
 
@@ -66,30 +66,34 @@ export function optionBudget(account: { equity: number; cash: number }, policy: 
 }
 
 /** Rule 12: 0 is the best price band, null is a stock not to buy options on. */
-export function optionPriceRank(price: number, crossedLongRange: boolean): number | null {
+export function optionPriceRank(price: number, type: OptionType, crossedLongRange: boolean): number | null {
   if (!(price > 0) || !Number.isFinite(price)) return null;
   if (price >= 75 && price <= 150) return 0;
   if (price > 150) return 1;
   if (price >= 36) return 2;
   if (price >= OPTION_RULES.lowPrice) return 3;
-  return crossedLongRange ? 4 : null;
+  // The range is crossed upward, so it lets a call through and never a put.
+  return type === "call" && crossedLongRange ? 4 : null;
 }
 
 /**
  * Rule 12's exception for a low-priced stock: 2 or more years in a narrow
- * range (`isNarrowRange`), and the latest close the first 3 points above it.
+ * range (`isNarrowRange`), a first close 3 points above it in the last
+ * `SIGNAL_SESSIONS` sessions, and still above it.
  * `closedDaily` is completed sessions.
  */
 export function crossedLongRange(closedDaily: readonly Bar[]): boolean {
-  const last = closedDaily[closedDaily.length - 1];
-  if (!last) return false;
-  const start = new Date(last.t);
-  start.setUTCFullYear(start.getUTCFullYear() - OPTION_RULES.severalYears);
-  if (!(Date.parse(closedDaily[0].t) <= start.getTime())) return false;
-  const range = closedDaily.slice(0, -1).filter((b) => Date.parse(b.t) >= start.getTime());
-  if (!isNarrowRange(range)) return false;
-  const top = Math.max(...range.map((b) => b.h));
-  return last.c > top + threePoints(top);
+  const n = closedDaily.length;
+  for (let k = n - 1; k >= Math.max(1, n - SIGNAL_SESSIONS); k--) {
+    const start = new Date(closedDaily[k].t);
+    start.setUTCFullYear(start.getUTCFullYear() - OPTION_RULES.severalYears);
+    if (!(Date.parse(closedDaily[0].t) <= start.getTime())) return false;
+    const range = closedDaily.slice(0, k).filter((b) => Date.parse(b.t) >= start.getTime());
+    if (!isNarrowRange(range)) continue;
+    const top = Math.max(...range.map((b) => b.h));
+    if (closedDaily[k].c > top + threePoints(top) && closedDaily[n - 1].c > top) return true;
+  }
+  return false;
 }
 
 export interface OptionQuote {
@@ -193,11 +197,12 @@ export type OptionExitReason = "last_day" | "trend_turned" | "stock_stop" | "pro
  * Rule 16 and C3: the stock's main trend has turned against the option since
  * it was bought. `trends` is the main trend at the entry and after each month
  * closed since, oldest first. A put bought at a top while the trend was still
- * up is not sold for that: the trend must turn, not merely be against it.
+ * up is not sold for that: the trend must turn, not merely be against it. An
+ * unread month (null) is not a turn: a reading in the option's favour must come first.
  */
 export function trendTurnedAgainst(type: OptionType, trends: readonly ("bullish" | "bearish" | null)[]): boolean {
   const against = type === "call" ? "bearish" : "bullish";
-  return trends.length > 1 && trends[trends.length - 1] === against && trends.some((t) => t !== against);
+  return trends[trends.length - 1] === against && trends.some((t) => t !== null && t !== against);
 }
 
 /** Whether protection has begun: rule 18 (10 points past the strike) or C13 (up by half the cost). Once begun the caller keeps it on. */
@@ -209,7 +214,11 @@ export function profitProtection(p: { type: OptionType; strike: number; stockPri
   };
 }
 
-/** C13: the stop raised under each higher daily bottom (lowered over each lower top for a put), never loosened. */
+/**
+ * C13: the stop raised under each higher daily bottom (lowered over each lower
+ * top for a put), never loosened. Engineering choice: a daily bottom is every
+ * closed day's low, not only a swing's, so the stop is a close one.
+ */
 export function raisedOptionStop(type: OptionType, stop: number | null, closedSinceProtected: readonly Pick<Bar, "h" | "l">[]): number | null {
   return closedSinceProtected.reduce<number | null>((s, b) => {
     const level = type === "call" ? b.l : b.h;
@@ -228,8 +237,11 @@ export function optionExit(p: {
   /** The option's current quote; null when unread, which never sells on price. */
   quote: { bid: number; ask: number } | null;
   stockPrice: number | null;
-  /** The plan's stop on the stock. */
-  planStop: number | null;
+  /**
+   * The platform's stop on the stock as it stands now, already moved up behind
+   * the price. Never the entry-day value: that one would protect no profit.
+   */
+  currentStop: number | null;
   /** From `raisedOptionStop`, once C13's protection has begun. */
   raisedStop: number | null;
   /** What `profitProtection` has ever read true since the entry. */
@@ -237,9 +249,9 @@ export function optionExit(p: {
   trendTurned: boolean;
 }): OptionExitReason | null {
   if (p.today >= lastTradingDayBefore(p.expiration)) return "last_day";
-  // The plan's stop is broken at it; a raised stop only under the bottom it sits at.
+  // The stock's stop is broken at it; a raised stop only under the bottom it sits at.
   const price = p.stockPrice != null && p.stockPrice > 0 ? p.stockPrice : null;
-  const planBroken = price !== null && p.planStop !== null && (p.type === "call" ? price <= p.planStop : price >= p.planStop);
+  const planBroken = price !== null && p.currentStop !== null && (p.type === "call" ? price <= p.currentStop : price >= p.currentStop);
   const raisedBroken = price !== null && p.raisedStop !== null && (p.type === "call" ? price < p.raisedStop : price > p.raisedStop);
   if (p.policy === "owner_live" && planBroken) return "stock_stop";
   if ((p.protectedBy.stock || p.protectedBy.option) && planBroken) return "protected_stop";

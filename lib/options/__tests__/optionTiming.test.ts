@@ -47,7 +47,11 @@ describe("old level crossed (rule 6)", () => {
 });
 
 describe("third turn (rule 7)", () => {
-  both("buys a third, higher bottom that turns up", "third_turn", path(112, [[8, 100], [8, 110], [8, 101], [8, 110], [5, 104], [4, 106]]), true);
+  it("buys a put on a third, lower top that turns down, and no call on the turn alone", () => {
+    const bars = path(112, [[8, 100], [8, 110], [8, 101], [8, 110], [5, 104], [4, 106]]);
+    expect(rules(flip(bars), "put")).toContain("third_turn");
+    expect(rules(bars, "call")).not.toContain("third_turn");
+  });
   both("does not buy a third bottom that is lower", "third_turn", path(112, [[8, 100], [8, 110], [8, 101], [8, 110], [8, 99], [4, 101]]), false);
   both("buys the close over the last top after a second higher bottom", "third_turn", path(112, [[8, 100], [14, 110], [10, 103], [8, 111.5]]), true);
   both("waits while the last top still stands", "third_turn", path(112, [[8, 100], [14, 110], [10, 103], [6, 108]]), false);
@@ -61,6 +65,7 @@ describe("months at one level (rule 8)", () => {
 
 describe("pullback to the old level (rule 9)", () => {
   both("buys the pullback that holds", "pullback_to_level", path(95, [[6, 100], [12, 92], [16, 112], [8, 101]]), true);
+  both("not when the top was under 4 weeks old at the crossing", "pullback_to_level", path(95, [[6, 100], [6, 92], [6, 112], [8, 106], [4, 112], [6, 101]]), false);
   both("not while price is still above it", "pullback_to_level", path(95, [[6, 100], [12, 92], [16, 112], [5, 106]]), false);
   both("not once a close goes under it", "pullback_to_level", path(95, [[6, 100], [12, 92], [16, 112], [9, 99]]), false);
 });

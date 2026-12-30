@@ -18,7 +18,7 @@
  *  - rule 6's "narrow" is `isNarrowRange`, the platform's one definition;
  *  - rule 7's three tops span the same 4 weeks as its bottoms;
  *  - rule 8's range is the first swing's two ends, held on closes;
- *  - rule 9's "to the old top" is a low within 1 point of it, where the
+ *  - rule 9's old top stood 4 weeks before it was crossed, and "to the old top" is a low within 1 point of it, where the
  *    platform's own pullback entry sits.
  */
 
@@ -77,6 +77,7 @@ interface Chart {
   /** How many of `pivots` were already complete `SIGNAL_SESSIONS` sessions ago. */
   oldPivots: number;
   raw: Bar[];
+  type: OptionType;
 }
 
 const three = (v: number) => threePoints(Math.abs(v));
@@ -96,6 +97,7 @@ function chartFor(raw: Bar[], type: OptionType): Chart {
   const pivots = swingPivots(raw, THREE_DAY_CHART);
   return {
     raw,
+    type,
     bars: raw.map((b) => (sign === 1 ? { t: Date.parse(b.t), h: b.h, l: b.l, c: b.c } : { t: Date.parse(b.t), h: -b.l, l: -b.h, c: -b.c })),
     pivots: pivots.map((p) => ({ index: p.index, price: sign * p.price, kind: sign === 1 ? p.kind : p.kind === "top" ? "bottom" : "top" })),
     oldPivots: swingPivots(raw.slice(0, -SIGNAL_SESSIONS), THREE_DAY_CHART).length,
@@ -151,15 +153,16 @@ function freshCloseAbove(bars: SBar[], level: number, from: number): boolean {
 }
 
 /**
- * Rule 7. Two halves, each with its mirror: a third bottom higher than the two
- * before it that turns up (the put's: a third, lower top); and a second or
- * third higher bottom, 4 or more weeks apart, then a close above the last top.
+ * Rule 7. A call: a second or third higher bottom, 4 or more weeks apart, then
+ * a close above the last top (the put mirrors it). A put alone also has the
+ * rule's other half: a third top lower than the two before it that turns down.
+ * The call never buys on the turn by itself; its row asks for the close.
  */
-function thirdTurn({ bars, pivots, oldPivots }: Chart): number | null {
+function thirdTurn({ bars, pivots, oldPivots, type }: Chart): number | null {
   const bottoms = pivots.map((p, i) => ({ ...p, i })).filter((p) => p.kind === "bottom");
   const [a, b, c] = bottoms.slice(-3);
   if (
-    c && c.i === pivots.length - 1 && c.i >= oldPivots &&
+    type === "put" && c && c.i === pivots.length - 1 && c.i >= oldPivots &&
     c.price > a.price && c.price > b.price &&
     days(bars[a.index], bars[c.index]) >= SEVERAL_WEEKS_DAYS &&
     bars[bars.length - 1].c > c.price
@@ -202,10 +205,9 @@ function pullbackToLevel({ bars, pivots }: Chart): number | null {
   for (let i = pivots.length - 1; i >= 0; i--) {
     const p = pivots[i];
     if (p.kind !== "top") continue;
-    // An old top is one 4 or more weeks back.
-    if (days(bars[p.index], bars[n - 1]) < SEVERAL_WEEKS_DAYS) continue;
     const cross = bars.findIndex((b, k) => k > p.index && b.c > p.price + three(p.price));
-    if (cross < 0) continue;
+    // An old top is one that stood 4 or more weeks before it was crossed.
+    if (cross < 0 || days(bars[p.index], bars[cross]) < SEVERAL_WEEKS_DAYS) continue;
     const after = bars.slice(cross + 1);
     const back = after.findIndex((b) => b.l <= p.price + pricePoint(Math.abs(p.price)));
     if (back < 0 || cross + 1 + back < n - SIGNAL_SESSIONS) continue;

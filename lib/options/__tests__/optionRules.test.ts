@@ -49,8 +49,8 @@ describe("the contract (rules 1 to 4, 22, C1, C2, C6)", () => {
 
 describe("which stock and how much (rules 12 to 14)", () => {
   it("orders the price bands", () => {
-    expect([75, 150, 151, 74, 36, 35, 20].map((p) => optionPriceRank(p, false))).toEqual([0, 0, 1, 2, 2, 3, 3]);
-    expect([optionPriceRank(19, false), optionPriceRank(19, true), optionPriceRank(NaN, true)]).toEqual([null, 4, null]);
+    expect([75, 150, 151, 74, 36, 35, 20].map((p) => optionPriceRank(p, "put", false))).toEqual([0, 0, 1, 2, 2, 3, 3]);
+    expect([optionPriceRank(19, "call", false), optionPriceRank(19, "call", true), optionPriceRank(19, "put", true), optionPriceRank(NaN, "call", true)]).toEqual([null, 4, null, null]);
   });
   it("reads a crossed 2-year range on a low-priced stock", () => {
     const bars = (n: number, last: number) => {
@@ -62,6 +62,14 @@ describe("which stock and how much (rules 12 to 14)", () => {
     expect(crossedLongRange(bars(900, line + 0.01))).toBe(true);
     expect(crossedLongRange(bars(900, line - 0.01))).toBe(false);
     expect(crossedLongRange(bars(600, line + 0.01))).toBe(false);
+    const later = (days: number, close: number) => {
+      const crossed = bars(900, line + 0.01);
+      const next = Date.parse(crossed[899].t);
+      return [...crossed, ...Array.from({ length: days }, (_, i) => ({ t: new Date(next + (i + 1) * 86_400_000).toISOString(), o: close, h: close, l: close, c: close, v: 1 }))];
+    };
+    expect(crossedLongRange(later(4, line + 0.01))).toBe(true);
+    expect(crossedLongRange(later(5, line + 0.01))).toBe(false);
+    expect(crossedLongRange(later(2, 10))).toBe(false);
     expect(crossedLongRange([])).toBe(false);
   });
   it("ranks the price band first, then the gain", () => {
@@ -81,7 +89,7 @@ describe("which stock and how much (rules 12 to 14)", () => {
 describe("when to sell (rules 15 to 18, 23, C3, C13)", () => {
   const held = {
     policy: "standard" as const, type: "call" as const, today, expiration: "2027-02-05", entryPremium: 1, quote: { bid: 0.9, ask: 1 },
-    stockPrice: 100, planStop: 95, raisedStop: null, protectedBy: { stock: false, option: false }, trendTurned: false,
+    stockPrice: 100, currentStop: 95, raisedStop: null, protectedBy: { stock: false, option: false }, trendTurned: false,
   };
   it("holds a losing option under the standard policy, whatever its price or the stock's stop", () => {
     expect(optionExit({ ...held, quote: { bid: 0.01, ask: 0.02 }, stockPrice: 90 })).toBeNull();
@@ -98,6 +106,11 @@ describe("when to sell (rules 15 to 18, 23, C3, C13)", () => {
     expect(trendTurnedAgainst("put", ["bullish", "bullish"])).toBe(false);
     expect(trendTurnedAgainst("put", ["bullish", "bearish", "bullish"])).toBe(true);
     expect(trendTurnedAgainst("call", ["bearish"])).toBe(false);
+    // An unread month is not a turn.
+    expect(trendTurnedAgainst("call", ["bearish", null, "bearish"])).toBe(false);
+    expect(trendTurnedAgainst("call", [null, "bearish"])).toBe(false);
+    expect(trendTurnedAgainst("call", ["bullish", null, "bearish"])).toBe(true);
+    expect(trendTurnedAgainst("call", ["bullish", null])).toBe(false);
     expect(optionExit({ ...held, trendTurned: true })).toBe("trend_turned");
   });
   it("cuts the owner's live trade at the stop or half its cost", () => {
