@@ -21,6 +21,7 @@ This specification is the server-authoritative product contract for GSPS plans, 
 | Watch → Execute alerts | Included within capacity | Included within capacity | Included within capacity | Included within fair-use capacity |
 | Automation | No | No | No | Yes |
 | Intraday scans/movement | No | No | Yes | Yes |
+| Trendline break setups (not scored) | Confirmed at the close | Confirmed at the close | Confirmed on a 5-minute bar of the session (listed that evening until the session check is on) | Same as Expert |
 | Intraday scan refreshes/day (rolling 7 days) | 0 | 3 (10) | 5 (21) | Unlimited, fair use (automatic refresh) |
 | Backtesting | No | No | No | Yes |
 

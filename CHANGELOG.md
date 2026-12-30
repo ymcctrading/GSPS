@@ -7,6 +7,18 @@ the old `VERSAILLES_DEPLOYMENT.md`) — new entries go here instead.
 This project doesn't yet follow semantic versioning; entries are grouped by
 date.
 
+## 2026-12-29
+
+### Added
+- **Trendline breaks.** A new kind of setup on the Dashboard and on each
+  stock's own page: a stock in a long decline breaks up through its falling
+  trendline and the break is confirmed. Each gives an entry, a stop, a first
+  target and what cancels it. Novice and Pro see it confirmed at the close.
+  Expert and Wall Street get the earlier confirmation, on a 5-minute bar during
+  the session. For now every setup is checked once, each evening, so they too
+  see it that night, and each card says when it was last checked. It is not scored, nothing trades it
+  automatically, and it is labelled as unproven. Migrations 0181 to 0183.
+
 ## 2026-10-21
 
 ### Fixed

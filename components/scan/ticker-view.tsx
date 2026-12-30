@@ -32,6 +32,8 @@ import { bindCachedPlansTo, planEvent, planEventLevel, planSessionKey, readCache
 import { clearRecentCharts, rememberRecentChart } from "@/lib/charts/recent";
 import { createClient } from "@/lib/supabase/client";
 import { TickerCardPanel } from "@/components/scan/ticker-card-panel";
+import { TickerTrendlineBreaks } from "@/components/setups/trendline-breaks";
+import type { TrendlineBreakView } from "@/lib/setups/trendline/card";
 import { cardChartMarkers, cardPlanRelation, drawPlanLines, type SymbolTradeCards } from "@/lib/cards/tickerCard";
 
 /** Least time between two plan reads the price or the clock asks for. */
@@ -88,6 +90,23 @@ export function TickerView({ symbol }: { symbol: string }) {
     };
   }, [symbol]);
   const openCards = cardsFor?.symbol === symbol ? cardsFor.data : null;
+
+  // The trendline break on this stock, as the Dashboard shows it to this
+  // member (/api/setups/trendline/symbol, the same reader), kept with its symbol.
+  const [trendlineFor, setTrendlineFor] = useState<{ symbol: string; setups: TrendlineBreakView[] } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/setups/trendline/symbol?symbol=${encodeURIComponent(symbol)}`)
+      .then((res) => (res.ok ? (res.json() as Promise<{ setups?: TrendlineBreakView[] }>) : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.setups)) setTrendlineFor({ symbol, setups: data.setups });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol]);
+  const trendlineBreaks = trendlineFor?.symbol === symbol ? trendlineFor.setups : [];
 
   // Set only by the intraday alerts panel's "Trade this" link (see
   // components/scan/intraday-alerts.tsx and lib/routes.ts's tickerHref),
@@ -457,6 +476,7 @@ export function TickerView({ symbol }: { symbol: string }) {
           {openCards && (
             <TickerCardPanel symbol={symbol} data={openCards} relation={cardRelation} planState={planState} />
           )}
+          <TickerTrendlineBreaks key={symbol} views={trendlineBreaks} />
           {result && (
             <OrderTicket
               // A plan that changed side or verdict is a new plan: the ticket
