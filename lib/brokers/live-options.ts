@@ -60,7 +60,11 @@ export interface LiveContractPick {
   strike: number;
   ask: number;
   qty: number;
-  /** The most a contract may cost (per share) and keep the trade within the budget. */
+  /**
+   * The price the buy goes out at: the ask, never more. The budget only
+   * decides whether a contract is affordable and how many; it is not a price
+   * to offer (a $0.12 ask was once bid at $0.20 because the budget allowed it).
+   */
   limitPrice: number;
 }
 
@@ -71,17 +75,6 @@ const daysBetween = (fromDay: string, toDay: string) => Math.round((Date.parse(`
  * above (penny-pilot classes also take cents, which this never needs).
  */
 const coarseTick = (price: number) => (price >= 3 ? 0.1 : 0.05);
-const roundDown = (price: number, tick: number) => Number((Math.floor(price / tick + 1e-7) * tick).toFixed(2));
-
-/**
- * The most to bid without passing `price`: on the coarse tick when that still
- * covers the ask, else in cents (only a penny-pilot class quotes off the
- * nickel, so cents are valid there).
- */
-export function floorTick(price: number, ask = 0): number {
-  const coarse = roundDown(price, coarseTick(price));
-  return coarse >= ask && coarse > 0 ? coarse : roundDown(price, 0.01);
-}
 
 /** `price` rounded up to the coarse tick (valid on every class). */
 export function ceilTick(price: number): number {
@@ -107,6 +100,8 @@ export function chooseLiveContract(
     maxDays?: number;
     /** The widest bid-ask spread taken, as a fraction of the ask (none when unset). */
     maxSpreadFrac?: number;
+    /** The most a contract may cost a share, whatever the budget (no cap when unset). */
+    maxPremium?: number;
     /** Open interest by contract; with `minOpenInterest`, a contract missing from it is not taken. */
     openInterest?: Map<string, number>;
     minOpenInterest?: number;
@@ -150,18 +145,18 @@ export function chooseLiveContract(
     if (typeof ask !== "number" || !(ask > 0) || typeof bid !== "number" || !(bid > 0) || !Number.isFinite(ask)) continue;
     if (q.maxSpreadFrac != null && !((ask - bid) / ask <= q.maxSpreadFrac + 1e-9)) continue;
     if (q.minOpenInterest != null && !((q.openInterest?.get(symbol.toUpperCase()) ?? NaN) >= q.minOpenInterest)) continue;
+    if (q.maxPremium != null && !(ask <= q.maxPremium + 1e-9)) continue;
     const cost = ask * 100;
     if (cost > budget) continue;
     const qty = Math.floor(budget / cost + 1e-9);
     if (qty < 1) continue;
-    const limitPrice = floorTick(budget / (100 * qty), ask);
-    if (!(limitPrice >= ask)) continue;
+    const limitPrice = ask;
     const d = s.greeks?.delta;
     if (q.minDelta != null && !(typeof d === "number" && Number.isFinite(d) && Math.abs(d) >= q.minDelta)) continue;
     cands.push({ symbol: symbol.toUpperCase(), expiration: p.expiration, strike: p.strike, ask, qty, limitPrice, delta: typeof d === "number" && Number.isFinite(d) ? Math.abs(d) : null, days });
   }
   if (cands.length === 0) {
-    const filters = [q.maxSpreadFrac != null ? `a spread within ${Math.round(q.maxSpreadFrac * 100)}% of the ask` : "", q.minOpenInterest != null ? `open interest of ${q.minOpenInterest} or more` : "", q.minDelta != null ? `a delta of ${q.minDelta} or more` : ""].filter(Boolean);
+    const filters = [q.maxPremium != null ? `an ask of $${q.maxPremium} or less a share` : "", q.maxSpreadFrac != null ? `a spread within ${Math.round(q.maxSpreadFrac * 100)}% of the ask` : "", q.minOpenInterest != null ? `open interest of ${q.minOpenInterest} or more` : "", q.minDelta != null ? `a delta of ${q.minDelta} or more` : ""].filter(Boolean);
     return { reason: `No ${q.type} on ${q.underlying} ${minDays} to ${maxDays} days out${filters.length ? ` with ${filters.join(" and ")}` : ""} costs $${budget.toFixed(2)} or less (the cash above the $${LIVE_ACCOUNT_RESERVE} the account keeps).` };
   }
   // Distance out of the money, in the stock's price: negative is in the money.

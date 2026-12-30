@@ -7,6 +7,16 @@ the old `VERSAILLES_DEPLOYMENT.md`) — new entries go here instead.
 This project doesn't yet follow semantic versioning; entries are grouped by
 date.
 
+## 2026-12-30
+
+### Fixed
+- **Option buys on the owner's paper and live accounts.** A buy is offered at
+  the ask, not at the most the budget allowed. Each buy is recorded with its own
+  reference before it is sent and looked up at the broker if the reply is lost,
+  and nothing new is bought until it is accounted for. A contract is no longer
+  sold because its setup left Execute; it is held on the stop it was bought on.
+  Live option buying stays paused. Migration 0184.
+
 ## 2026-12-29
 
 ### Added

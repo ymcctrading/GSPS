@@ -48,7 +48,7 @@ describe("chooseLiveContract", () => {
   const q = { underlying: "AAA", type: "call" as const, underlyingPrice: 50, budget: 10, today: "2026-11-13", minDays: 1, maxDays: 21 };
 
   it("buys the contract closest to the money that a third of the account pays for", () => {
-    expect(chooseLiveContract(chain, q)).toEqual({ symbol: "AAA261120C00055000", expiration: "2026-11-20", strike: 55, ask: 0.09, qty: 1, limitPrice: 0.1 });
+    expect(chooseLiveContract(chain, q)).toEqual({ symbol: "AAA261120C00055000", expiration: "2026-11-20", strike: 55, ask: 0.09, qty: 1, limitPrice: 0.09 });
   });
 
   it("buys several when one is cheap, never past the budget", () => {
@@ -179,7 +179,7 @@ describe("momentumPass", () => {
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.08" });
     const r = await momentumPass(supabase, creds, account, [], OPEN, new Set(), Date.now() + 30_000, MON_11);
     expect(r.errors).toEqual([]);
-    expect(alpaca.placeOrder).toHaveBeenNthCalledWith(1, creds, expect.objectContaining({ symbol: "RUN261127C00025000", side: "buy", qty: 1, type: "limit", limitPrice: 0.1 }));
+    expect(alpaca.placeOrder).toHaveBeenNthCalledWith(1, creds, expect.objectContaining({ symbol: "RUN261127C00025000", side: "buy", qty: 1, type: "limit", limitPrice: 0.08 }));
     expect(alpaca.placeOrder).toHaveBeenNthCalledWith(2, creds, expect.objectContaining({ symbol: "RUN261127C00025000", side: "sell", qty: 1, type: "limit", limitPrice: 0.12 }));
     expect(events.map((e) => (e as { action: string }).action)).toEqual(["momentum_open", "momentum_take_profit"]);
     expect((events[0] as { mode: string }).mode).toBe("live");
@@ -203,7 +203,7 @@ describe("momentumPass", () => {
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "canceled", filled_qty: "0" });
     const big = { ...account, equity: "100000", last_equity: "100000", cash: "100000" };
     await momentumPass(supabase, creds, big, [], OPEN, new Set(), Date.now() + 30_000, MON_11, { mode: "paper", fixedBudget: 10 });
-    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: "RUN261127C00025000", qty: 1, limitPrice: 0.1 }));
+    expect(alpaca.placeOrder).toHaveBeenCalledWith(creds, expect.objectContaining({ symbol: "RUN261127C00025000", qty: 1, limitPrice: 0.08 }));
     expect(events[0]).toMatchObject({ mode: "paper" });
   });
 
