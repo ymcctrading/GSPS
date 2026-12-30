@@ -669,7 +669,7 @@ describe("the raised stop (owner, 2026-12-28)", () => {
         if (t === "protocol_exits") {
           const q = from(t);
           q.in = () => q;
-          q.not = () => q;
+          q.or = (f: string) => (filters.push(["or", f]), q);
           const eq = q.eq as () => unknown;
           q.eq = (...a: unknown[]) => (filters.push(a), eq());
           const single = q.maybeSingle as () => Promise<unknown>;
@@ -835,6 +835,80 @@ describe("the raised stop (owner, 2026-12-28)", () => {
     const { client, updates } = withLive(plan, {}, source);
     expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
     expect(updates).toEqual([]);
+  });
+  const own = { start: 0.5, keep: 0.75 } as const;
+  it("a trade placed by hand runs on its owner's own numbers when they were on at the fill (owner, 2026-12-29)", async () => {
+    // The approved table's example: 1/2 of a $4 range, keeping 3/4.
+    for (const [price, stop] of [[102, 101.5], [104, 103]] as const) {
+      quotePrice.mockResolvedValue(price);
+      const { client, updates } = withLive(bought({ profit_lock: { start: 0.25, atr: 4, own } }), {}, null);
+      expect((await manageSimulatedExits(client, "u")).closed).toBe(0);
+      expect(updates[0]).toMatchObject({ applied_stop: stop, applied_stop_reason: "trailing", stop_without_lock: 96 });
+    }
+    // Past the tier's start, short of the member's own: nothing moves.
+    quotePrice.mockResolvedValue(101.9);
+    const early = withLive(bought({ profit_lock: { start: 0.25, atr: 4, own } }), {}, null);
+    await manageSimulatedExits(early.client, "u");
+    expect(early.updates[0]).not.toHaveProperty("applied_stop");
+  });
+  it("and sells at that stop when price falls back to it, keeping the member's numbers on the row", async () => {
+    quotePrice.mockResolvedValue(102.9);
+    const { client, updates } = withLive(raisedPlan({ applied_stop: 103, high_water: 104, profit_lock: { start: 0.25, atr: 4, own } }), {}, null);
+    expect((await manageSimulatedExits(client, "u")).closed).toBe(1);
+    expect(updates.find((u) => "profit_lock" in u)).toMatchObject({ profit_lock: { start: 0.25, atr: 4, own, closed: true }, stop_without_lock: 96 });
+  });
+  it("the auto-trader's trade keeps the tier's start and half the gain whatever its owner set", async () => {
+    quotePrice.mockResolvedValue(103);
+    const { client, updates } = withLive(bought({ profit_lock: { start: 0.25, atr: 4, own } }));
+    await manageSimulatedExits(client, "u");
+    expect(updates[0]).toMatchObject({ applied_stop: 101.5 });
+  });
+  it("a hand trade the live account copies keeps today's stop, own numbers or not", async () => {
+    quotePrice.mockResolvedValue(104);
+    const { client, updates } = withLive(bought({ profit_lock: { start: 0.25, atr: 4, own } }), { lines: [{ position_id: "p1" }] }, null);
+    await manageSimulatedExits(client, "u");
+    expect(updates[0]).not.toHaveProperty("applied_stop");
+  });
+  const twentyDays = { bars: Array.from({ length: 20 }, (_, i) => ({ t: `2026-08-${String(i + 1).padStart(2, "0")}T04:00:00Z`, o: 100, h: 102, l: 98, c: 100, v: 1 })), monthly: [] } as never;
+  it("levels attached by hand take the setting that stood when the shares were bought, not when they were attached", async () => {
+    const daily = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    quotePrice.mockResolvedValue(100.5);
+    for (const [opened, chosen] of [["2026-08-25T15:00:00Z", false], ["2026-09-05T15:00:00Z", true]] as const) {
+      daily.mockResolvedValueOnce(twentyDays);
+      const stub = withLive(bought({ profit_lock: null, entry_order_id: null, created_at: "2026-09-08T14:00:00Z" }), {}, null);
+      const from = (stub.client as unknown as { from: (t: string) => Record<string, unknown> }).from;
+      const single = (data: unknown) => {
+        const q: Record<string, unknown> = { maybeSingle: async () => ({ data, error: null }) };
+        for (const m of ["select", "eq", "order", "limit"]) q[m] = () => q;
+        return q;
+      };
+      const client = {
+        ...(stub.client as object),
+        from: (t: string) =>
+          t === "positions" ? single({ opened_at: opened }) : t === "settings" ? single({ prefs: { gannRules: { raisedStopHistory: [{ since: "2026-09-01T00:00:00Z", numbers: own }] } } }) : from(t),
+      };
+      await manageSimulatedExits(client as never, "u");
+      const written = stub.updates.find((u) => "profit_lock" in u)?.profit_lock;
+      expect(written).toMatchObject({ start: 0.25, atr: 4 });
+      expect(written).toEqual(chosen ? expect.objectContaining({ own }) : expect.not.objectContaining({ own }));
+    }
+  });
+  it("a first reading isn't stored while whose trade it is can't be read", async () => {
+    const daily = vi.mocked((await import("@/lib/trade/gann-exit-live")).completedDailyBars);
+    daily.mockResolvedValueOnce(twentyDays);
+    quotePrice.mockResolvedValue(103);
+    const { client, updates } = withLive(bought({ profit_lock: null }), {}, "down");
+    await manageSimulatedExits(client, "u");
+    expect(updates.every((u) => !("profit_lock" in u))).toBe(true);
+  });
+  it("the every-minute pass reads a hand trade that carries its owner's numbers, levels attached by hand included", async () => {
+    quotePrice.mockResolvedValue(103);
+    for (const entry_order_id of ["order-1", null]) {
+      const mine = { ...bought({ entry_order_id, profit_lock: { start: 0.25, atr: 4, own } }), user_id: "u" };
+      const stub = withLive(mine, {}, null);
+      expect(await managePaperStockStops(stub.client)).toMatchObject({ accounts: 1, errors: [] });
+      expect(stub.filters).toContainEqual(["or", "entry_order_id.not.is.null,profit_lock->own.not.is.null"]);
+    }
   });
   it("a practice account's automatic trade, which carries no plan, has its stop raised", async () => {
     quotePrice.mockResolvedValue(103);

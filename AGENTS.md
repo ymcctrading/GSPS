@@ -52,7 +52,10 @@ history and rationale.
    AUTONOMOUS_PROVING_PERIOD, and merges to main.
 7. After every correction by the owner, add the rule here.
 8. The raised stop (`lib/trade/profit-lock.ts`) covers the auto-trader's paper
-   trades only (owner, 2026-12-29: "I meant only the auto trader.").
+   trades only (owner, 2026-12-29: "I meant only the auto trader."), and a trade
+   placed by hand only when its owner had switched on their own numbers before the
+   fill ("Users should be given the option to test and set their own parameters
+   however."; `lib/trade/raised-stop-setting.ts`). Off at first, paper only.
 
 ## Context efficiency — standing (2026-10-30, project owner)
 
