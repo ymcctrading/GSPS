@@ -16,12 +16,14 @@ import type {
   VolumeStateFeature,
   VolatilityStateFeature,
 } from './types';
+import { serviceFetch } from '@/lib/supabase/service-fetch';
 import { serviceRoleKey } from '@/lib/supabase/service-key';
 
 export function createLearningClient() {
   return createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    serviceRoleKey()!
+    serviceRoleKey()!,
+    { global: { fetch: serviceFetch } }
   );
 }
 

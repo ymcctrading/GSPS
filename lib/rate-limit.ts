@@ -18,6 +18,7 @@
  */
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 
 type Bucket = { count: number; resetAt: number };
@@ -75,7 +76,7 @@ function shared(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "https://vebhpmmzxixlhujlptue.supabase.co";
   const key = serviceRoleKey();
   sharedClient = key
-    ? createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } })
+    ? createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }, global: { fetch: serviceFetch } })
     : null;
   if (!sharedClient) console.warn("[rate-limit] no server key: heavy buckets count per instance");
   return sharedClient;

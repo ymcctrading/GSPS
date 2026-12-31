@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { createClient as createBaseClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { markMemberClient } from "@/lib/supabase/ledger";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 
 // Public project values — env vars override when present.
@@ -36,5 +37,6 @@ export async function createClient() {
 export function createServiceClient() {
   return createBaseClient(SUPABASE_URL, serviceRoleKey()!, {
     auth: { persistSession: false },
+    global: { fetch: serviceFetch },
   });
 }
