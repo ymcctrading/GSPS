@@ -76,6 +76,8 @@ describe("serviceFetch", () => {
     const client = createClient("https://db.example", "sb_secret_test", {
       auth: { persistSession: false },
       global: { fetch: serviceFetch },
+      // CI's Node 20 has no WebSocket, and this query never opens one.
+      realtime: { transport: class {} as unknown as typeof WebSocket },
     });
     const pending = Promise.resolve(client.from("trade_plans").select("id"));
     await vi.advanceTimersByTimeAsync(1_000);
