@@ -38,6 +38,11 @@ vi.mock("@/lib/automation/owner-options-only", async () => ({
   ...(await vi.importActual<typeof import("@/lib/automation/owner-options-only")>("@/lib/automation/owner-options-only")),
   automatedStockHold: async () => stockHold.reason,
 }));
+const simOptions = vi.hoisted(() => ({
+  openSimOptions: vi.fn(async () => ({ opened: [], closed: [], held: [], errors: [] })),
+  watchSimOptions: vi.fn(async () => ({ opened: [], closed: [], held: [], errors: [] })),
+}));
+vi.mock("@/lib/trade/sim-option-trader", () => simOptions);
 vi.mock("@/lib/lifecycle/confirmNow", () => ({
   readEntryConfirmationNow: vi.fn(async (args: unknown) => {
     confirmNow.calls.push(args);
@@ -725,6 +730,30 @@ describe("Automated Portfolio Manager — real end-to-end pipeline (paper)", () 
     expect(result.plansActivated).toBe(0);
     expect(result.plansSkipped).toBe(1);
     expect(orders).toHaveLength(0);
+  });
+
+  // No share plan waits in these, so the options call's own check is the only hold.
+  it.each([
+    ["outside both windows", "2026-11-16T16:00:00Z", {}, 1],
+    ["in the away window", "2026-11-16T16:00:00Z", { awayFrom: "2026-11-17" }, 0],
+    ["in a rest window", "2026-12-21T16:00:00Z", {}, 0],
+    ["in a rest window with the reminder off", "2026-12-21T16:00:00Z", { restReminder: false }, 1],
+  ])("opens the trader's own options only outside the away and rest windows (%s)", async (_n, at, gannRules, calls) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(at) });
+    try {
+      simOptions.openSimOptions.mockClear();
+      simOptions.watchSimOptions.mockClear();
+      const { client } = fakeSupabase(
+        { user_id: "user-1", is_automation_enabled: true, risk_profile: "MODERATE", directional_bias: "BOTH", volatility_trigger_type: "DOLLAR_AMOUNT", volatility_trigger_value: 1, execution_mode: "paper" },
+        { gannRules },
+      );
+      await runAutonomousPortfolioManager(client);
+      expect(simOptions.openSimOptions).toHaveBeenCalledTimes(calls);
+      // What is held is watched either way.
+      expect(simOptions.watchSimOptions).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does nothing when no profile has the Portfolio Manager switched on", async () => {

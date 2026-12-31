@@ -119,6 +119,7 @@ describe("optionPlanPass", () => {
   let opens: Record<string, unknown>[] = [];
   let caps: Record<string, unknown>[] | null = null;
   let claimsError: { message: string } | null = null;
+  let pauseError: { message: string } | null = null;
   let insertError: (row: Record<string, unknown>) => { message: string } | null = () => null;
   const patches: Record<string, unknown>[] = [];
   const supabase = {
@@ -136,7 +137,8 @@ describe("optionPlanPass", () => {
           if (f.action === "plan_claim") return { data: f.status === "sending" ? claims : [], error: claimsError };
           if (f.action === "plan_open" || (f.actions as string[] | undefined)?.includes("plan_claim")) return { data: opens, error: null };
           if (f.action === "plan_loss_cap" && caps) return { data: caps, error: null };
-          return { data: armedRows, error: null };
+          const pauseRead = (f.actions as string[] | undefined)?.includes("plan_entries_paused");
+          return pauseRead && pauseError ? { data: null, error: pauseError } : { data: armedRows, error: null };
         };
         return Promise.resolve(patch ? { data: null, error: null } : read()).then(res);
       };
@@ -172,6 +174,7 @@ describe("optionPlanPass", () => {
     opens = [];
     caps = null;
     claimsError = null;
+    pauseError = null;
     insertError = () => null;
     patches.length = 0;
     alpaca.getOrderByClientId.mockResolvedValue(null);
@@ -368,6 +371,14 @@ describe("optionPlanPass", () => {
     alpaca.getOrder.mockResolvedValue({ id: "b1", status: "filled", filled_qty: "1", filled_avg_price: "0.09" });
     await pass();
     expect(alpaca.placeOrder).toHaveBeenCalled();
+  });
+
+  it("a pause marker that can't be read counts as paused on live", async () => {
+    pauseError = { message: "timeout" };
+    const r = await pass();
+    expect(r.held.join(" ")).toMatch(/paused by the owner/);
+    expect(pick).not.toHaveBeenCalled();
+    expect(alpaca.placeOrder).not.toHaveBeenCalled();
   });
 
   it("tells the shared rules which setups were bought and what is held", async () => {
