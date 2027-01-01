@@ -465,7 +465,10 @@ function OptionLegs({
                   </span>
                 </TD>
                 <TD className="text-muted">{leg.type.toUpperCase()}</TD>
-                <TD className="text-muted">{leg.expiration}</TD>
+                <TD className="text-muted">
+                  {leg.expiration}
+                  {leg.sellBy && <span className="block text-xs">Sell by {leg.sellBy}</span>}
+                </TD>
                 <TD className="text-right font-mono">{formatUsd(leg.strike)}</TD>
                 <TD className="text-right font-mono">{leg.qty}</TD>
                 <TD className="text-right font-mono">{formatUsd(leg.premium)}</TD>
@@ -522,6 +525,7 @@ function OptionLegs({
             </div>
             <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
               <Field label="Expiry" value={leg.expiration} />
+              {leg.sellBy && <Field label="Sell by" value={leg.sellBy} />}
               <Field label="Contracts" value={String(leg.qty)} />
               <Field label="Avg fill" value={formatUsd(leg.premium)} />
               <Field label="Mark" value={formatUsd(leg.currentPremium)} />

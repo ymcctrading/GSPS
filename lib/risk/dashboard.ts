@@ -17,7 +17,9 @@
  *   its remaining shares and the stop the paper exit manager holds now (its
  *   trailed stop when it has one), as a share of the unit. Shares no working
  *   plan covers are shown as unprotected, never as zero risk, since nothing
- *   exits them. A bought option risks its premium (`optionPremiumRefusal`).
+ *   exits them. A bought option risks its premium (`optionPremiumRefusal`),
+ *   shown against the per-trade limit it is held to, with the last day to
+ *   sell it (approved option rule table, 2026-12-30, rules 13 and 17).
  *   Resting entries count as placement counts them.
  * - Novice's guard rails, where the tier has them (`percentRiskCeilings`,
  *   `checkPositionLimits`): one position, the deployed total and open risk as
@@ -61,6 +63,7 @@ import { readProfitCeiling } from "@/lib/risk/profitPeak";
 import { readUserLossSeries, type LossSeriesReading } from "@/lib/risk/lossSeries";
 import { getUserEntitlementPolicy } from "@/lib/entitlements/policy";
 import { paperEquity, paperDrawdownPct } from "@/lib/portfolio/paper-equity";
+import { optionSellBy } from "@/lib/options/sellBy";
 import { paperTradingUnit } from "@/lib/trade/resting-entry-guard";
 import { isOtherMarket } from "@/lib/market/otherMarkets";
 
@@ -94,6 +97,10 @@ export interface RiskBookPosition {
   largestTradeRiskUsd: number | null;
   resting: boolean;
   option: boolean;
+  /** A bought option only: its premium as a percent of the per-trade limit, null when there is no limit to read. */
+  limitUsedPct?: number | null;
+  /** A bought option only: the last trading day before it expires (YYYY-MM-DD), the day it is sold at the latest. */
+  sellBy?: string | null;
 }
 
 export interface RiskBookInput {
@@ -172,6 +179,8 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
   const unit = Math.max(input.unit, 0);
   const pct = (usd: number | null) => (usd == null || !(unit > 0) ? null : (usd / unit) * 100);
 
+  const tenth = maxRiskForTrade(unit, input.profitCeiling);
+
   const held: RiskBookPosition[] = input.positions.map((p) => {
     if (p.option) {
       // A bought option can lose its premium and no more; a written one has no stop.
@@ -180,6 +189,8 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
         symbol: p.symbol, side: p.side, qty: p.qty, entry: p.entry, stops: [],
         stopPastEntry: false, unprotectedQty: risk == null ? p.qty : 0,
         riskUsd: risk, riskPctOfUnit: pct(risk), largestTradeRiskUsd: risk, resting: false, option: true,
+        limitUsedPct: risk != null && tenth > 0 ? (risk / tenth) * 100 : null,
+        sellBy: p.side === "long" ? optionSellBy(p.symbol) : null,
       };
     }
     const legs = p.legs.filter((l) => finite(l.qty) && l.qty > 0 && finite(l.entry) && finite(l.stop));
@@ -223,7 +234,6 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
   const openRiskUsd = riskOf((r) => !r.resting && !r.option);
   const restingRiskUsd = riskOf((r) => r.resting);
   const premiumRiskUsd = riskOf((r) => r.option);
-  const tenth = maxRiskForTrade(unit, input.profitCeiling);
   let maxRiskPerTrade = tenth;
   let maxRiskSetBy: RiskBookSummary["maxRiskSetBy"] =
     input.profitCeiling != null && input.profitCeiling < unit * MAX_RISK_FRACTION ? "profits" : "unit";

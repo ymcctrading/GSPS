@@ -12,6 +12,7 @@
  */
 
 import { parseOccSymbol } from "./occ";
+import { optionSellBy } from "@/lib/options/sellBy";
 import { modelGreeksFromPremium, type Greeks } from "@/lib/options/greeks";
 import type { OpenedAt } from "./opened-at";
 import type { LevelSource } from "@/lib/trade/level-source";
@@ -91,6 +92,8 @@ export interface OptionLeg {
   underlying: string;
   strike: number;
   expiration: string;
+  /** The day a bought contract is sold at the latest (`optionSellBy`); null on a written one. */
+  sellBy: string | null;
   type: "call" | "put";
   qty: number;
   side: string;
@@ -208,6 +211,7 @@ export function buildBlendedPositions(
       underlying: parsed.underlying,
       strike: parsed.strike,
       expiration: parsed.expiration,
+      sellBy: p.side === "long" ? optionSellBy(p.symbol) : null,
       type: parsed.type,
       qty: p.qty,
       side: p.side,

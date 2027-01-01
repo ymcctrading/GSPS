@@ -22,7 +22,7 @@ import { isTradingDay } from "@/lib/market/calendar";
 import { fromHeader, sandboxBlockReason } from "@/lib/notifications/resend-handler";
 import { emailBudgetHold } from "@/lib/notifications/email-budget";
 import { optionRecordText, type OptionLogLine } from "@/lib/trade/sim-option-record";
-import { buildScorecard, scorecardText, type ClosedOptionRow, type ClosedPlanRow, type PlanLegRow } from "@/lib/reports/exitProfileScorecard";
+import { buildScorecard, closedPlanOptions, scorecardText, type ClosedOptionRow, type ClosedPlanRow, type PlanLegRow, type PlanOptionEvent } from "@/lib/reports/exitProfileScorecard";
 import {
   automationReportEmail,
   buildAccountSections,
@@ -151,9 +151,15 @@ export async function GET(req: NextRequest) {
       legs.push(...(await readAll<PlanLegRow>((f, t) => service.from("trade_logs").select("exit_plan_id, profit_loss_dollars").in("exit_plan_id", chunk).range(f, t))));
     }
     const closedOptions = !ids.length ? [] : await readAll<ClosedOptionRow>((f, t) =>
-      service.from("sim_option_exits").select("entry_premium, exit_premium, qty, closed_at").in("user_id", ids).eq("status", "closed").gte("closed_at", since31).range(f, t),
+      service.from("sim_option_exits").select("entry_premium, exit_premium, qty, closed_at, timing_rule").in("user_id", ids).eq("status", "closed").gte("closed_at", since31).range(f, t),
     );
-    const cardText = scorecardText(day, buildScorecard({ day, plans, legs, options: closedOptions }));
+    // The broker's paper copy of the option plan. A contract runs 90 days at most, so a sale in the window was bought within 130.
+    const since130 = new Date(now.getTime() - 130 * 86_400_000).toISOString();
+    const planEvents = await readAll<PlanOptionEvent>((f, t) =>
+      service.from("paper_mirror_events").select("symbol, action, fill_price, filled_qty, filled_at, created_at, timing_rule, status").eq("mode", "paper").in("action", ["plan_open", "plan_close"]).gte("created_at", since130).order("id", { ascending: true }).range(f, t),
+    );
+    const plan = closedPlanOptions(planEvents);
+    const cardText = scorecardText(day, buildScorecard({ day, plans, legs, options: closedOptions, planOptions: plan.closed, planUnfilled: plan.unfilled }));
     const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const mail = {
       ...baseMail,

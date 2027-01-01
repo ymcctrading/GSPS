@@ -155,7 +155,7 @@ export function LiveAccountView() {
                             <span className="mr-2">{p.option.underlying}</span>
                             <Badge variant={p.option.kind === "call" ? "bull" : "bear"}>{p.option.kind === "call" ? "Call" : "Put"}</Badge>
                             <div className="mt-0.5 text-xs font-normal text-muted">
-                              {`$${p.option.strike} strike, expires ${longDate(p.option.expiration)}`}
+                              {`$${p.option.strike} strike, expires ${longDate(p.option.expiration)}${p.option.sellBy && p.side !== "short" ? `, sell by ${longDate(p.option.sellBy)}` : ""}`}
                             </div>
                             <div className="font-mono text-[11px] font-normal text-muted">{p.symbol}</div>
                           </>

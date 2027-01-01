@@ -32,6 +32,8 @@ interface RiskRow {
   largestTradeRiskUsd: number | null;
   resting: boolean;
   option: boolean;
+  limitUsedPct?: number | null;
+  sellBy?: string | null;
 }
 
 interface RiskData {
@@ -227,6 +229,7 @@ export function RiskPanel({ refreshKey }: { refreshKey?: unknown }) {
                           <td className="py-1.5 pr-3 font-medium">
                             {p.symbol}
                             {p.resting && <span className="ml-1 text-xs text-muted">resting</span>}
+                            {p.sellBy && <span className="block text-xs font-normal text-muted">Sell by {p.sellBy}</span>}
                           </td>
                           <td className="py-1.5 pr-3">{p.side === "long" ? "Long" : "Short"} {p.qty}</td>
                           <td className="py-1.5 pr-3 text-right">{formatUsd(p.entry)}</td>
@@ -244,6 +247,9 @@ export function RiskPanel({ refreshKey }: { refreshKey?: unknown }) {
                           </td>
                           <td className={cn("py-1.5 pr-3 text-right", overTenth && "text-bear")}>
                             {p.riskUsd == null ? "Not covered" : p.stopPastEntry ? "None, stop past entry" : formatUsd(p.riskUsd)}
+                            {p.limitUsedPct != null && (
+                              <span className="block text-xs text-muted">{p.limitUsedPct.toFixed(1)}% of your per-trade limit</span>
+                            )}
                           </td>
                           <td className="py-1.5 text-right">
                             {p.riskPctOfUnit == null ? "–" : `${p.riskPctOfUnit.toFixed(1)}%`}

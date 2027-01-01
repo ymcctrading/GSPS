@@ -45,6 +45,7 @@ const aaplCall: OptionLeg = {
   underlying: "AAPL",
   strike: 220,
   expiration: "2026-09-18",
+  sellBy: null,
   type: "call",
   qty: 2,
   side: "long",

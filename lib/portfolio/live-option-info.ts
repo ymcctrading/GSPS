@@ -9,6 +9,7 @@
  * surface reads. A figure that can't be known is null, never 0.
  */
 
+import { optionSellBy } from "@/lib/options/sellBy";
 import { contractFromSnapshot, type RawOptionSnapshot } from "@/lib/options/liveChain";
 import { parseOccSymbol } from "@/lib/portfolio/occ";
 import { longDate } from "@/lib/portfolio/long-date";
@@ -19,6 +20,8 @@ export interface LiveOptionInfo {
   strike: number;
   /** YYYY-MM-DD. */
   expiration: string;
+  /** The day it is sold at the latest (`optionSellBy`). */
+  sellBy: string | null;
   /** "MSTR $35 Put, expires Dec 18, 2026". */
   label: string;
   /** The stock's price now, when read. */
@@ -52,6 +55,7 @@ export function liveOptionInfo(
     kind: occ.type,
     strike: occ.strike,
     expiration: occ.expiration,
+    sellBy: optionSellBy(symbol),
     label: `${occ.underlying} $${occ.strike} ${kindWord}, expires ${longDate(occ.expiration)}`,
     stockPrice: spot,
     greeks: {
