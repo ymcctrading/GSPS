@@ -57,7 +57,6 @@ import { levelBeforeThreePoints } from "@/lib/gann/pointScale";
 import { isPivotSignal } from "@/lib/lifecycle/fromPivot";
 import { awayReminderDue, resolveGannRulePrefs, restReminderDue } from "@/lib/gann/traderPrefs";
 import { maxRiskForTrade } from "@/lib/risk/gannCapital";
-import { isOwnerUserId } from "@/lib/auth/owner-id";
 import { automatedStockHold, OWNER_OPTIONS_ONLY } from "@/lib/automation/owner-options-only";
 import { openSimOptions, watchSimOptions, type OptionPassResult } from "@/lib/trade/sim-option-trader";
 import { chooseSizeRung } from "@/lib/automation/sizeLadder";
@@ -460,15 +459,12 @@ async function runForProfile(
     return;
   }
 
-  // New options on the trader's own signals, after the same away and rest
-  // holds as a share entry. Execute grade and a confirmed entry only.
-  // Every armed plan counts, including one whose share entry was activated on
-  // an earlier pass: its confirmation may only come now.
-  const allPlans = (plans ?? []) as CandidatePlanRow[];
-  const optionScores = allPlans.length > 0 && (await isOwnerUserId(profile.user_id)) ? (await readPlanScores(supabase, profile.user_id, allPlans.map((p) => p.instrument))).scores : scores;
-  optionNote(
-    await openSimOptions(supabase, profile.user_id, allPlans, optionScores).catch((e): OptionPassResult => ({ opened: [], closed: [], held: [], errors: [e instanceof Error ? e.message : String(e)] })),
-  );
+  // The trader's own options (lib/trade/sim-option-trader.ts): one entry on
+  // the owner's Execute setups, never inside the away or rest window. The two
+  // holds above return only when a share plan is waiting, so they are read here too.
+  if (!awayReminderDue(gannPrefs) && !restReminderDue(gannPrefs)) {
+    optionNote(await openSimOptions(supabase, profile.user_id).catch((e): OptionPassResult => ({ opened: [], closed: [], held: [], errors: [e instanceof Error ? e.message : String(e)] })));
+  }
 
   // The owner's accounts take no automated share entry; the options above and
   // every open line's exits still run.

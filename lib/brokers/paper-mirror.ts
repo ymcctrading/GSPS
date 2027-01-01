@@ -92,12 +92,12 @@ import { OWNER_EMAILS } from "@/lib/auth/owner";
 import { readLiveAlpacaConnection } from "@/lib/brokers/live-creds";
 import { noticeLiveEvent, noticeOpenCount } from "@/lib/brokers/live-notice";
 import { momentumPass } from "@/lib/brokers/live-momentum";
-import { LIVE_SAME_DAY_DAYS, PAPER_TEST_DAYS, optionPlanPass, readOptionPrefs, type PlanStockLine } from "@/lib/brokers/option-plan";
+import { optionPlanPass, readOptionPrefs } from "@/lib/brokers/option-plan";
+import { readExecuteSetups, type OptionSetup } from "@/lib/options/optionSetups";
 import { LIVE_ACCOUNT_RESERVE } from "@/lib/brokers/live-options";
 import { LIVE_ACCOUNT_IS_CASH, settledCash } from "@/lib/brokers/settled-cash";
 import { OWNER_TEST_MAX_OPEN_STOCKS } from "@/lib/risk/gannCapital";
 import { nyDate } from "@/lib/brokers/live-momentum";
-import { readPlanScores } from "@/lib/automation/portfolio-manager";
 
 /** Positions opened before this are never mirrored (they'd be bought at today's price). */
 export const MIRROR_START = "2026-11-12T15:45:00Z";
@@ -637,29 +637,6 @@ export async function recordPlanHolds(supabase: SupabaseClient, held: string[]):
   }
 }
 
-/** The owner's Execute-grade setups read in the last day, as plan lines (a same-day day only). */
-async function readTestSetups(supabase: SupabaseClient, userId: string): Promise<PlanStockLine[]> {
-  const { data, error } = await supabase
-    .from("active_monitors")
-    .select("id, symbol, direction, score, entry, stop_loss, take_profit_1, last_evaluated_at")
-    .eq("profile_id", userId)
-    .eq("state", "EXECUTE")
-    .gte("last_evaluated_at", new Date(Date.now() - 24 * 3600 * 1000).toISOString());
-  if (error) throw new Error(`active_monitors: ${error.message}`);
-  const now = new Date().toISOString();
-  return (data ?? []).flatMap((m) => {
-    const stop = num(m.stop_loss);
-    const tp1 = num(m.take_profit_1);
-    if (m.direction !== "bullish" && m.direction !== "bearish") return [];
-    if (!(stop > 0) || !/^[A-Z]{1,5}$/.test(String(m.symbol))) return [];
-    return [{
-      positionId: m.id as string, symbol: String(m.symbol), side: m.direction === "bullish" ? ("long" as const) : ("short" as const),
-      stop, tp1: tp1 > 0 ? tp1 : null, openedAt: now, automated: true, assetClass: "us_equity", score: num(m.score),
-      entry: num(m.entry) > 0 ? num(m.entry) : null,
-    }];
-  });
-}
-
 /**
  * Marks the setups the live account may not buy because the owner's paper
  * trade in the same stock closed on the raised stop, which is paper only
@@ -668,7 +645,7 @@ async function readTestSetups(supabase: SupabaseClient, userId: string): Promise
  * has traded at the stop today's rules held, when the trade would have ended
  * anyway. Anything unread leaves the setup unbought.
  */
-async function markRaisedStopCloses(supabase: SupabaseClient, userId: string, lines: PlanStockLine[]): Promise<PlanStockLine[]> {
+async function markRaisedStopCloses(supabase: SupabaseClient, userId: string, lines: OptionSetup[]): Promise<OptionSetup[]> {
   const symbols = lines.filter((l) => l.side === "long").map((l) => l.symbol);
   if (symbols.length === 0) return lines;
   const { data, error } = await supabase
@@ -689,6 +666,18 @@ async function markRaisedStopCloses(supabase: SupabaseClient, userId: string, li
     if (low == null || !(low <= num(row.stop_without_lock))) blocked.add(row.symbol);
   }
   return blocked.size === 0 ? lines : lines.map((l) => (l.side === "long" && blocked.has(l.symbol) ? { ...l, noBuy: true } : l));
+}
+
+/**
+ * The Execute setups the plan may buy an option on. The live account leaves
+ * out a stock the owner's paper book holds the same way, and one whose paper
+ * trade closed on the raised stop (`markRaisedStopCloses`), as before.
+ */
+async function readPlanSetups(supabase: SupabaseClient, userId: string, mode: MirrorMode): Promise<OptionSetup[]> {
+  const setups = await readExecuteSetups(supabase, userId);
+  if (mode === "paper" || setups.length === 0) return setups;
+  const sim = await readSimLines(supabase, userId, mode);
+  return markRaisedStopCloses(supabase, userId, setups.filter((s) => !sim.some((l) => l.symbol === s.symbol && l.side === s.side)));
 }
 
 /** Every open line, plus any line (missed, closed, stopped) for a position the simulator still holds. */
@@ -747,11 +736,6 @@ export type MirrorMode = "paper" | "live";
 
 /** Paper practices at the live account's size: a third of its $30 start. */
 export const PAPER_MOMENTUM_BUDGET = 10;
-/**
- * A paper same-day test day's budget per trade: the live size, now that a
- * test day may buy contracts expiring that day (owner, 2026-11-13).
- */
-export const PAPER_TEST_BUDGET = 10;
 /**
  * The owner's options plan runs on both accounts (owner, 2026-11-13: "Go
  * with A. But only apply to icharles account for now", then "Add the rules
@@ -1077,8 +1061,8 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
   try {
     await mirrorPass(supabase, mode, creds, userId, deadline, result);
     // The owner's options plan (lib/brokers/option-plan.ts), on the same
-    // keys and lease, after the mirror, on fresh reads; on paper at the live
-    // account's size. Momentum's leftovers are managed first. Never fails the run.
+    // keys and lease, after the mirror, on fresh reads. Momentum's leftovers
+    // are managed first. Never fails the run.
     const planCreds = creds;
     await (async () => {
       const [account, positions, clock, open] = await Promise.all([
@@ -1094,33 +1078,15 @@ async function runMirror(supabase: SupabaseClient, mode: MirrorMode): Promise<Mi
       result.held.push(...m.held);
       result.errors.push(...m.errors);
       if (!clock.isOpen) return;
-      // A failed read stops the pass: with no lines, every contract would read as closed.
-      const sim = await readSimLines(supabase, userId, mode);
-      const { scores, error } = await readPlanScores(supabase, userId, sim.map((l) => l.symbol));
-      if (error) throw new Error(`scores: ${error}`);
-      const lines: PlanStockLine[] = sim.map((l) => ({
-        positionId: l.positionId, symbol: l.symbol, side: l.side, stop: l.stop, tp1: l.tp1 ?? null, openedAt: l.openedAt,
-        automated: l.automated, assetClass: l.assetClass,
-        score: scores.get(`${l.symbol.toUpperCase()}:${l.side === "long" ? "bullish" : "bearish"}`) ?? null,
-      }));
-      // A paper same-day test day also follows the day's Execute-grade setups
-      // (the owner's open monitors read since the evening before), each as
-      // its own trade keyed by its monitor. A contract whose setup leaves
-      // Execute is held on the stop it was bought on (owner, 2026-12-30).
-      const sameDayDay = (mode === "paper" ? PAPER_TEST_DAYS : LIVE_SAME_DAY_DAYS).includes(nyDate(Date.now()));
-      const setups = async () => {
-        const read = await readTestSetups(supabase, userId);
-        return mode === "live" ? markRaisedStopCloses(supabase, userId, read) : read;
-      };
-      if (sameDayDay) lines.push(...(await setups()));
-      // The live account follows the owner's Execute setups on any day (its
-      // shares cost more than the cash above the reserve, so options are its
-      // only way in): each is a plan line once price clears its entry level.
-      else if (mode === "live") lines.push(...(await setups()).filter((l) => !lines.some((x) => x.symbol === l.symbol && x.side === l.side)).map((l) => ({ ...l, requireCleared: true })));
+      // The owner's Execute setups, on paper and live alike (approved option
+      // rule table, 2026-12-30). An unread list buys nothing; what is held is
+      // still managed, since no sale rests on the list.
+      const setups = await readPlanSetups(supabase, userId, mode).catch((err): OptionSetup[] => {
+        result.errors.push(`option setups: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      });
       const [account2, positions2] = m.placed > 0 ? await Promise.all([getAccount(planCreds), getPositions(planCreds)]) : [account, positions];
-      const testDay = mode === "paper" && PAPER_TEST_DAYS.includes(nyDate(Date.now()));
-      const planBudget = testDay ? { fixedBudget: PAPER_TEST_BUDGET } : budget;
-      const p = await optionPlanPass(supabase, planCreds, account2, positions2, clock, lines, mirrorSymbols, started + MIRROR_BUDGET_MS * 2, Date.now(), { mode, ...planBudget, prefs: await readOptionPrefs(supabase, userId), contractRule: "expected_move" });
+      const p = await optionPlanPass(supabase, planCreds, account2, positions2, clock, setups, mirrorSymbols, started + MIRROR_BUDGET_MS * 2, Date.now(), { mode, prefs: await readOptionPrefs(supabase, userId) });
       result.placed += p.placed;
       result.held.push(...p.held);
       result.errors.push(...p.errors);
