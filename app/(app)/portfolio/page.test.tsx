@@ -183,6 +183,10 @@ function mockApi(payload: {
         json: () => Promise.resolve({ error: "Risk figures unread in this test." }),
       } as Response);
     }
+    // Standing orders read their own endpoint (covered by lib/trade tests).
+    if (url.includes("/api/standing-orders")) {
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ standing: [] }) } as Response);
+    }
     if (isPortfolio(url) && payload.portfolioFails) {
       return Promise.resolve({
         ok: false,
@@ -231,7 +235,7 @@ afterEach(() => {
 });
 
 describe("Portfolio sections", () => {
-  it("renders the risk card, then the six sections in order: Open, Pending, Rejected, Closed, Canceled & Expired, Your record, Trade Reviews", async () => {
+  it("renders the risk card, then the sections in order: Open, Standing, Pending, Rejected, Closed, Canceled & Expired, Your record, Trade Reviews", async () => {
     mockApi({});
     render(<PortfolioPage />);
 
@@ -239,6 +243,7 @@ describe("Portfolio sections", () => {
     expect(headings).toEqual([
       "Risk",
       "Open Positions (0)",
+      "Standing Orders (0)",
       "Pending Positions (0)",
       "Rejected Orders (0)",
       "Closed Positions (0)",

@@ -11,7 +11,7 @@
 
 import { formatUsd } from "@/lib/utils";
 
-export type OrderMessageKind = "sent" | "not_sent" | "refused" | "acted_on" | "incomplete" | "unconfirmed";
+export type OrderMessageKind = "sent" | "standing" | "not_sent" | "refused" | "acted_on" | "incomplete" | "unconfirmed";
 
 export interface OrderMessage {
   kind: OrderMessageKind;
@@ -59,6 +59,8 @@ export const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "not_signed_in",
   "invalid_order",
   "recommendation_not_found",
+  // One standing order per stock and side: this one was not kept.
+  "standing_order_exists",
   // lib/trade/place-order.ts
   "already_flat",
   "fill_outran_bracket",
@@ -172,6 +174,10 @@ function liveSent(body: Record<string, unknown>, order: OrderContext): OrderMess
 }
 
 function paperSent(body: Record<string, unknown>, order: OrderContext): OrderMessage | null {
+  // Saved, not sent: it goes in once a bar confirms the entry (lib/trade/standing-orders.ts, `standingSetMessage`).
+  if (str((body.standing as { id?: unknown } | null | undefined)?.id) && str(body.message)) {
+    return { kind: "standing", ok: true, text: str(body.message) };
+  }
   const placed = (body.order ?? null) as Record<string, unknown> | null;
   const warning = str(body.warning);
   if (str(placed?.status) === "filled" || body.closedPosition === true) {
