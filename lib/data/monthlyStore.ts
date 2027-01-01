@@ -30,6 +30,7 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { AssetClass, Bar, Timeframe } from "@/lib/types";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 import { etDateKey } from "@/lib/market/session";
 import { inBackground } from "@/lib/data/http";
@@ -69,7 +70,7 @@ function serviceStore(): MonthlyBarsStore | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = serviceRoleKey();
   if (!url || !key) return null;
-  const client: SupabaseClient = createClient(url, key, { auth: { persistSession: false } });
+  const client: SupabaseClient = createClient(url, key, { auth: { persistSession: false }, global: { fetch: serviceFetch } });
   let prunedFor: string | null = null;
   return {
     async read(month, symbols) {

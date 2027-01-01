@@ -28,6 +28,7 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Bar, Timeframe } from "@/lib/types";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 import { TF_INTERVAL_MS } from "@/lib/timeframe";
 import { fromRows, toRows, type BatchFetch } from "@/lib/data/monthlyStore";
@@ -72,7 +73,7 @@ function serviceStore(): ClosedBarsStore | null {
   if (!url || !key) return null;
   let client: SupabaseClient;
   try {
-    client = createClient(url, key, { auth: { persistSession: false } });
+    client = createClient(url, key, { auth: { persistSession: false }, global: { fetch: serviceFetch } });
   } catch (err) {
     console.warn(`[closed-bars] store not opened, reading live — ${err instanceof Error ? err.message : String(err)}`);
     return null;
