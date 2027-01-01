@@ -38,7 +38,8 @@ vi.mock("../store", () => ({
   },
 }));
 
-import { runNightlyPass, runSessionPass } from "../jobs";
+import { atConfirmation, runNightlyPass, runSessionPass } from "../jobs";
+import { openSetup } from "../engine";
 
 /** Serves the made-up bars as they stood at `clock`: forming bars included, as the real feed does. */
 function feed(stocks: Map<string, Bars5>, clock: { now: Date }): MarketDataProvider {
@@ -119,6 +120,19 @@ describe("the scheduled passes, run session by session", () => {
       }
     }
     expect(compared).toBeGreaterThan(10);
+  });
+
+  it("cancel at once a setup confirmed with price already at its first target", () => {
+    // As on December 30, 2026: a line at $116.67, a close at $164.62 and the nearest paying top at $126.67.
+    const st = openSetup({
+      line: 113, lineAtBreak: 116.67, breakDay: false, highSinceBreak: 150.64, avgRange: 5, avgVolume: 1, halfway: 110, highSinceLow: 150.64,
+      tops: [126.67, 139.92], priorDate: "2026-12-29", priorClose: 149.42,
+    }, { bar: 0, high: 167.15 });
+    expect(st.target).toBe(126.67);
+    expect(atConfirmation(st, 164.62)).toMatchObject({ phase: "ended", ended: "target_first", entry: null });
+    expect(atConfirmation(st, 126.67)).toMatchObject({ phase: "ended", ended: "target_first" });
+    expect(atConfirmation(st, 126.66)).toBe(st);
+    expect(atConfirmation({ ...st, target: null }, 120)).toMatchObject({ ended: "no_target" });
   });
 
   it("do nothing outside the session", async () => {

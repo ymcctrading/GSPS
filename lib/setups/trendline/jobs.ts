@@ -114,8 +114,16 @@ const VOLUME_READS_A_PASS = 15;
 /** And the ones read ahead at night: each costs about one request, of the plan's 200 a minute. */
 const VOLUME_READS_A_NIGHT = 60;
 
-/** A state no member can be shown (no first target): recorded, so its break is spent, and ended at once. */
-const unoffered = (st: TrendlineState): TrendlineState => ({ ...st, phase: "ended", ended: "no_target" });
+/**
+ * A new setup as it is recorded. One with no first target can't be shown, and
+ * one confirmed with price already at or over its first target is row 7's
+ * cancel before it starts (a long run since the break): both are kept, so the
+ * break is spent, and ended at once.
+ */
+export function atConfirmation(st: TrendlineState, price: number): TrendlineState {
+  if (!offerable(st)) return { ...st, phase: "ended", ended: "no_target" };
+  return price >= st.target! ? { ...st, phase: "ended", ended: "target_first" } : st;
+}
 
 /**
  * One pass over session `day`. With `closed` true the session is over and its
@@ -181,16 +189,16 @@ async function pass(db: SupabaseClient, feed: Feed, day: string, closed: boolean
       }
       const c = confirmEarly(w.context, bars, usual.get(w.symbol) ?? null);
       if (!c || c === "volume") continue;
-      const st = openSetup(w.context, c);
       const at = bars[c.bar];
+      const st = atConfirmation(openSetup(w.context, c), at.c);
       let setup: LiveSetup = {
-        state: offerable(st) ? st : unoffered(st),
+        state: st,
         confirmDate: day,
         lastBar: at.t,
         closedThrough: w.context.priorDate,
         closedThroughPrice: w.context.priorClose,
         lastPrice: at.c,
-        endedOn: offerable(st) ? null : day,
+        endedOn: st.phase === "ended" ? day : null,
       };
       setup = advance(setup, daySeries(dailyBars.get(w.symbol) ?? [], done), new Map([[day, bars]]), closed ? null : day).setup;
       fresh.push({ symbol: w.symbol, version: "early" as const, confirmedAt: new Date(Date.parse(at.t) + 5 * 60_000).toISOString(), setup });
@@ -256,8 +264,7 @@ export async function runNightlyPass(db: SupabaseClient, provider: MarketDataPro
       const ctx = searchContext(s, n - 1, basis, from("close"), swing);
       const c = ctx && confirmClose(ctx, { h: s.h[n - 1], l: s.l[n - 1], c: s.c[n - 1], v: s.v[n - 1] });
       if (ctx && c) {
-        const opened = openSetup(ctx, c);
-        const st = offerable(opened) ? closeSession(opened, s, n - 1, 0) : unoffered(opened);
+        const st = closeSession(atConfirmation(openSetup(ctx, c), s.c[n - 1]), s, n - 1, 0);
         const closeAt = sessionCloseAt(basis).toISOString();
         fresh.push({
           symbol,
