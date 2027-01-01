@@ -20,7 +20,7 @@ export interface LiveOptionInfo {
   strike: number;
   /** YYYY-MM-DD. */
   expiration: string;
-  /** The day it is sold at the latest (`optionSellBy`). */
+  /** The day it is sold at the latest (`optionSellBy`); null from its expiration day. */
   sellBy: string | null;
   /** "MSTR $35 Put, expires Dec 18, 2026". */
   label: string;
@@ -55,7 +55,7 @@ export function liveOptionInfo(
     kind: occ.type,
     strike: occ.strike,
     expiration: occ.expiration,
-    sellBy: optionSellBy(symbol),
+    sellBy: optionSellBy(symbol, now),
     label: `${occ.underlying} $${occ.strike} ${kindWord}, expires ${longDate(occ.expiration)}`,
     stockPrice: spot,
     greeks: {

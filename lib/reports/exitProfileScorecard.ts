@@ -65,7 +65,7 @@ export interface Scorecard {
   styles: StyleLine[];
   options: OptionLines | null;
   planOptions: OptionLines | null;
-  /** Contracts the broker copy sold with no fill price on record: left out of the lines. */
+  /** Contracts the broker copy sold in the 30 days with no fill price on record: left out of the lines. */
   planUnfilled?: number;
 }
 
@@ -94,33 +94,45 @@ export interface PlanOptionEvent {
 const NOT_SOLD = ["canceled", "expired", "rejected", "error"];
 
 /**
- * The broker paper plan's closed contracts: each filled sale with the filled
- * buy of that contract before it. The plan sells a contract whole, and never
- * buys one it holds. A sale with no buy on record has no result to report.
- * `unfilled` counts contracts sold whose fill price was never recorded, so the
- * report says what it leaves out. Pure.
+ * The broker paper plan's closed contracts: each buy with the sales that
+ * follow it, as one trade however many sales it took, its exit the average
+ * price sold at. A sale with no buy on record has no result to report.
+ * `unfilledAt` is when each contract was sold with no fill price recorded, so
+ * the report says what it leaves out. Pure.
  */
-export function closedPlanOptions(events: readonly PlanOptionEvent[]): { closed: ClosedOptionRow[]; unfilled: number } {
-  const open = new Map<string, PlanOptionEvent>();
+export function closedPlanOptions(events: readonly PlanOptionEvent[]): { closed: ClosedOptionRow[]; unfilledAt: string[] } {
+  interface Held { buy: PlanOptionEvent; left: number; sold: number; proceeds: number; at: string; unfilled: string | null }
+  const open = new Map<string, Held>();
   const closed: ClosedOptionRow[] = [];
-  const unfilled = new Set<string>();
+  const unfilledAt: string[] = [];
+  const finish = (h: Held) => {
+    if (h.sold > 0) closed.push({ entry_premium: h.buy.fill_price, exit_premium: h.proceeds / h.sold, qty: h.sold, closed_at: h.at, timing_rule: h.buy.timing_rule });
+    if (h.left > 0 && h.unfilled) unfilledAt.push(h.unfilled);
+    open.delete(h.buy.symbol);
+  };
   for (const e of [...events].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))) {
     const price = num(e.fill_price);
     const qty = num(e.filled_qty);
-    if (price == null || qty == null || !(qty > 0)) {
-      if (e.action === "plan_close" && open.has(e.symbol) && !NOT_SOLD.includes(e.status)) unfilled.add(e.symbol);
-      continue;
-    }
-    if (e.action === "plan_open") open.set(e.symbol, e);
-    else if (e.action === "plan_close") {
-      const buy = open.get(e.symbol);
-      if (!buy) continue;
-      open.delete(e.symbol);
-      unfilled.delete(e.symbol);
-      closed.push({ entry_premium: buy.fill_price, exit_premium: price, qty, closed_at: e.filled_at ?? e.created_at, timing_rule: buy.timing_rule });
+    const filled = price != null && qty != null && qty > 0;
+    const held = open.get(e.symbol);
+    if (e.action === "plan_open" && filled) {
+      if (held) finish(held);
+      open.set(e.symbol, { buy: e, left: qty, sold: 0, proceeds: 0, at: e.created_at, unfilled: null });
+    } else if (e.action === "plan_close" && held) {
+      if (!filled) {
+        if (!NOT_SOLD.includes(e.status)) held.unfilled = e.created_at;
+        continue;
+      }
+      held.left -= qty;
+      held.sold += qty;
+      held.proceeds += price * qty;
+      held.at = e.filled_at ?? e.created_at;
+      if (held.left <= 0) finish(held);
     }
   }
-  return { closed, unfilled: unfilled.size };
+  // What was sold of a contract still partly held is a result already.
+  [...open.values()].forEach(finish);
+  return { closed, unfilledAt };
 }
 
 /** The owner's win-rate range for the Passive style (2026-12-09: "70%+ ... within my range"). */
@@ -200,7 +212,7 @@ function windows(key: string, trades: Trade[], day: string): StyleLine {
  * fixed order (Passive first), then the options lane when it closed any.
  * A plan with no trade-log rows has no measured result and is left out. Pure.
  */
-export function buildScorecard(args: { day: string; plans: ClosedPlanRow[]; legs: PlanLegRow[]; options: ClosedOptionRow[]; planOptions?: ClosedOptionRow[]; planUnfilled?: number }): Scorecard {
+export function buildScorecard(args: { day: string; plans: ClosedPlanRow[]; legs: PlanLegRow[]; options: ClosedOptionRow[]; planOptions?: ClosedOptionRow[]; planUnfilledAt?: string[] }): Scorecard {
   const plByPlan = new Map<string, number>();
   for (const l of args.legs) {
     const pl = num(l.profit_loss_dollars);
@@ -222,7 +234,7 @@ export function buildScorecard(args: { day: string; plans: ClosedPlanRow[]; legs
     .map((k) => windows(k, byStyle.get(k)!, args.day))
     .filter((s) => s.month.closed > 0);
 
-  return { styles, options: optionLines(args.options, args.day, "Options (30-day contracts, by premium)"), planOptions: optionLines(args.planOptions ?? [], args.day, "Options, the broker's paper copy (by premium)"), planUnfilled: args.planUnfilled ?? 0 };
+  return { styles, options: optionLines(args.options, args.day, "Options (30-day contracts, by premium)"), planOptions: optionLines(args.planOptions ?? [], args.day, "Options, the broker's paper copy (by premium)"), planUnfilled: (args.planUnfilledAt ?? []).map(etDay).filter((d) => d <= args.day && d >= minusDays(args.day, 29)).length };
 }
 
 /** All the option trades of one book, then one line per timing rule. Null when none closed in 30 days. */
@@ -267,7 +279,7 @@ export function scorecardText(day: string, card: Scorecard): string {
     threeWindows(b.total);
     lines.push("  By timing rule, last 30 days (a trade bought on two counts on both):", ...b.byTimingRule.map((l) => `    ${l.label}: ${w(l.month)}.`));
   }
-  if (card.planUnfilled) lines.push(`The broker's paper copy: ${card.planUnfilled} sold with no fill price recorded, not counted above.`);
+  if (card.planUnfilled) lines.push(`The broker's paper copy: ${card.planUnfilled} sold in the last 30 days with no fill price recorded, not counted above.`);
   const passive = card.styles.find((s) => s.key === "cautious");
   if (passive) {
     const rate = passive.month.winRate;

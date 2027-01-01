@@ -87,15 +87,16 @@ describe("summarizeRiskBook", () => {
   });
 
   it("shows a bought option against the per-trade limit, and the last trading day before it expires", () => {
+    const now = new Date("2026-11-02T15:00:00Z");
     // Expires Friday Nov 20, 2026; the tenth is $10,000, or the profits' tenth when lower.
     const held = pos({ symbol: "AAPL261120C00200000", qty: 2, entry: 5, option: true });
-    expect(summarizeRiskBook({ ...base, positions: [held] }).positions[0]).toMatchObject({ limitUsedPct: 10, sellBy: "2026-11-19" });
-    expect(summarizeRiskBook({ ...base, profitCeiling: 4_000, positions: [held] }).positions[0].limitUsedPct).toBe(25);
+    expect(summarizeRiskBook({ ...base, now, positions: [held] }).positions[0]).toMatchObject({ limitUsedPct: 10, sellBy: "2026-11-19" });
+    expect(summarizeRiskBook({ ...base, now, profitCeiling: 4_000, positions: [held] }).positions[0].limitUsedPct).toBe(25);
     // Good Friday 2027 (Mar 26) is shut: a Monday expiry is sold by Thursday.
-    expect(summarizeRiskBook({ ...base, positions: [pos({ symbol: "SPY270329P00500000", qty: 1, entry: 1, option: true })] }).positions[0].sellBy).toBe("2027-03-25");
+    expect(summarizeRiskBook({ ...base, now, positions: [pos({ symbol: "SPY270329P00500000", qty: 1, entry: 1, option: true })] }).positions[0].sellBy).toBe("2027-03-25");
     // A written contract and a share carry neither.
-    expect(summarizeRiskBook({ ...base, positions: [{ ...held, side: "short" }] }).positions[0]).toMatchObject({ limitUsedPct: null, sellBy: null });
-    expect(summarizeRiskBook({ ...base, positions: [pos({ symbol: "MSFT" })] }).positions[0].sellBy).toBeUndefined();
+    expect(summarizeRiskBook({ ...base, now, positions: [{ ...held, side: "short" }] }).positions[0]).toMatchObject({ limitUsedPct: null, sellBy: null });
+    expect(summarizeRiskBook({ ...base, now, positions: [pos({ symbol: "MSFT" })] }).positions[0].sellBy).toBeUndefined();
   });
 
   it("names the profit ceiling when it is the tighter of the two", () => {

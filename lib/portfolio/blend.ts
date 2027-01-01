@@ -92,7 +92,7 @@ export interface OptionLeg {
   underlying: string;
   strike: number;
   expiration: string;
-  /** The day a bought contract is sold at the latest (`optionSellBy`); null on a written one. */
+  /** The day a bought contract is sold at the latest (`optionSellBy`); null on a written one, or from its expiration day. */
   sellBy: string | null;
   type: "call" | "put";
   qty: number;

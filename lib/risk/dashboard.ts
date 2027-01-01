@@ -122,6 +122,8 @@ export interface RiskBookInput {
   noviceCeilings?: { maxGroups: number | "unlimited" } | null;
   /** One of the owner's accounts: the stock count is his test allowance (`maxOpenStocksFor`). */
   ownerTest?: boolean;
+  /** The reading's clock, for an option's sell-by day. */
+  now?: Date;
 }
 
 export interface NoviceCeilings {
@@ -190,7 +192,7 @@ export function summarizeRiskBook(input: RiskBookInput): RiskBookSummary {
         stopPastEntry: false, unprotectedQty: risk == null ? p.qty : 0,
         riskUsd: risk, riskPctOfUnit: pct(risk), largestTradeRiskUsd: risk, resting: false, option: true,
         limitUsedPct: risk != null && tenth > 0 ? (risk / tenth) * 100 : null,
-        sellBy: p.side === "long" ? optionSellBy(p.symbol) : null,
+        sellBy: p.side === "long" ? optionSellBy(p.symbol, input.now) : null,
       };
     }
     const legs = p.legs.filter((l) => finite(l.qty) && l.qty > 0 && finite(l.entry) && finite(l.stop));
@@ -381,6 +383,7 @@ export async function readRiskDashboard(
     resting: working,
     noviceCeilings: entitlements.percentRiskCeilings ? { maxGroups: entitlements.maxCorrelatedRiskGroups } : null,
     ownerTest: await isOwnerUserId(userId),
+    now,
   });
 
   return { ...summary, startingCapital: STARTING_CASH, lossSeries, drawdown30dPct };

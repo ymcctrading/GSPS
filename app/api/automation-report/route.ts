@@ -159,7 +159,7 @@ export async function GET(req: NextRequest) {
       service.from("paper_mirror_events").select("symbol, action, fill_price, filled_qty, filled_at, created_at, timing_rule, status").eq("mode", "paper").in("action", ["plan_open", "plan_close"]).gte("created_at", since130).order("id", { ascending: true }).range(f, t),
     );
     const plan = closedPlanOptions(planEvents);
-    const cardText = scorecardText(day, buildScorecard({ day, plans, legs, options: closedOptions, planOptions: plan.closed, planUnfilled: plan.unfilled }));
+    const cardText = scorecardText(day, buildScorecard({ day, plans, legs, options: closedOptions, planOptions: plan.closed, planUnfilledAt: plan.unfilledAt }));
     const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const mail = {
       ...baseMail,
