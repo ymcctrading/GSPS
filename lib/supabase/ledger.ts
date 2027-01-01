@@ -24,6 +24,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient as createBaseClient } from "@supabase/supabase-js";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 
 const memberClients = new WeakSet<object>();
@@ -49,6 +50,6 @@ export function ledgerWriter(client: SupabaseClient): SupabaseClient {
   // Without the key the write cannot be made on the member's behalf, and the
   // member's own client no longer may: fail loudly rather than silently.
   if (!key) throw new Error("ledger write needs SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY");
-  service ??= createBaseClient(url, key, { auth: { persistSession: false } });
+  service ??= createBaseClient(url, key, { auth: { persistSession: false }, global: { fetch: serviceFetch } });
   return service;
 }

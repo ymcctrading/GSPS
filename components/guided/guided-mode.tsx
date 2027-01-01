@@ -114,12 +114,21 @@ export function GuidedMode() {
       );
       // The confirm step closes on every answer, so the message is in view.
       setConfirming(null);
+      // Held as a standing order until the entry confirms (lib/trade/standing-orders.ts).
+      if (message.kind === "standing") {
+        setData((d) =>
+          d ? { ...d, recommendations: d.recommendations.filter((r) => r.id !== rec.id) } : d,
+        );
+        setOrderNotice({ title: "Order set", text: message.text });
+        setTimeout(() => router.push("/portfolio#standing-orders"), 6000);
+        return;
+      }
       if (message.kind !== "sent") {
         setOrderNotice({ title: message.kind === "not_sent" ? "That didn't go through" : "Order not confirmed", text: message.text });
-        // Waiting on entry confirmation leaves the recommendation open, so its
-        // card stays: the person can tap again once the market confirms.
+        // These leave the recommendation open, so its card stays: the person
+        // can tap again.
         const code = reply.body?.code;
-        if (code === "awaiting_confirmation" || code === "confirmation_unavailable") return;
+        if (code === "awaiting_confirmation" || code === "confirmation_unavailable" || code === "standing_order_exists") return;
         // Anything else refused at submission has also been resolved
         // server-side, so the card on screen is stale.
         setData((d) =>

@@ -43,6 +43,24 @@ async function pressAndLose(button: HTMLElement, net: ReturnType<typeof stub>, t
   expect(net.orders).toHaveBeenCalledTimes(1);
 }
 
+const dram = {
+  symbol: "DRAM", assetClass: "us_equity", scannedAt: "2026-08-07T15:33:00.000Z", currentPrice: 49.75, direction: "bullish",
+  setupKind: "reversion", momentumElevated: false, trends: [], armedPatterns: [], pattern: null,
+  chartLevels: { trendLines: [], keyLevels: [], timingActive: false, longTermTimingCount: 0 },
+  levels: { entry: 49.75, stopLoss: 44, takeProfit1: 61, takeProfit2: 67, masterProfit: 67, riskPerShare: 5.75, rewardToRiskTp1: 2, rewardToRiskTp2: 3, rewardToRiskMaster: 3, stopPctOfPrice: 12, stopBandWarning: null },
+  decision: { score: 7, outputState: "Execute", breakdown: [] },
+} as unknown as PublicScanResult;
+
+const meta = {
+  id: "rec-1", symbol: "META", assetClass: "us_equity", action: "buy", currentPrice: 512, reason: "META held its level.", qty: 24,
+  notionalUsd: 12297, riskUsd: 12, rewardUsd: 31, boundBy: "risk", riskRewardSentence: "s", exitSentence: "e",
+  expiresAt: new Date(Date.now() + 900_000).toISOString(),
+  why: { score: { score: 8, max: 9, pillars: [], stateNote: null }, verdict: "Execute", entry: 512, stopLoss: 508, takeProfit1: 519, masterProfit: 523, trend: "t", patternName: null, tickerHref: "/ticker/META", signal: null },
+};
+
+const guided = (url: string) =>
+  url === "/api/guided" ? { enabled: true, blockedReason: null, disclosure: "d", recommendations: [meta], usage: { openMarkets: [] }, caps: { riskPct: 1 } } : {};
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("order forms while a request is in flight and when its reply is lost", () => {
@@ -67,14 +85,7 @@ describe("order forms while a request is in flight and when its reply is lost", 
 
   it("order ticket", async () => {
     const net = stub(() => ({ symbol: "DRAM", shortable: true, tradable: true }));
-    const result = {
-      symbol: "DRAM", assetClass: "us_equity", scannedAt: "2026-08-07T15:33:00.000Z", currentPrice: 49.75, direction: "bullish",
-      setupKind: "reversion", momentumElevated: false, trends: [], armedPatterns: [], pattern: null,
-      chartLevels: { trendLines: [], keyLevels: [], timingActive: false, longTermTimingCount: 0 },
-      levels: { entry: 49.75, stopLoss: 44, takeProfit1: 61, takeProfit2: 67, masterProfit: 67, riskPerShare: 5.75, rewardToRiskTp1: 2, rewardToRiskTp2: 3, rewardToRiskMaster: 3, stopPctOfPrice: 12, stopBandWarning: null },
-      decision: { score: 7, outputState: "Execute", breakdown: [] },
-    } as unknown as PublicScanResult;
-    render(<OrderTicket result={result} />);
+    render(<OrderTicket result={dram} />);
     await pressAndLose(await screen.findByRole("button", { name: "Buy DRAM" }), net, UNCONFIRMED.paper);
   });
 
@@ -93,18 +104,48 @@ describe("order forms while a request is in flight and when its reply is lost", 
   });
 
   it("guided confirm", async () => {
-    const rec = {
-      id: "rec-1", symbol: "META", assetClass: "us_equity", action: "buy", currentPrice: 512, reason: "r", qty: 24,
-      notionalUsd: 12297, riskUsd: 12, rewardUsd: 31, boundBy: "risk", riskRewardSentence: "s", exitSentence: "e",
-      expiresAt: new Date(Date.now() + 900_000).toISOString(),
-      why: { score: { score: 8, max: 9, pillars: [], stateNote: null }, verdict: "Execute", entry: 512, stopLoss: 508, takeProfit1: 519, masterProfit: 523, trend: "t", patternName: null, tickerHref: "/ticker/META", signal: null },
-    };
-    const net = stub((url) =>
-      url === "/api/guided" ? { enabled: true, blockedReason: null, disclosure: "d", recommendations: [rec], usage: { openMarkets: [] }, caps: { riskPct: 1 } } : {},
-    );
+    const net = stub(guided);
     render(<GuidedMode />);
     fireEvent.click(await screen.findByRole("button", { name: /24 META|Place|Buy/ }));
     await pressAndLose(await screen.findByRole("button", { name: /^Confirm/ }), net, UNCONFIRMED.paper);
     expect(screen.getByText("Order not confirmed")).toBeInTheDocument();
+  });
+});
+
+describe("an entry held as a standing order", () => {
+  const message = "Order set: GSPS sends it once the entry confirms.";
+  /** Every order post is answered with `body`. */
+  const answer = (status: number, body: unknown, other: (url: string) => unknown) =>
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "POST" ? ({ ...reply(body), status, ok: status < 400 } as Response) : reply(other(String(input))),
+    ));
+  const held = { standing: { id: "s1", existing: false }, message };
+  const exists = { code: "standing_order_exists", error: "You already have a standing order for META waiting." };
+  const confirmMeta = async () => {
+    render(<GuidedMode />);
+    fireEvent.click(await screen.findByRole("button", { name: /24 META|Place|Buy/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Confirm/ }));
+  };
+
+  it("order ticket says the order is set", async () => {
+    answer(202, held, () => ({ symbol: "DRAM", shortable: true, tradable: true }));
+    render(<OrderTicket result={dram} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Buy DRAM" }));
+    expect((await screen.findByText(message)).parentElement).toHaveClass("text-bull");
+  });
+
+  it("Guided says the order is set and takes its card away", async () => {
+    answer(202, held, guided);
+    await confirmMeta();
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByText("Order set")).toBeInTheDocument();
+    expect(screen.queryByText(meta.reason)).toBeNull();
+  });
+
+  it("Guided keeps the card when another standing order is already waiting", async () => {
+    answer(409, exists, guided);
+    await confirmMeta();
+    expect(await screen.findByText(`${exists.error} No order has been sent.`)).toBeInTheDocument();
+    expect(screen.getByText(meta.reason)).toBeInTheDocument();
   });
 });

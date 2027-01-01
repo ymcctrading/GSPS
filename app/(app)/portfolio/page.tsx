@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { OrderLedger } from "@/components/portfolio/order-rows";
 import { BlendedPositionGroup, type Closable, type Protectable, type Editable } from "@/components/portfolio/open-positions";
 import { RejectedOrders } from "@/components/portfolio/rejected-orders";
+import { StandingOrders } from "@/components/portfolio/standing-orders";
 import { SyncBar } from "@/components/portfolio/sync-bar";
 import { ExitActivity } from "@/components/portfolio/exit-activity";
 import { AnalyticsDashboard } from "@/components/portfolio/analytics-dashboard";
@@ -76,6 +77,7 @@ function PaperPortfolio() {
   const [exits, setExits] = useState<ExitsState | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [standingCount, setStandingCount] = useState(0);
   const [closing, setClosing] = useState<Closable | null>(null);
   const [protecting, setProtecting] = useState<Protectable | null>(null);
   const [editing, setEditing] = useState<Editable | null>(null);
@@ -261,6 +263,15 @@ function PaperPortfolio() {
             <OrderLedger orders={sections.open} />
           </div>
         )}
+      </PositionSection>
+
+      <PositionSection
+        id="standing-orders"
+        title="Standing Orders"
+        count={standingCount}
+        description="Entries you set before they confirmed. GSPS holds each one and sends it at the market, with its stop and take profit, once a bar confirms it. Each stands until the close of the day it was set."
+      >
+        <StandingOrders onCount={setStandingCount} />
       </PositionSection>
 
       <PositionSection

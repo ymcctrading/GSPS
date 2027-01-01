@@ -14,12 +14,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient as createServiceClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
 import { isStripeEnabled, stripeClient, tierForPriceId } from "@/lib/billing/stripe";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 
 function serviceClient() {
   return createServiceClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     serviceRoleKey()!,
+    { global: { fetch: serviceFetch } },
   );
 }
 

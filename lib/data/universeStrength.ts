@@ -23,6 +23,7 @@ import type { Bar } from "@/lib/types";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getMarketDataProvider } from "@/lib/data/provider";
 import { inForegroundLane } from "@/lib/data/http";
+import { serviceFetch } from "@/lib/supabase/service-fetch";
 import { serviceRoleKey } from "@/lib/supabase/service-key";
 import { etDateKey } from "@/lib/market/session";
 import { LARGE_CAP_UNIVERSE } from "@/lib/scan/large-cap-universe";
@@ -74,7 +75,7 @@ function serviceStore(): UniverseStrengthStore | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = serviceRoleKey();
   if (!url || !key) return null;
-  const client: SupabaseClient = createClient(url, key, { auth: { persistSession: false } });
+  const client: SupabaseClient = createClient(url, key, { auth: { persistSession: false }, global: { fetch: serviceFetch } });
   return {
     async read(month) {
       const { data, error } = await client

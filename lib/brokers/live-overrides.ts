@@ -9,8 +9,8 @@
  *   - `plan_loss_cap`: the member's own hard dollar stop on the contract,
  *     enforced every minute by `live-loss-guard.ts`. A cap of 0 lifts it.
  *   - `plan_hold` (status 'active' or 'lifted'): the plan stops selling the
- *     contract on its own exits (stock stop, cut, break-even, TP1, close-out)
- *     and rests no take-profit on it; the member runs it.
+ *     contract on its own exits (stock stop, cut, protected profit, trend turn)
+ *     and the member runs it.
  *
  * A hold is honoured only while a loss cap stands: a trade is never left
  * without a stop (ref: SRC-003, Ch. II rule 2: protect every trade with a stop

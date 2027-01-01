@@ -72,6 +72,22 @@ describe("orderMessage: the approved table", () => {
   });
 });
 
+describe("standing orders", () => {
+  const body = { standing: { id: "s1", existing: false }, message: "Order set: Buy 10 AAPL near $100.00. GSPS sends it once the entry confirms." };
+  it("says the order is set, and never that none was sent or that one filled", () => {
+    expect(orderMessage({ status: 202, body }, paper)).toEqual({ kind: "standing", ok: true, text: body.message });
+  });
+  it("is unconfirmed without a saved id, and for a live order, which is never held", () => {
+    expect(say(202, { message: body.message })).toBe(UNCONFIRMED.paper);
+    expect(say(202, body, live)).toBe(UNCONFIRMED.live);
+  });
+  it("says a second one for the stock wasn't kept", () => {
+    expect(say(409, { code: "standing_order_exists", error: "You already have a standing order for AAPL waiting. Cancel it first." })).toBe(
+      `You already have a standing order for AAPL waiting. Cancel it first. ${NOT_SENT}`,
+    );
+  });
+});
+
 describe("any unrecognized state says it couldn't confirm", () => {
   const unknown: [string, number, Record<string, unknown> | null][] = [
     ["no reply", 0, null],
@@ -134,7 +150,8 @@ describe(`"${NOT_SENT}" appears only where the code proves nothing was submitted
     const guided = readFileSync("app/api/guided/execute/route.ts", "utf8");
     const places = guided.indexOf("await placeSimulatedOrder(");
     expect(places).toBeGreaterThan(0);
-    expect(codesIn(guided.slice(places))).toEqual([]);
+    // A standing order refused as a duplicate is written nowhere and sent nowhere.
+    expect(codesIn(guided.slice(places))).toEqual(["standing_order_exists"]);
   });
 
   it("shows for the proven codes only, whatever the reply's own words", () => {
