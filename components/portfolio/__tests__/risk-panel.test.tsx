@@ -19,7 +19,7 @@ const book = {
   markets: { stocks: 2, maxStocks: 5, other: 0, maxOther: 3 },
   openRiskUsd: 1_800, openRiskPctOfUnit: 1.8, restingRiskUsd: 0, premiumRiskUsd: 0, unprotected: 0,
   novice: { maxPositionUsd: 25_000, deployedRoomUsd: 45_000, openRiskRoomUsd: 200, symbolsOpen: 2, maxSymbols: "unlimited" },
-  positions: [row("AAPL", 900), row("MSFT", 12_000)],
+  positions: [row("AAPL", 900), row("MSFT", 12_000), { ...row("AAPL261120C00200000", 1_000), option: true, limitUsedPct: 10, sellBy: "2026-11-19" }],
   lossSeries: { consecutiveLosses: 0, paused: false, note: null },
   drawdown30dPct: null,
 };
@@ -47,5 +47,13 @@ describe("RiskPanel", () => {
     await screen.findByText("$900.00");
     rerender(<RiskPanel refreshKey={{ a: 1 }} />);
     await vi.waitFor(() => expect(fn).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows how much of the per-trade limit an option uses, and its sell-by date", async () => {
+    mockFetch();
+    render(<RiskPanel />);
+    expect(await screen.findByText("10.0% of your per-trade limit")).toBeTruthy();
+    expect(screen.getByText("Sell by 2026-11-19")).toBeTruthy();
+    expect(screen.getAllByText(/per-trade limit$/)).toHaveLength(1);
   });
 });
